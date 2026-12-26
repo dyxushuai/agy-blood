@@ -1,0 +1,168 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      blood: ${{ github.event_name != 'pull_request' || steps.filter.outputs.blood == 'true' }}
+      formal: ${{ github.event_name != 'pull_request' || steps.filter.outputs.formal == 'true' }}
+      python: ${{ github.event_name != 'pull_request' || steps.filter.outputs.python == 'true' }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+      - uses: dorny/paths-filter@v3
+        id: filter
+        if: github.event_name == 'pull_request'
+        with:
+          filters: |
+            blood:
+              - 'agy/**'
+              - 'app/**'
+              - 'workspace.blood'
+              - 'package.lock'
+              - 'plugin-assets/**'
+              - 'scripts/**'
+              - '.github/workflows/ci.yml'
+            formal:
+              - 'formal/**'
+              - 'agy/**'
+              - 'app/**'
+              - '.github/workflows/ci.yml'
+            python:
+              - 'scripts/**'
+              - 'plugin-assets/**/*.py'
+              - '.github/workflows/ci.yml'
+
+  blood-gates:
+    needs: changes
+    if: needs.changes.outputs.blood == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system toolchain dependencies
+        run: |
+          if ! command -v clang >/dev/null 2>&1 || ! command -v ld.lld >/dev/null 2>&1 || ! command -v rg >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -yqq --no-install-recommends clang lld ripgrep
+          fi
+
+      - name: Cache Blood toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/.blood
+          key: blood-0.0.23-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Cache Blood packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/blood/pkgs
+          key: blood-pkgs-${{ runner.os }}-${{ hashFiles('package.lock') }}
+
+      - name: Install pinned Blood 0.0.23
+        run: |
+          if [ ! -x "$HOME/.blood/bin/blood" ]; then
+            curl -fsSLO https://github.com/anomalyco/blood/raw/v0.0.23/tools/install/install.sh
+            sh install.sh --version 0.0.23
+            rm -f install.sh
+          fi
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch Blood dependencies
+        run: |
+          blood --version
+          blood pkg fetch
+
+      - name: Run repository gates and unit tests
+        run: bash scripts/check-gates.sh
+
+      - name: Run seeded property tests (64 seeds)
+        run: blood test -k 'seeded' --seeds 0:64
+
+      - name: Build release binary (LTO full)
+        run: |
+          blood build --release --lto full agy_cli.main -o target/agy-blood
+          ls -lh target/agy-blood
+
+      - name: Run 8x5 concurrent SQLite WAL stress test
+        run: python3 scripts/stress-test.py
+
+      - name: Run portable E2E Suite C on staged plugin install
+        run: |
+          TMP_PLUG="$(mktemp -d)"
+          trap 'rm -rf "$TMP_PLUG"' EXIT
+          ./target/agy-blood install --target "$TMP_PLUG" --repo-root "$PWD"
+          python3 scripts/dogfood-e2e.py --plugin-dir "$TMP_PLUG" --suite c
+
+  formal-everystate:
+    needs: changes
+    if: needs.changes.outputs.formal == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install everystate 0.4.13
+        run: |
+          npm install -g everystate@0.4.13
+          everystate --version
+
+      - name: Verify TLA+ specifications and negative-control mutants
+        run: |
+          set -euo pipefail
+          for f in formal/*.tla; do
+            everystate -deadlock -config "${f%.tla}.cfg" "$f"
+            echo "SPEC $f EXIT=0"
+          done
+          for f in formal/mutants/*.tla; do
+            set +e
+            everystate -deadlock -config "${f%.tla}.cfg" "$f"
+            rc=$?
+            set -e
+            echo "MUTANT $f EXIT=$rc"
+            if [ "$rc" -ne 12 ]; then
+              echo "FAIL: expected EXIT=12 for mutant $f, got $rc"
+              exit 1
+            fi
+          done
+
+  python-scripts:
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v5
+
+      - name: Compile-check and lint Python scripts
+        run: |
+          python3 -m py_compile scripts/*.py plugin-assets/skills/agy-dart/examples/ctx_trace_summary.py
+          uvx ruff check --select E9,F,B scripts plugin-assets/skills/agy-dart/examples/ctx_trace_summary.py
+
+  ci-pass:
+    if: always()
+    needs: [changes, blood-gates, formal-everystate, python-scripts]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: re-actors/alls-green@release/v1
+        with:
+          allowed-skips: blood-gates, formal-everystate, python-scripts
+          jobs: ${{ toJSON(needs) }}

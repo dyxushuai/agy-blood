@@ -1,5 +1,7 @@
 # agy-blood
 
+[![CI](https://github.com/dyxushuai/agy-blood/actions/workflows/ci.yml/badge.svg)](https://github.com/dyxushuai/agy-blood/actions/workflows/ci.yml)
+
 Native [Blood](https://github.com/anomalyco/blood) (`0.0.23`) rewrite of the core runtime of [agy-dart](https://github.com/zou172866/Antigravity-agy-dart) for Antigravity: a single compiled multicall binary with zero Node.js runtime dependency and zero custom C FFI.
 
 ## Scope & Architecture
