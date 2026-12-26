@@ -10,17 +10,20 @@
   <link rel="alternate" type="text/plain" title="LLMs Context Index" href="llms.txt">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="agy-blood">
-  <meta property="og:title" content="agy-blood: Native Blood Runtime for Google Antigravity agy-dart">
-  <meta property="og:description" content="Single 9.7 MiB Blood binary delivering 12 stdio MCP tools, 1.20 to 1.25 ms lifecycle hooks, WAL FTS5/CJK search, seeded property tests, and TLA+ proofs.">
+  <meta property="og:title" content="agy-blood: One native binary for Antigravity">
+  <meta property="og:description" content="Replace Node agy-dart with a 9.7 MiB compiled Blood binary. 12 stdio MCP tools, sub-2 ms hooks, half the memory, zero Node.js, and TLA+ proofs.">
   <meta property="og:url" content="https://dyxushuai.github.io/agy-blood/">
   <meta property="og:image" content="https://dyxushuai.github.io/agy-blood/og-image.png">
   <meta property="og:image:width" content="1280">
   <meta property="og:image:height" content="640">
-  <meta property="og:image:alt" content="agy-blood architecture showing agy-dart_fast, agy-dart_context, and 5 lifecycle hooks with TLA+ proofs">
+  <meta property="og:image:alt" content="agy-blood comparison showing faster hooks, faster search, and lower session memory than Node agy-dart">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="agy-blood: Native Blood Runtime for Google Antigravity agy-dart">
-  <meta name="twitter:description" content="Zero-Node Blood rewrite of agy-dart with 12 stdio MCP tools, sub-2ms hooks, FTS5/CJK search, and everystate TLA+ proofs.">
+  <meta name="twitter:title" content="agy-blood: One native binary for Antigravity">
+  <meta name="twitter:description" content="Replace Node agy-dart with a compiled Blood binary. Sub-2 ms hooks, half the memory, and zero runtime dependencies.">
   <meta name="twitter:image" content="https://dyxushuai.github.io/agy-blood/og-image.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
@@ -153,207 +156,951 @@
   </script>
   <style>
     :root {
-      color-scheme: light dark;
-      --bg: #0b1120;
-      --surface: #111a2e;
-      --border: #24324b;
-      --text: #e2e8f0;
-      --muted: #94a3b8;
-      --accent: #f87171;
-      --code-bg: #080d18;
+      --bg: #ffffff;
+      --surface: #f5f6f7;
+      --code-bg: #f2f4f7;
+      --border: #e2e5ea;
+      --ink: #111318;
+      --muted: #4b5563;
+      --bar-node: #cbd5e1;
+      --accent: #c81e1e;
+      --accent-hover: #991b1b;
+      --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+      --text-h2: clamp(1.5rem, 2.4vw, 1.875rem);
+      --text-body: 1rem;
+      --text-sm: 0.875rem;
+      --ease: cubic-bezier(0.22, 1, 0.36, 1);
+      --max: 1040px;
     }
-    @media (prefers-color-scheme: light) {
-      :root {
-        --bg: #f8fafc;
-        --surface: #ffffff;
-        --border: #cbd5e1;
-        --text: #0f172a;
-        --muted: #475569;
-        --accent: #b91c1c;
-        --code-bg: #f1f5f9;
-      }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
     }
-    * { box-sizing: border-box; }
+
+    html {
+      scroll-behavior: smooth;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--font-sans);
+      -webkit-font-smoothing: antialiased;
+    }
+
     body {
       margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: var(--text-body);
+      line-height: 1.65;
+      color: var(--ink);
       background: var(--bg);
-      color: var(--text);
-      line-height: 1.6;
+      overflow-x: hidden;
     }
-    main { max-width: 960px; margin: 0 auto; padding: 3rem 1.25rem 4rem; }
-    header { margin-bottom: 2.5rem; border-bottom: 1px solid var(--border); padding-bottom: 2rem; }
-    .badge {
-      display: inline-block;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 0.78rem;
-      padding: 0.25rem 0.65rem;
-      border: 1px solid var(--accent);
-      color: var(--accent);
-      border-radius: 999px;
-      margin-bottom: 1rem;
+
+    a {
+      color: inherit;
     }
-    h1 { font-size: clamp(2rem, 4vw, 3rem); line-height: 1.15; margin: 0 0 0.75rem; }
-    h2 { font-size: 1.45rem; margin: 2.5rem 0 0.9rem; border-bottom: 1px solid var(--border); padding-bottom: 0.35rem; }
-    p { margin: 0 0 1rem; color: var(--text); }
-    .lead { font-size: 1.1rem; color: var(--muted); max-width: 68ch; }
-    .cta-row { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-top: 1.4rem; }
-    .btn {
-      display: inline-block;
-      padding: 0.55rem 1rem;
-      border-radius: 8px;
-      border: 1px solid var(--border);
+
+    code, pre {
+      font-family: var(--font-mono);
+    }
+
+    .container {
+      width: 100%;
+      max-width: var(--max);
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+
+    /* Header */
+    .site-header {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: rgba(255, 255, 255, 0.92);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .header-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 60px;
+      gap: 24px;
+    }
+
+    .wordmark {
+      font-size: 1.125rem;
+      font-weight: 700;
+      letter-spacing: -0.03em;
       text-decoration: none;
-      color: var(--text);
-      background: var(--surface);
-      font-weight: 600;
-      font-size: 0.92rem;
+      color: var(--ink);
+      white-space: nowrap;
     }
-    .btn-primary { background: var(--accent); color: #0b1120; border-color: var(--accent); }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 1rem; margin: 1.25rem 0; }
-    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 1.1rem; }
-    .card h3 { margin: 0 0 0.4rem; font-size: 1rem; color: var(--accent); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-    .card p { margin: 0; font-size: 0.92rem; color: var(--muted); }
-    pre {
+
+    .wordmark-dot {
+      color: var(--accent);
+    }
+
+    .nav {
+      display: flex;
+      align-items: center;
+      gap: 24px;
+    }
+
+    .nav a {
+      font-size: var(--text-sm);
+      font-weight: 500;
+      color: var(--muted);
+      text-decoration: none;
+      white-space: nowrap;
+      transition: color 180ms var(--ease);
+    }
+
+    .nav a:hover {
+      color: var(--ink);
+    }
+
+    /* Hero */
+    .hero {
+      padding: 64px 0 40px;
+    }
+
+    h1 {
+      margin: 0 0 20px;
+      font-size: clamp(2.5rem, 5.8vw, 4.25rem);
+      font-weight: 700;
+      line-height: 1.04;
+      letter-spacing: -0.04em;
+      max-width: 16ch;
+      color: var(--ink);
+    }
+
+    .hero-copy {
+      margin: 0 0 28px;
+      max-width: 52ch;
+      font-size: var(--text-body);
+      color: var(--muted);
+    }
+
+    .cta {
+      display: inline-flex;
+      align-items: center;
+      height: 44px;
+      padding: 0 20px;
+      border-radius: 6px;
+      background: var(--accent);
+      color: #ffffff;
+      font-size: var(--text-sm);
+      font-weight: 600;
+      text-decoration: none;
+      transition: background-color 180ms var(--ease), transform 180ms var(--ease);
+    }
+
+    .cta:hover {
+      background: var(--accent-hover);
+      transform: translateY(-1px);
+    }
+
+    /* Interactive benchmark stage */
+    .stage-section {
+      padding: 8px 0 72px;
+      scroll-margin-top: 76px;
+    }
+
+    .stage {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 28px;
+    }
+
+    .stage-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding-bottom: 24px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .tablist {
+      display: inline-flex;
+      flex-wrap: nowrap;
+      padding: 3px;
+      background: #e9ecf0;
+      border-radius: 8px;
+      max-width: 100%;
+      overflow-x: auto;
+    }
+
+    .tab {
+      appearance: none;
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      font-family: var(--font-sans);
+      font-size: var(--text-sm);
+      font-weight: 500;
+      padding: 7px 14px;
+      border-radius: 6px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color 180ms var(--ease), color 180ms var(--ease);
+    }
+
+    .tab:hover {
+      color: var(--ink);
+    }
+
+    .tab[aria-selected="true"] {
+      background: var(--bg);
+      color: var(--ink);
+      font-weight: 600;
+      box-shadow: 0 1px 2px rgba(17, 19, 24, 0.08);
+    }
+
+    .tab:focus-visible,
+    .copy-btn:focus-visible,
+    .cta:focus-visible,
+    summary:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .legend {
+      display: flex;
+      align-items: center;
+      gap: 20px;
+      font-size: var(--text-sm);
+      color: var(--muted);
+    }
+
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      white-space: nowrap;
+    }
+
+    .swatch {
+      width: 10px;
+      height: 10px;
+      border-radius: 2px;
+      display: inline-block;
+    }
+
+    .swatch-blood { background: var(--accent); }
+    .swatch-node { background: #94a3b8; }
+
+    .bars {
+      display: flex;
+      flex-direction: column;
+      gap: 22px;
+      padding: 28px 0 20px;
+    }
+
+    .bar-row {
+      display: grid;
+      grid-template-columns: 220px 1fr 120px;
+      align-items: center;
+      gap: 20px;
+    }
+
+    .bar-label {
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    .bar-sub {
+      display: block;
+      font-weight: 400;
+      color: var(--muted);
+    }
+
+    .bar-tracks {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .track-line {
+      display: grid;
+      grid-template-columns: 1fr 76px;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .track {
+      height: 12px;
+      background: #e6e9ee;
+      border-radius: 3px;
+      overflow: hidden;
+    }
+
+    .fill {
+      height: 100%;
+      border-radius: 3px;
+      transition: transform 240ms var(--ease);
+      transform-origin: left center;
+    }
+
+    .fill-blood { background: var(--accent); }
+    .fill-blood-slower { background: #334155; }
+    .fill-node { background: #94a3b8; }
+
+    .val {
+      font-size: var(--text-sm);
+      font-variant-numeric: tabular-nums;
+      color: var(--muted);
+      text-align: right;
+      white-space: nowrap;
+    }
+
+    .val-blood {
+      color: var(--ink);
+      font-weight: 600;
+    }
+
+    .bar-delta {
+      font-size: var(--text-sm);
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      text-align: right;
+      color: var(--ink);
+      white-space: nowrap;
+    }
+
+    .bar-delta.slower {
+      color: var(--muted);
+      font-weight: 500;
+    }
+
+    .stage-note {
+      margin: 8px 0 0;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+      font-size: var(--text-sm);
+      color: var(--muted);
+      max-width: none;
+    }
+
+    /* Sections */
+    .section {
+      padding: 64px 0;
+      border-top: 1px solid var(--border);
+      scroll-margin-top: 64px;
+    }
+
+    h2 {
+      margin: 0 0 32px;
+      font-size: var(--text-h2);
+      font-weight: 700;
+      line-height: 1.2;
+      letter-spacing: -0.025em;
+      color: var(--ink);
+    }
+
+    h3 {
+      margin: 0 0 8px;
+      font-size: var(--text-body);
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    p {
+      margin: 0 0 16px;
+      font-size: var(--text-body);
+      color: var(--muted);
+      max-width: 62ch;
+    }
+
+    p:last-child {
+      margin-bottom: 0;
+    }
+
+    /* Editorial 2-column grid (hairlines, zero card boxes) */
+    .editorial-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 36px 48px;
+    }
+
+    .editorial-item {
+      padding-top: 20px;
+      border-top: 1px solid var(--border);
+    }
+
+    .editorial-item p {
+      font-size: var(--text-body);
+      color: var(--muted);
+    }
+
+    /* Inline code */
+    p code, li code, summary code {
+      font-size: var(--text-sm);
+      background: var(--code-bg);
+      padding: 1px 5px;
+      border-radius: 4px;
+      color: var(--ink);
+      white-space: nowrap;
+    }
+
+    /* Install section */
+    .install-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 16px;
+    }
+
+    .code-frame {
+      position: relative;
       background: var(--code-bg);
       border: 1px solid var(--border);
       border-radius: 8px;
-      padding: 0.95rem 1.1rem;
+      padding: 20px 24px;
       overflow-x: auto;
-      font-size: 0.86rem;
-      line-height: 1.5;
     }
-    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-    table { width: 100%; border-collapse: collapse; margin: 1rem 0; font-size: 0.9rem; }
-    th, td { border: 1px solid var(--border); padding: 0.55rem 0.7rem; text-align: left; }
-    th { background: var(--surface); font-weight: 600; }
-    details { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 0.75rem 1rem; margin-bottom: 0.65rem; }
-    summary { cursor: pointer; font-weight: 600; }
-    details p { margin: 0.6rem 0 0; color: var(--muted); font-size: 0.94rem; }
-    ul.links { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 0.55rem; }
-    ul.links a { color: var(--accent); text-decoration: none; }
-    ul.links a:hover { text-decoration: underline; }
-    footer { margin-top: 3rem; padding-top: 1.25rem; border-top: 1px solid var(--border); font-size: 0.86rem; color: var(--muted); }
+
+    .code-frame pre {
+      margin: 0;
+      font-size: var(--text-sm);
+      line-height: 1.65;
+      color: var(--ink);
+      white-space: pre;
+    }
+
+    .copy-btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--font-sans);
+      font-size: var(--text-sm);
+      font-weight: 500;
+      height: 36px;
+      padding: 0 14px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: border-color 180ms var(--ease), color 180ms var(--ease);
+    }
+
+    .copy-btn:hover {
+      border-color: var(--ink);
+    }
+
+    .install-note {
+      margin-top: 16px;
+      font-size: var(--text-sm);
+      color: var(--muted);
+    }
+
+    /* Scope and tradeoffs */
+    .plain-list {
+      margin: 12px 0 0;
+      padding-left: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      color: var(--muted);
+      max-width: 60ch;
+    }
+
+    /* FAQ */
+    .faq-list {
+      border-top: 1px solid var(--border);
+    }
+
+    .faq-list details {
+      border-bottom: 1px solid var(--border);
+    }
+
+    .faq-list summary {
+      list-style: none;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 24px;
+      padding: 20px 0;
+      font-size: var(--text-body);
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    .faq-list summary::-webkit-details-marker {
+      display: none;
+    }
+
+    .faq-list summary::after {
+      content: "+";
+      font-weight: 400;
+      color: var(--muted);
+      flex-shrink: 0;
+      transition: transform 180ms var(--ease), color 180ms var(--ease);
+    }
+
+    .faq-list details[open] summary::after {
+      transform: rotate(45deg);
+      color: var(--accent);
+    }
+
+    .faq-body {
+      padding: 0 0 22px;
+      max-width: 65ch;
+      color: var(--muted);
+    }
+
+    /* Footer */
+    .site-footer {
+      border-top: 1px solid var(--border);
+      padding: 32px 0 48px;
+      font-size: var(--text-sm);
+      color: var(--muted);
+    }
+
+    .footer-inner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px 28px;
+    }
+
+    .footer-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 20px;
+    }
+
+    .footer-links a {
+      text-decoration: none;
+      color: var(--muted);
+      transition: color 180ms var(--ease);
+    }
+
+    .footer-links a:hover {
+      color: var(--ink);
+    }
+
+    @media (max-width: 780px) {
+      .hero {
+        padding: 44px 0 28px;
+      }
+
+      .nav {
+        gap: 16px;
+      }
+
+      .stage {
+        padding: 20px;
+      }
+
+      .bar-row {
+        grid-template-columns: 1fr auto;
+        gap: 8px 12px;
+      }
+
+      .bar-tracks {
+        grid-column: 1 / -1;
+        order: 3;
+      }
+
+      .bar-delta {
+        order: 2;
+      }
+
+      .editorial-grid {
+        grid-template-columns: 1fr;
+        gap: 24px;
+      }
+
+      .section {
+        padding: 48px 0;
+      }
+    }
+
+    @media (max-width: 480px) {
+      .container {
+        padding: 0 18px;
+      }
+
+      .nav a[href="#faq"] {
+        display: none;
+      }
+
+      .track-line {
+        grid-template-columns: 1fr 68px;
+        gap: 8px;
+      }
+
+      .tablist {
+        width: 100%;
+        display: flex;
+      }
+
+      .tab {
+        flex: 1 1 auto;
+        text-align: center;
+        padding: 7px 8px;
+        font-size: 0.8125rem;
+      }
+
+      p code, li code, summary code {
+        white-space: normal;
+        overflow-wrap: anywhere;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      .cta, .nav a, .tab, .fill, .copy-btn, .faq-list summary::after, .footer-links a {
+        transition: none;
+      }
+    }
   </style>
 </head>
 <body>
-  <main>
-    <header>
-      <span class="badge">v0.1.0 | Blood 0.0.23 | MIT</span>
-      <h1>agy-blood</h1>
-      <p class="lead">Native Blood rewrite of the core agy-dart runtime for Google Antigravity. One 9.7 MiB multicall binary with 12 stdio MCP tools, 5 lifecycle hooks, SQLite WAL FTS5 and CJK search, zero Node.js, zero custom C FFI, 1,024 seeded property cases, and 4 TLA+ proofs.</p>
-      <div class="cta-row">
-        <a class="btn btn-primary" href="https://github.com/dyxushuai/agy-blood">View on GitHub</a>
-        <a class="btn" href="llms.txt">llms.txt</a>
-        <a class="btn" href="llms-full.txt">llms-full.txt</a>
-        <a class="btn" href="https://github.com/dyxushuai/agy-blood/blob/main/docs/cli-and-mcp.md">CLI and MCP Reference</a>
-      </div>
-    </header>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="wordmark" href="#top">agy-blood<span class="wordmark-dot">.</span></a>
+      <nav class="nav" aria-label="Primary">
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="#install">Install</a>
+        <a href="#faq">FAQ</a>
+        <a href="https://github.com/dyxushuai/agy-blood">GitHub</a>
+      </nav>
+    </div>
+  </header>
 
-    <section aria-labelledby="surfaces-heading">
-      <h2 id="surfaces-heading">Three runtime surfaces</h2>
-      <div class="grid">
-        <article class="card">
-          <h3>agy-dart_fast (4 tools)</h3>
-          <p><code>batch_search</code>, <code>read_slices</code>, atomic <code>apply_edits</code> with rollback, and concurrent <code>run_checks</code> within an 8.8 KB inline cap.</p>
-        </article>
-        <article class="card">
-          <h3>agy-dart_context (8 tools)</h3>
-          <p><code>ctx_execute</code>, <code>ctx_batch</code>, <code>ctx_index</code>, <code>ctx_search</code> (FTS5 + BM25 + CJK RRF), <code>ctx_resume</code>, <code>ctx_stats</code>, <code>ctx_doctor</code>, and <code>ctx_purge</code>.</p>
-        </article>
-        <article class="card">
-          <h3>5 hooks and CLI</h3>
-          <p>Sub-2ms lifecycle hooks with transactional <code>cas_meta</code>, <code>cli-filter</code>, <code>1.6.4</code> cache/safety audits, and staged install/rollback.</p>
-        </article>
+  <main id="top">
+    <section class="hero">
+      <div class="container">
+        <h1>One native binary for Antigravity.</h1>
+        <p class="hero-copy">Replace Node agy-dart with a compiled Blood binary. Faster hooks, half the memory, and zero runtime dependencies.</p>
+        <a class="cta" href="#install">Install from source</a>
       </div>
     </section>
 
-    <section aria-labelledby="quickstart-heading">
-      <h2 id="quickstart-heading">Quickstart</h2>
-      <pre><code>export PATH="$HOME/.blood/bin:$PATH"
-blood pkg fetch
-blood build --release --lto full agy_cli.main -o target/agy-blood
+    <section id="benchmarks" class="stage-section" aria-label="Measured comparison against Node agy-dart">
+      <div class="container">
+        <div class="stage">
+          <div class="stage-head">
+            <div class="tablist" role="tablist" aria-label="Benchmark dataset">
+              <button class="tab" type="button" role="tab" aria-selected="true" data-bench="hooks">Hook latency</button>
+              <button class="tab" type="button" role="tab" aria-selected="false" data-bench="search">Search</button>
+              <button class="tab" type="button" role="tab" aria-selected="false" data-bench="memory">Memory (RSS)</button>
+            </div>
+            <div class="legend" aria-hidden="true">
+              <span class="legend-item"><span class="swatch swatch-blood"></span>agy-blood</span>
+              <span class="legend-item"><span class="swatch swatch-node"></span>Node agy-dart v1.22.13</span>
+            </div>
+          </div>
 
-./target/agy-blood install --replace \
-  --target ~/.gemini/config/plugins/agy-dart \
-  --backup-dir ~/.agy-dart/backups/plugin-prev-$(date +%Y%m%d-%H%M%S) \
-  --repo-root "$(pwd)"
-
-~/.gemini/config/plugins/agy-dart/bin/agy-blood doctor
-agy plugin validate ~/.gemini/config/plugins/agy-dart --strict --json</code></pre>
-      <p>The installer validates all 3 JSON manifests in a staging directory before moving your previous install to <code>--backup-dir</code>. Existing <code>~/.agy-dart/context.db</code> files stay untouched.</p>
+          <div id="bench-bars" class="bars" role="tabpanel" aria-live="polite"></div>
+          <p id="bench-note" class="stage-note"></p>
+        </div>
+      </div>
     </section>
 
-    <section aria-labelledby="bench-heading">
-      <h2 id="bench-heading">Verified benchmarks (8f0c8b3, interleaved A/B, 0 errors)</h2>
-      <table>
-        <thead>
-          <tr><th>Workload</th><th>Runs</th><th>agy-blood med / p95</th><th>Node v26.15.1 med</th><th>Speedup</th></tr>
-        </thead>
-        <tbody>
-          <tr><td>PreToolUse cold hook (cache ON)</td><td>11</td><td>1.22 / 5.69 ms</td><td>47.46 ms</td><td>38.76x</td></tr>
-          <tr><td>SessionStart cold hook (cache ON)</td><td>11</td><td>1.20 / 1.63 ms</td><td>68.06 ms</td><td>56.63x</td></tr>
-          <tr><td>Stop cold hook (no-db exit)</td><td>11</td><td>1.25 / 2.08 ms</td><td>32.84 ms</td><td>26.22x</td></tr>
-          <tr><td>batch_search text (repo, steady MCP)</td><td>15</td><td>0.69 / 0.83 ms</td><td>14.67 ms</td><td>21.13x</td></tr>
-          <tr><td>batch_search regex (repo, steady MCP)</td><td>15</td><td>0.59 / 0.79 ms</td><td>16.53 ms</td><td>28.09x</td></tr>
-          <tr><td>ctx_search CJK (multi-doc DB)</td><td>15</td><td>1.75 / 1.96 ms</td><td>2.91 ms</td><td>1.66x</td></tr>
-          <tr><td>ctx_index (~89 KiB, unique)</td><td>7</td><td>11.88 / 13.75 ms</td><td>6.22 ms</td><td>0.52x</td></tr>
-        </tbody>
-      </table>
+    <section class="section" aria-labelledby="changes-heading">
+      <div class="container">
+        <h2 id="changes-heading">What changes when you switch</h2>
+        <div class="editorial-grid">
+          <div class="editorial-item">
+            <h3>Sub-2 ms lifecycle hooks</h3>
+            <p>Every Antigravity hook spawns a 9.7 MiB native binary instead of booting Node.js. It enforces soft read guards, blocks oversized cat dumps, and caches workspace snapshots in SQLite WAL.</p>
+          </div>
+          <div class="editorial-item">
+            <h3>Twelve stdio MCP tools</h3>
+            <p>Fast repo search runs whole-file SIMD regex scanning, range reads, atomic multi-file edits with rollback, and concurrent checks. Context search combines FTS5 BM25 with batched trigrams and 2-char CJK ranking.</p>
+          </div>
+          <div class="editorial-item">
+            <h3>Isolated database and safe rollback</h3>
+            <p>State lives in <code>~/.agy-blood/context.db</code> with <code>wal_autocheckpoint = 200</code>, leaving <code>~/.agy-dart/context.db</code> untouched. Installing validates all three JSON manifests before moving the old directory to a backup.</p>
+          </div>
+          <div class="editorial-item">
+            <h3>Checked by proofs and property tests</h3>
+            <p>Four TLA+ specs pass in <code>everystate 0.4.13</code> while five negative-control mutants fail as expected. Sixteen seeded property suites run 1,024 randomized cases against historical bug classes.</p>
+          </div>
+        </div>
+      </div>
     </section>
 
-    <section aria-labelledby="faq-heading">
-      <h2 id="faq-heading">Frequently asked questions</h2>
-      <details open>
-        <summary>What is agy-blood?</summary>
-        <p>agy-blood is a native Blood 0.0.23 rewrite of the core agy-dart runtime for Google Antigravity. It ships as one 9.7 MiB multicall binary with 12 stdio MCP tools, 5 lifecycle hooks, SQLite WAL FTS5 and CJK search, and zero Node.js dependency.</p>
-      </details>
-      <details>
-        <summary>Does agy-blood require Node.js or custom C FFI?</summary>
-        <p>No. The compiled binary runs with zero Node.js dependency and zero custom C FFI. Only pkg/diff uses FFI, restricted to 10 explicit allowlisted callbacks.</p>
-      </details>
-      <details>
-        <summary>Will installing agy-blood overwrite my existing agy-dart database?</summary>
-        <p>No. agy-blood defaults to ~/.agy-blood/context.db and leaves ~/.agy-dart/context.db untouched. Config falls back from ~/.agy-blood/config.json to ~/.agy-dart/config.json.</p>
-      </details>
-      <details>
-        <summary>How do I roll back safely if something breaks?</summary>
-        <p>Run ./target/agy-blood uninstall --target ~/.gemini/config/plugins/agy-dart --restore-backup &lt;backup-dir&gt;. The installer validates all 3 JSON manifests in a staging directory before replacing the previous install.</p>
-      </details>
-      <details>
-        <summary>Why do cold hooks stop around 1.2 ms?</summary>
-        <p>Linux fork+execve adds roughly 1.0 to 1.2 ms per one-shot hook invocation. Going below one millisecond would require a persistent daemon.</p>
-      </details>
-      <details>
-        <summary>Why is ctx_index slower than Node agy-dart on 89 KiB documents?</summary>
-        <p>Node uses SQLite's C node:sqlite binding with native trigram tokenization. Because pkg/bsqlite lacks tokenize='trigram', agy-blood maintains chunk_trigrams in pure Blood (11.88 ms vs 6.22 ms).</p>
-      </details>
-      <details>
-        <summary>Which upstream agy-dart features are intentionally omitted?</summary>
-        <p>agy-blood omits the Sidecar web dashboard GUI, macOS and Windows Dynamic Island popouts, Stall Watchdog, and Memory Bank distillation.</p>
-      </details>
+    <section id="install" class="section" aria-labelledby="install-heading">
+      <div class="container">
+        <h2 id="install-heading">Install and connect</h2>
+        <div class="install-bar">
+          <div class="tablist" role="tablist" aria-label="Client configuration">
+            <button class="tab" type="button" role="tab" aria-selected="true" data-client="antigravity">Antigravity</button>
+            <button class="tab" type="button" role="tab" aria-selected="false" data-client="claude">Claude Code</button>
+            <button class="tab" type="button" role="tab" aria-selected="false" data-client="codex">Codex CLI</button>
+            <button class="tab" type="button" role="tab" aria-selected="false" data-client="pi">Pi</button>
+          </div>
+          <button id="copy-btn" class="copy-btn" type="button">Copy snippet</button>
+        </div>
+        <div class="code-frame">
+          <pre><code id="install-code"></code></pre>
+        </div>
+        <p id="install-note" class="install-note"></p>
+      </div>
     </section>
 
-    <section aria-labelledby="docs-heading">
-      <h2 id="docs-heading">Documentation and machine-readable context</h2>
-      <ul class="links">
-        <li><a href="llms.txt">llms.txt (LLM index)</a></li>
-        <li><a href="llms-full.txt">llms-full.txt (Full bundle)</a></li>
-        <li><a href="https://github.com/dyxushuai/agy-blood/blob/main/docs/architecture.md">Architecture and design</a></li>
-        <li><a href="https://github.com/dyxushuai/agy-blood/blob/main/docs/cli-and-mcp.md">CLI, MCP, and config reference</a></li>
-        <li><a href="https://github.com/dyxushuai/agy-blood/blob/main/docs/comparison.md">How agy-blood compares</a></li>
-        <li><a href="https://github.com/dyxushuai/agy-blood/blob/main/docs/faq.md">Full FAQ</a></li>
-        <li><a href="https://github.com/dyxushuai/agy-blood/blob/main/docs/operations.md">Operations guide</a></li>
-        <li><a href="https://github.com/dyxushuai/agy-blood/blob/main/SECURITY.md">Security policy</a></li>
-        <li><a href="https://github.com/dyxushuai/agy-blood/blob/main/CONTRIBUTING.md">Contributing</a></li>
-        <li><a href="https://github.com/dyxushuai/agy-blood/blob/main/CITATION.cff">CITATION.cff</a></li>
-        <li><a href="https://github.com/dyxushuai/agy-blood/blob/main/codemeta.json">codemeta.json</a></li>
-      </ul>
+    <section class="section" aria-labelledby="scope-heading">
+      <div class="container">
+        <h2 id="scope-heading">Honest scope and tradeoffs</h2>
+        <div class="editorial-grid">
+          <div class="editorial-item">
+            <h3>What is omitted</h3>
+            <ul class="plain-list">
+              <li>Sidecar web dashboard GUI.</li>
+              <li>macOS and Windows Dynamic Island popouts.</li>
+              <li>Stall Watchdog daemon.</li>
+              <li>Automated Memory Bank distillation.</li>
+            </ul>
+          </div>
+          <div class="editorial-item">
+            <h3>Where Node is still faster or equal</h3>
+            <ul class="plain-list">
+              <li>Large unique document indexing (<code>~89 KiB</code>) takes <code>11.88 ms</code> versus <code>6.22 ms</code> in Node because <code>pkg/bsqlite</code> lacks native <code>tokenize='trigram'</code>.</li>
+              <li>Cold hooks stop near <code>1.2 ms</code> due to the Linux <code>fork+execve</code> process-spawn floor.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
     </section>
 
-    <footer>
-      <p>MIT License. Maintained by <a href="https://github.com/dyxushuai">dyxushuai</a>.</p>
-    </footer>
+    <section id="faq" class="section" aria-labelledby="faq-heading">
+      <div class="container">
+        <h2 id="faq-heading">Frequently asked questions</h2>
+        <div class="faq-list">
+          <details open>
+            <summary>What is agy-blood?</summary>
+            <div class="faq-body">agy-blood is a native Blood 0.0.23 rewrite of the core agy-dart runtime for Google Antigravity. It ships as one 9.7 MiB multicall binary with 12 stdio MCP tools, 5 lifecycle hooks, SQLite WAL FTS5 and CJK search, and zero Node.js dependency.</div>
+          </details>
+          <details>
+            <summary>Does agy-blood require Node.js or custom C FFI?</summary>
+            <div class="faq-body">No. The compiled binary runs with zero Node.js dependency and zero custom C FFI. Only pkg/diff uses FFI, restricted to 10 explicit allowlisted callbacks.</div>
+          </details>
+          <details>
+            <summary>Will installing agy-blood overwrite my existing agy-dart database?</summary>
+            <div class="faq-body">No. agy-blood defaults to ~/.agy-blood/context.db and leaves ~/.agy-dart/context.db untouched. Config falls back from ~/.agy-blood/config.json to ~/.agy-dart/config.json.</div>
+          </details>
+          <details>
+            <summary>How do I roll back safely if something breaks?</summary>
+            <div class="faq-body">Run ./target/agy-blood uninstall --target ~/.gemini/config/plugins/agy-dart --restore-backup &lt;backup-dir&gt;. The installer validates all 3 JSON manifests in a staging directory before replacing the previous install.</div>
+          </details>
+          <details>
+            <summary>Why do cold hooks stop around 1.2 ms?</summary>
+            <div class="faq-body">Linux fork+execve adds roughly 1.0 to 1.2 ms per one-shot hook invocation. Going below one millisecond would require a persistent daemon.</div>
+          </details>
+          <details>
+            <summary>Why is ctx_index slower than Node agy-dart on 89 KiB documents?</summary>
+            <div class="faq-body">Node uses SQLite's C node:sqlite binding with native trigram tokenization. Because pkg/bsqlite lacks tokenize='trigram', agy-blood maintains chunk_trigrams in pure Blood (11.88 ms vs 6.22 ms).</div>
+          </details>
+          <details>
+            <summary>Which upstream agy-dart features are intentionally omitted?</summary>
+            <div class="faq-body">agy-blood omits the Sidecar web dashboard GUI, macOS and Windows Dynamic Island popouts, Stall Watchdog, and Memory Bank distillation.</div>
+          </details>
+        </div>
+      </div>
+    </section>
   </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>MIT License. Built by <a href="https://github.com/dyxushuai">dyxushuai</a>.</span>
+      <div class="footer-links">
+        <a href="https://github.com/dyxushuai/agy-blood">GitHub</a>
+        <a href="https://github.com/dyxushuai/agy-blood/blob/main/docs/cli-and-mcp.md">Reference</a>
+        <a href="https://github.com/dyxushuai/agy-blood/blob/main/docs/architecture.md">Architecture</a>
+        <a href="https://github.com/dyxushuai/agy-blood/blob/main/docs/comparison.md">Comparison</a>
+        <a href="https://github.com/dyxushuai/agy-blood/blob/main/docs/operations.md">Operations</a>
+        <a href="https://github.com/dyxushuai/agy-blood/blob/main/SECURITY.md">Security</a>
+        <a href="llms.txt">llms.txt</a>
+        <a href="llms-full.txt">llms-full.txt</a>
+        <a href="https://github.com/dyxushuai/agy-blood/blob/main/CITATION.cff">CITATION.cff</a>
+        <a href="https://github.com/dyxushuai/agy-blood/blob/main/codemeta.json">codemeta.json</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      var BENCH_DATA = {
+        hooks: {
+          note: "Median of 11 interleaved cold-spawn runs on Linux x86-64 (commit 8f0c8b3, 9.6 MiB release LTO full) vs Node v26.15.1 (cache ON). Linux fork+execve sets a ~1.0 to 1.2 ms floor.",
+          rows: [
+            { label: "SessionStart", sub: "Workspace snapshot", blood: 1.20, node: 68.06, unit: "ms", delta: "56.6x faster", slower: false },
+            { label: "PreToolUse", sub: "Read guard allow", blood: 1.22, node: 47.46, unit: "ms", delta: "38.8x faster", slower: false },
+            { label: "Stop", sub: "No-db clean exit", blood: 1.25, node: 32.84, unit: "ms", delta: "26.2x faster", slower: false }
+          ]
+        },
+        search: {
+          note: "Steady-state stdio MCP medians on realistic repository and multi-document SQLite workloads (commit 8f0c8b3, 0 errors). ctx_index uses pure-Blood chunk_trigrams because pkg/bsqlite lacks tokenize='trigram'.",
+          rows: [
+            { label: "batch_search regex", sub: "15 runs, repo scan", blood: 0.59, node: 16.53, unit: "ms", delta: "28.1x faster", slower: false },
+            { label: "batch_search text", sub: "15 runs, repo scan", blood: 0.69, node: 14.67, unit: "ms", delta: "21.1x faster", slower: false },
+            { label: "ctx_search CJK", sub: "15 runs, multi-doc DB", blood: 1.75, node: 2.91, unit: "ms", delta: "1.7x faster", slower: false },
+            { label: "ctx_index ~89 KiB", sub: "7 runs, unique doc", blood: 11.88, node: 6.22, unit: "ms", delta: "0.52x (C sqlite)", slower: true }
+          ]
+        },
+        memory: {
+          note: "Mean resident set size (RSS) measured across live resident MCP processes on Linux x86-64 (agy-blood: 12 fast / 10 context; Node agy-dart: 4 fast / 4 context).",
+          rows: [
+            { label: "mcp fast", sub: "Per-session worker", blood: 8.5, node: 17.5, unit: "MB", delta: "51% less RAM", slower: false },
+            { label: "mcp context", sub: "Per-session worker", blood: 10.0, node: 22.3, unit: "MB", delta: "55% less RAM", slower: false },
+            { label: "Combined session", sub: "fast + context", blood: 18.5, node: 39.8, unit: "MB", delta: "54% less RAM", slower: false }
+          ]
+        }
+      };
+
+      var INSTALL_DATA = {
+        antigravity: {
+          note: "Staged install validates the binary and all 3 JSON manifests before moving the old plugin into --backup-dir. Requires Blood 0.0.23, clang, ld.lld, and ripgrep.",
+          code: [
+            "export PATH=\"$HOME/.blood/bin:$PATH\"",
+            "blood pkg fetch",
+            "blood build --release --lto full agy_cli.main -o target/agy-blood",
+            "",
+            "./target/agy-blood install --replace \\",
+            "  --target ~/.gemini/config/plugins/agy-dart \\",
+            "  --backup-dir ~/.agy-dart/backups/plugin-prev-$(date +%Y%m%d-%H%M%S) \\",
+            "  --repo-root \"$(pwd)\"",
+            "",
+            "~/.gemini/config/plugins/agy-dart/bin/agy-blood doctor",
+            "agy plugin validate ~/.gemini/config/plugins/agy-dart --strict --json"
+          ].join("\n")
+        },
+        claude: {
+          note: "Update mcpServers in ~/.claude.json and verify with claude mcp list.",
+          code: [
+            "{",
+            "  \"mcpServers\": {",
+            "    \"agy-dart_fast\": {",
+            "      \"command\": \"/path/to/.gemini/config/plugins/agy-dart/bin/agy-blood\",",
+            "      \"args\": [\"mcp\", \"fast\"]",
+            "    },",
+            "    \"agy-dart_context\": {",
+            "      \"command\": \"/path/to/.gemini/config/plugins/agy-dart/bin/agy-blood\",",
+            "      \"args\": [\"mcp\", \"context\"]",
+            "    }",
+            "  }",
+            "}"
+          ].join("\n")
+        },
+        codex: {
+          note: "Update the MCP block in ~/.codex/config.toml and verify with codex mcp list --json.",
+          code: [
+            "[mcp_servers.agy_dart_fast]",
+            "command = \"/path/to/.gemini/config/plugins/agy-dart/bin/agy-blood\"",
+            "args = [\"mcp\", \"fast\"]",
+            "",
+            "[mcp_servers.agy_dart_context]",
+            "command = \"/path/to/.gemini/config/plugins/agy-dart/bin/agy-blood\"",
+            "args = [\"mcp\", \"context\"]"
+          ].join("\n")
+        },
+        pi: {
+          note: "Point agy-dart-fast and agy-dart-context in ~/.pi/agent/mcp.json to the installed agy-blood binary.",
+          code: [
+            "{",
+            "  \"mcpServers\": {",
+            "    \"agy-dart-fast\": {",
+            "      \"command\": \"/path/to/.gemini/config/plugins/agy-dart/bin/agy-blood\",",
+            "      \"args\": [\"mcp\", \"fast\"]",
+            "    },",
+            "    \"agy-dart-context\": {",
+            "      \"command\": \"/path/to/.gemini/config/plugins/agy-dart/bin/agy-blood\",",
+            "      \"args\": [\"mcp\", \"context\"],",
+            "      \"timeout\": 310",
+            "    }",
+            "  }",
+            "}"
+          ].join("\n")
+        }
+      };
+
+      var barsEl = document.getElementById("bench-bars");
+      var noteEl = document.getElementById("bench-note");
+      var codeEl = document.getElementById("install-code");
+      var installNoteEl = document.getElementById("install-note");
+      var copyBtn = document.getElementById("copy-btn");
+
+      function renderBench(key) {
+        var ds = BENCH_DATA[key];
+        var maxVal = 0;
+        ds.rows.forEach(function (r) {
+          if (r.blood > maxVal) maxVal = r.blood;
+          if (r.node > maxVal) maxVal = r.node;
+        });
+        barsEl.innerHTML = "";
+        ds.rows.forEach(function (r) {
+          var bPct = Math.max(0.025, r.blood / maxVal);
+          var nPct = Math.max(0.025, r.node / maxVal);
+          var row = document.createElement("div");
+          row.className = "bar-row";
+          row.innerHTML =
+            "<div class=\"bar-label\">" + r.label + "<span class=\"bar-sub\">" + r.sub + "</span></div>" +
+            "<div class=\"bar-tracks\">" +
+              "<div class=\"track-line\">" +
+                "<div class=\"track\"><div class=\"fill " + (r.slower ? "fill-blood-slower" : "fill-blood") + "\" style=\"transform:scaleX(" + bPct.toFixed(4) + ")\"></div></div>" +
+                "<span class=\"val val-blood\">" + r.blood.toFixed(r.unit === "MB" ? 1 : 2) + " " + r.unit + "</span>" +
+              "</div>" +
+              "<div class=\"track-line\">" +
+                "<div class=\"track\"><div class=\"fill fill-node\" style=\"transform:scaleX(" + nPct.toFixed(4) + ")\"></div></div>" +
+                "<span class=\"val\">" + r.node.toFixed(r.unit === "MB" ? 1 : 2) + " " + r.unit + "</span>" +
+              "</div>" +
+            "</div>" +
+            "<div class=\"bar-delta" + (r.slower ? " slower" : "") + "\">" + r.delta + "</div>";
+          barsEl.appendChild(row);
+        });
+        noteEl.textContent = ds.note;
+      }
+
+      function renderInstall(key) {
+        var item = INSTALL_DATA[key];
+        codeEl.textContent = item.code;
+        installNoteEl.textContent = item.note;
+        copyBtn.textContent = "Copy snippet";
+      }
+
+      document.querySelectorAll("[data-bench]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          document.querySelectorAll("[data-bench]").forEach(function (b) {
+            b.setAttribute("aria-selected", b === btn ? "true" : "false");
+          });
+          renderBench(btn.getAttribute("data-bench"));
+        });
+      });
+
+      document.querySelectorAll("[data-client]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          document.querySelectorAll("[data-client]").forEach(function (b) {
+            b.setAttribute("aria-selected", b === btn ? "true" : "false");
+          });
+          renderInstall(btn.getAttribute("data-client"));
+        });
+      });
+
+      copyBtn.addEventListener("click", function () {
+        var txt = codeEl.textContent;
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(txt).then(function () {
+            copyBtn.textContent = "Copied";
+            setTimeout(function () { copyBtn.textContent = "Copy snippet"; }, 1800);
+          });
+        }
+      });
+
+      renderBench("hooks");
+      renderInstall("antigravity");
+    })();
+  </script>
 </body>
 </html>
