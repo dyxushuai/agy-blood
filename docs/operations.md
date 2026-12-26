@@ -2,7 +2,23 @@
 
 Follow these procedures to install, upgrade, audit, switch tool-loading modes, and roll back `agy-blood`.
 
-## Install or upgrade with backup
+## Prebuilt install (Linux x86_64)
+
+Download, verify SHA-256, install the binary to `~/.local/bin/agy-blood`, and stage-install the Antigravity plugin (backing up any existing directory under `~/.agy-dart/backups/`):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/dyxushuai/agy-blood/main/scripts/install.sh | sh
+```
+
+Preview resolved URLs and paths without modifying disk:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/dyxushuai/agy-blood/main/scripts/install.sh | sh -s -- --dry-run
+```
+
+Supported flags: `--version vX.Y.Z`, `--prefix DIR`, `--target DIR`, `--backup-dir DIR`, `--tool-loading fast-eager|lazy`, `--binary-only`, and `--dry-run`.
+
+## Install or upgrade from source with backup
 
 1. Build the release binary with full LTO:
 

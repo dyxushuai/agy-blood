@@ -32,7 +32,13 @@ Keep search, indexed context, and lifecycle hooks separated behind clear capabil
 
 In five steps you will build `agy-blood`, install it with a backup, validate the manifests, run host audits, and know how to roll back.
 
-1. Build the release binary with Blood `0.0.23`, `clang`, `ld.lld`, and `ripgrep`:
+1. Install prebuilt Linux `x86_64` binary and Antigravity plugin (no Blood toolchain needed):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/dyxushuai/agy-blood/main/scripts/install.sh | sh
+```
+
+	Pass `--version v0.1.0`, `--prefix DIR`, `--target DIR`, `--tool-loading lazy`, `--binary-only`, or `--dry-run` via `sh -s -- ...`. To build from source with Blood `0.0.23`, `clang`, `ld.lld`, and `ripgrep` instead:
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
@@ -42,7 +48,7 @@ blood build --release --lto full agy_cli.main -o target/agy-blood
 
 	Check `ls -lh target/agy-blood`. You should see a single binary around `9.7 MiB`.
 
-2. Install into Antigravity using staged manifest validation and a backup path:
+2. If building from source, install into Antigravity using staged manifest validation and a backup path:
 
 ```sh
 ./target/agy-blood install --replace \

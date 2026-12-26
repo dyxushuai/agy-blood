@@ -783,7 +783,7 @@
       <div class="container">
         <h1>One native binary for Antigravity.</h1>
         <p class="hero-copy">Replace Node agy-dart with a compiled Blood binary. Faster hooks, half the memory, and zero runtime dependencies.</p>
-        <a class="cta" href="#install">Install from source</a>
+        <a class="cta" href="#install">Install</a>
       </div>
     </section>
 
@@ -962,19 +962,19 @@
 
       var INSTALL_DATA = {
         antigravity: {
-          note: "Staged install validates the binary and all 3 JSON manifests before moving the old plugin into --backup-dir. Requires Blood 0.0.23, clang, ld.lld, and ripgrep.",
+          note: "Linux x86_64 prebuilt installer verifies SHA-256, installs the binary, and validates all 3 JSON manifests before backing up the old plugin. Source builds require Blood 0.0.23, clang, ld.lld, and ripgrep.",
           code: [
+            "# Prebuilt Linux x86_64 (no Blood toolchain needed)",
+            "curl -fsSL https://raw.githubusercontent.com/dyxushuai/agy-blood/main/scripts/install.sh | sh",
+            "",
+            "# Or build from source with Blood 0.0.23",
             "export PATH=\"$HOME/.blood/bin:$PATH\"",
             "blood pkg fetch",
             "blood build --release --lto full agy_cli.main -o target/agy-blood",
-            "",
             "./target/agy-blood install --replace \\",
             "  --target ~/.gemini/config/plugins/agy-dart \\",
             "  --backup-dir ~/.agy-dart/backups/plugin-prev-$(date +%Y%m%d-%H%M%S) \\",
-            "  --repo-root \"$(pwd)\"",
-            "",
-            "~/.gemini/config/plugins/agy-dart/bin/agy-blood doctor",
-            "agy plugin validate ~/.gemini/config/plugins/agy-dart --strict --json"
+            "  --repo-root \"$(pwd)\""
           ].join("\n")
         },
         claude: {
