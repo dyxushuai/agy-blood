@@ -1,0 +1,145 @@
+/// Pure HTML-to-text cleaner for `ctx_index` URL fetches (zero capabilities).
+namespace agy_core
+
+/// Returns true when `raw` appears to be an HTML document rather than plain text/Markdown/JSON.
+pub fn looks_like_html(raw: str) -> bool {
+    let head_len = if raw.len() > 2048u64 { raw.floor_char_boundary(2048u64) } else { raw.len() }
+    let slice: view str = raw[0..head_len]
+    let low = ascii_lower(slice.trim())
+    if low.starts_with("<!doctype html") || low.starts_with("<html") { return true }
+    low.contains("<head") || low.contains("<body")
+}
+
+/// Strips script/style/noscript blocks, converts block tags to newlines, removes tags,
+/// decodes common HTML entities, and collapses redundant whitespace.
+pub fn strip_html_to_text(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len() / 2u64 + 64u64)
+    let low = ascii_lower(raw)
+    let n = raw.len()
+    let i = 0u64
+    let skip_end = ""
+    while i < n {
+        if !skip_end.is_empty() {
+            if raw.byte(i) == '<' && starts_at(low, i, skip_end) {
+                while i < n && raw.byte(i) != '>' { i += 1u64 }
+                if i < n { i += 1u64 }
+                skip_end = ""
+                out.push_byte('\n')
+                continue
+            }
+            i += 1u64
+            continue
+        }
+        if raw.byte(i) == '<' {
+            if starts_at(low, i, "<script") {
+                skip_end = "</script"
+                while i < n && raw.byte(i) != '>' { i += 1u64 }
+                if i < n { i += 1u64 }
+                continue
+            }
+            if starts_at(low, i, "<style") {
+                skip_end = "</style"
+                while i < n && raw.byte(i) != '>' { i += 1u64 }
+                if i < n { i += 1u64 }
+                continue
+            }
+            if starts_at(low, i, "<noscript") {
+                skip_end = "</noscript"
+                while i < n && raw.byte(i) != '>' { i += 1u64 }
+                if i < n { i += 1u64 }
+                continue
+            }
+            if is_block_tag_at(low, i) {
+                out.push_byte('\n')
+            } else {
+                out.push_byte(' ')
+            }
+            while i < n && raw.byte(i) != '>' { i += 1u64 }
+            if i < n { i += 1u64 }
+            continue
+        }
+        if raw.byte(i) == '&' {
+            let (decoded, adv) = decode_html_entity(raw, i)
+            if adv > 0u64 {
+                out.push_str(decoded)
+                i += adv
+                continue
+            }
+        }
+        out.push_byte(raw.byte(i))
+        i += 1u64
+    }
+    collapse_html_whitespace(out.into_str_lossy())
+}
+
+priv fn starts_at(hay: str, pos: u64, needle: str) -> bool {
+    if pos + needle.len() > hay.len() { return false }
+    for j in 0..needle.len() {
+        if hay.byte(pos + j) != needle.byte(j) { return false }
+    }
+    true
+}
+
+priv fn is_block_tag_at(low: str, pos: u64) -> bool {
+    let tags: [str; 17] = [
+        "<p>", "<p ", "</p>",
+        "<div", "</div>",
+        "<br",
+        "<li", "</li>",
+        "<h1", "<h2", "<h3", "<h4", "<h5", "<h6",
+        "<tr", "<section", "<article",
+    ]
+    for i in 0..tags.len() {
+        if starts_at(low, pos, tags[i]) { return true }
+    }
+    false
+}
+
+priv fn decode_html_entity(s: str, pos: u64) -> (str, u64) {
+    if starts_at(s, pos, "&amp;") { return ("&", 5u64) }
+    if starts_at(s, pos, "&lt;") { return ("<", 4u64) }
+    if starts_at(s, pos, "&gt;") { return (">", 4u64) }
+    if starts_at(s, pos, "&quot;") { return ("\"", 6u64) }
+    if starts_at(s, pos, "&#39;") { return ("'", 5u64) }
+    if starts_at(s, pos, "&apos;") { return ("'", 6u64) }
+    if starts_at(s, pos, "&nbsp;") { return (" ", 6u64) }
+    ("", 0u64)
+}
+
+priv fn collapse_html_whitespace(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let lines = text.lines()
+    let blank_run = 0u64
+    for i in 0..lines.len() {
+        let collapsed = collapse_spaces(lines[i])
+        if collapsed.is_empty() {
+            blank_run += 1u64
+            if blank_run == 1u64 && out.len() > 0u64 {
+                out.push_byte('\n')
+            }
+            continue
+        }
+        blank_run = 0u64
+        out.push_str(collapsed)
+        out.push_byte('\n')
+    }
+    out.into_str_lossy().trim()
+}
+
+priv fn collapse_spaces(line: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(line.len())
+    let in_ws = false
+    for i in 0..line.len() {
+        let b = line.byte(i)
+        if b == ' ' || b == '\t' || b == '\r' {
+            if !in_ws && out.len() > 0u64 {
+                out.push_byte(' ')
+            }
+            in_ws = true
+        } else {
+            out.push_byte(b)
+            in_ws = false
+        }
+    }
+    out.into_str_lossy().trim()
+}

@@ -1,5 +1,7 @@
-/// `read_slices`: batched symbol outlines (with optional outline_cache) and 1-based line ranges.
+/// `read_slices`: batched symbol outlines (with binary/size guards) and 1-based line ranges.
 namespace agy_fast
+
+priv const MAX_SLICE_FILE_BYTES: u64 = 2097152u64
 
 @derive(Copy)
 pub struct LineRange {
@@ -62,15 +64,12 @@ pub fn run_read_slices(
     for i in 0..o_cap {
         let p = outlines[i]
         let rendered = match ws.resolve_contained(p, false) {
-            .Ok((abs, rel)) => {
-                let txt_opt: Option<str> = try { std.sys.Fs.read_text(abs)? }
-                match txt_opt {
-                    .Some(txt) => {
-                        let syms = agy_core.extract_outline_symbols(rel, txt)
-                        agy_core.render_outline(rel, agy_core.count_lines(txt), syms, 4000u64)
-                    }
-                    .None => "### $p\nerror: unreadable file\n",
+            .Ok((abs, rel)) => match read_text_guarded(abs) {
+                .Ok(txt) => {
+                    let syms = agy_core.extract_outline_symbols(rel, txt)
+                    agy_core.render_outline(rel, agy_core.count_lines(txt), syms, 4000u64)
                 }
+                .Err(msg) => "### $rel\nerror: $msg\n",
             }
             .Err(msg) => "### $p\nerror: $msg\n",
         }
@@ -109,13 +108,40 @@ pub fn run_read_slices(
     agy_core.redact_secrets(agy_core.truncate_utf8_bytes(out.into_str_lossy(), agy_core.MAX_INLINE_BYTES), redact).text
 }
 
+priv fn read_text_guarded(abs: str) -> Result<str, str> needs { std.sys.Fs } {
+    let st = match try { std.sys.Fs.stat(abs)? } {
+        .Ok(s) => s,
+        .Err(_) => return .Err("cannot stat file"),
+    }
+    if st.kind != std.sys.FileKind.File {
+        return .Err("path is not a regular file")
+    }
+    if st.len > MAX_SLICE_FILE_BYTES {
+        return .Err("file exceeds 2 MiB slice limit; use ctx_index + ctx_search")
+    }
+    let raw_opt: Option<Vec<u8>> = try { std.sys.Fs.read(abs)? }
+    let .Some(raw) = raw_opt else { return .Err("unreadable file") }
+    let probe_len = if raw.len() > 8192u64 { 8192u64 } else { raw.len() }
+    for i in 0..probe_len {
+        if raw[i] == 0u8 {
+            return .Err("binary file not supported in read_slices")
+        }
+    }
+    match try { std.text.from_utf8(raw)? } {
+        .Ok(txt) => .Ok(txt),
+        .Err(_) => .Err("file is not valid UTF-8 text"),
+    }
+}
+
 priv fn render_slice_request(ws: Workspace, sr: SliceRequest) -> str needs { std.sys.Fs } {
     let (abs, rel) = match ws.resolve_contained(sr.path, false) {
         .Ok(pair) => pair,
         .Err(msg) => return "### ${sr.path}\nerror: $msg\n",
     }
-    let txt_opt: Option<str> = try { std.sys.Fs.read_text(abs)? }
-    let .Some(txt) = txt_opt else { return "### $rel\nerror: unreadable file\n" }
+    let txt = match read_text_guarded(abs) {
+        .Ok(s) => s,
+        .Err(msg) => return "### $rel\nerror: $msg\n",
+    }
     let out = std.bytes.Bytes.new()
     out.push_str("### $rel\n")
     for r in sr.ranges {

@@ -150,3 +150,37 @@ test "hooks wired config: exempt lists, outline cache, diff_read, repo_cache, ca
         assert cw2 == "{}"
     }
 }
+
+test "hooks post_tool_use: apply_edits, call_mcp_tool ctx_resume, test/build checkpoints" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("agy-hooks-post")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = td.path()
+        let db = std.path.join(root, "ctx.db")
+        let cfg = agy_core.Config.default()
+
+        let edited = std.path.join(root, "mod.blood")
+        std.sys.write_text(edited, "namespace m\n")?
+        let _ = handle_post_tool_use("{\"conversationId\":\"p1\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"read_file\",\"args\":{\"Path\":\"$edited\"}}}", cfg, db)
+        // apply_edits invalidates file_reads and records modified file in checkpoint
+        let ae = "{\"conversationId\":\"p1\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"mcp_agy-dart_fast_apply_edits\",\"args\":{\"cwd\":\"$root\",\"edits\":[{\"path\":\"mod.blood\",\"hunks\":[{\"target\":\"m\",\"replacement\":\"n\"}]}]}}}"
+        assert handle_post_tool_use(ae, cfg, db) == "{}"
+
+        // Record failing test and passing build
+        let tst = "{\"conversationId\":\"p1\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"cargo test --workspace\"}},\"output\":\"FAIL exit=1\\nerror: assertion failed in foo\"}"
+        assert handle_post_tool_use(tst, cfg, db) == "{}"
+        let bld = "{\"conversationId\":\"p1\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"blood build --release\"}},\"output\":\"ok: built exit=0\"}"
+        assert handle_post_tool_use(bld, cfg, db) == "{}"
+
+        let tx = std.path.join(root, "post-tx.jsonl")
+        std.sys.write_text(tx, "{\"type\":\"CHECKPOINT\",\"stepIndex\":12}\n")?
+        let anchor = handle_pre_invocation("{\"conversationId\":\"p1\",\"transcriptPath\":\"$tx\"}", cfg, db)
+        assert anchor.contains("mod.blood")
+        assert anchor.contains("Last test: FAIL: cargo test")
+        assert anchor.contains("Last build: PASS: blood build")
+
+        // call_mcp_tool wrapping ctx_resume clears file_reads
+        let rs = "{\"conversationId\":\"p1\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"call_mcp_tool\",\"args\":{\"ServerName\":\"agy-dart_context\",\"ToolName\":\"ctx_resume\",\"Arguments\":{}}}}"
+        assert handle_post_tool_use(rs, cfg, db) == "{}"
+    }
+}

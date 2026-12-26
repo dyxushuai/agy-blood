@@ -18,9 +18,10 @@ Out of scope: Sidecar web dashboard GUI, macOS/Windows Dynamic Island popouts, S
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
 blood pkg fetch
-bash scripts/check-gates.sh          # 24/24 unit tests, 0 lint warnings/errors
+bash scripts/check-gates.sh          # 27/27 unit tests, 0 lint warnings/errors
 blood build --release --lto full agy_cli.main -o target/agy-blood
 python3 scripts/diff-parity.py --suite all
+python3 scripts/stress-test.py       # 8-way concurrent SQLite WAL stress test
 python3 scripts/bench-vs-node.py
 ```
 
@@ -48,32 +49,32 @@ python3 scripts/bench-vs-node.py
 
 ## Benchmarks
 
-Linux x86-64, `target/agy-blood` (`9.5 MiB`, `--release --lto full`), via `scripts/bench-vs-node.py` (interleaved ordering, identical output verified on warmup, median / p95).
+Linux x86-64, `target/agy-blood` (`9.7 MiB`, `--release --lto full`), via `scripts/bench-vs-node.py` (interleaved ordering, identical output verified on warmup, median / p95).
 
 ### 1. Cold Spawn vs Node (compile cache ON, 11 interleaved runs)
 
 | Workload | `agy-blood` (med / p95) | Node `agy-dart` (med / p95) | Speedup (med) |
 | --- | ---: | ---: | ---: |
-| `PreToolUse` allow (fast path) | `1.36 / 1.59 ms` | `46.44 / 51.05 ms` | **`34.17x`** |
-| `SessionStart` snapshot | `1.49 / 1.84 ms` | `66.57 / 71.01 ms` | **`44.80x`** |
-| `Stop` hook (no-db fast exit) | `1.38 / 1.52 ms` | `32.67 / 37.17 ms` | **`23.75x`** |
+| `PreToolUse` allow (fast path) | `1.40 / 2.25 ms` | `43.35 / 45.81 ms` | **`30.87x`** |
+| `SessionStart` snapshot | `1.31 / 1.92 ms` | `63.84 / 79.11 ms` | **`48.55x`** |
+| `Stop` hook (no-db fast exit) | `1.17 / 1.27 ms` | `28.19 / 50.15 ms` | **`24.01x`** |
 
 ### 2. Cold Spawn vs Node (`AGY_DART_DISABLE_COMPILE_CACHE=1`, 11 interleaved runs)
 
 | Workload | `agy-blood` (med / p95) | Node `agy-dart` (med / p95) | Speedup (med) |
 | --- | ---: | ---: | ---: |
-| `PreToolUse` allow (fast path) | `1.40 / 1.53 ms` | `42.38 / 46.97 ms` | **`30.27x`** |
-| `SessionStart` snapshot | `1.59 / 1.78 ms` | `70.15 / 75.90 ms` | **`44.18x`** |
-| `Stop` hook (no-db fast exit) | `1.31 / 1.77 ms` | `30.49 / 36.81 ms` | **`23.23x`** |
+| `PreToolUse` allow (fast path) | `1.25 / 2.59 ms` | `40.50 / 47.46 ms` | **`32.48x`** |
+| `SessionStart` snapshot | `1.69 / 7.14 ms` | `78.33 / 95.15 ms` | **`46.22x`** |
+| `Stop` hook (no-db fast exit) | `1.47 / 9.11 ms` | `37.43 / 150.64 ms` | **`25.42x`** |
 
 ### 3. Steady-State Persistent MCP Server (20 interleaved calls)
 
 | Workload | `agy-blood` (med / p95) | Node `agy-dart` (med / p95) | Speedup (med) |
 | --- | ---: | ---: | ---: |
-| `fast` MCP: `batch_search` | `1.83 / 2.01 ms` | `16.13 / 18.62 ms` | **`8.82x`** |
-| `context` MCP: `ctx_search` (indexed) | `1.75 / 2.06 ms` | `1.33 / 2.50 ms` | `0.76x` |
+| `fast` MCP: `batch_search` | `0.56 / 1.09 ms` | `20.86 / 56.42 ms` | **`37.02x`** |
+| `context` MCP: `ctx_search` (indexed) | `0.37 / 0.58 ms` | `1.58 / 2.24 ms` | **`4.33x`** |
 
-Note: on steady-state single-doc `ctx_search`, pure-Blood `bsqlite` + pure-Blood BM25/trigram is `0.42 ms` slower at median than C `node:sqlite` (`1.75 ms` vs `1.33 ms`) with lower p95 tail (`2.06 ms` vs `2.50 ms`).
+Adding a necessary-substring pre-check before secret-redaction regex compilation and collapsing trigram frequency probing into a single `GROUP BY` query cut steady-state `fast` MCP median from `1.83 ms` to `0.56 ms` and `context` MCP `ctx_search` median from `1.75 ms` to `0.37 ms` (now `4.33x` faster than Node `node:sqlite`).
 
 ## Architecture
 

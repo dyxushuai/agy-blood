@@ -67,7 +67,12 @@ priv fn index_url(
     let .Some(raw_text) = body_opt else {
         return ("error: response body is not valid UTF-8 for $url", false)
     }
-    let clean = agy_core.redact_secrets(raw_text, args.redact).text
+    let text_body = if agy_core.looks_like_html(raw_text) {
+        agy_core.strip_html_to_text(raw_text)
+    } else {
+        raw_text
+    }
+    let clean = agy_core.redact_secrets(text_body, args.redact).text
     let lbl = if !args.label.trim().is_empty() { args.label.trim() } else { url }
     match try {
         store.index_content(agy_store.IndexRequest {

@@ -9,7 +9,7 @@ pub struct InstallArgs {
 }
 
 /// Installs `agy-blood` binary + generated `plugin.json`/`mcp_config.json`/`hooks.json` + static assets.
-pub fn cmd_install(args: InstallArgs, repo_root: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } {
+pub fn cmd_install(args: InstallArgs, repo_root: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let target = args.target.trim()
     if target.is_empty() {
         std.sys.Stdio.eprintln("install: target directory is required")

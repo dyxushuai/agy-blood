@@ -59,7 +59,7 @@ pub fn run_apply_edits(ws: Workspace, edits: [FileEdit], opts: ApplyEditsOptions
         let existing_idx = planned_by_abs.lookup(abs)
         let res = match existing_idx {
             .Some(idx) => apply_edit_over_buffer(planned[idx], e),
-            .None => plan_one_edit(abs.clone(), rel, e),
+            .None => plan_one_edit(abs, rel, e),
         }
         match res {
             .Ok(pw) => match existing_idx {

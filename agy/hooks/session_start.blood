@@ -59,7 +59,7 @@ pub fn handle_session_start(raw_stdin: str, cfg: agy_core.Config, db_path: str) 
                 if cached_opt is .Some(.Some(cached)) && !cached.is_empty() {
                     snapshot = cached
                 } else {
-                    snapshot = agy_fast.build_workspace_snapshot_opts(workspace_dir, false, cfg.repo_hubs)
+                    snapshot = agy_fast.build_workspace_snapshot_with(workspace_dir, agy_fast.SnapshotOptions { include_git: false, include_hubs: cfg.repo_hubs })
                     if !snapshot.is_empty() {
                         let _ = try { store.put_repo_cache(workspace_dir, head_sha, cache_kind, snapshot)? }
                     }
@@ -68,7 +68,7 @@ pub fn handle_session_start(raw_stdin: str, cfg: agy_core.Config, db_path: str) 
             }
         }
         if snapshot.is_empty() {
-            snapshot = agy_fast.build_workspace_snapshot_opts(workspace_dir, include_git, cfg.repo_hubs)
+            snapshot = agy_fast.build_workspace_snapshot_with(workspace_dir, agy_fast.SnapshotOptions { include_git, include_hubs: cfg.repo_hubs })
         }
     }
     let body = if snapshot.is_empty() {

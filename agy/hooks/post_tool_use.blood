@@ -1,4 +1,5 @@
-/// PostToolUse hook: records reads/snapshots, invalidates edited files, clears session on ctx_resume.
+/// PostToolUse hook: unwraps `call_mcp_tool`, records reads/snapshots, invalidates edited files
+/// (including `apply_edits`), records last test/build outcomes, and clears session on `ctx_resume`.
 namespace agy_hooks
 
 /// Processes a PostToolUse JSON payload and always returns `"{}"` (fail-open).
@@ -10,7 +11,12 @@ pub fn handle_post_tool_use(raw_stdin: str, cfg: agy_core.Config, db_path: str) 
     let root = doc.root()
     if !root.is_object() { return "{}" }
 
-    let (tool_name, args_json) = extract_post_tool(root)
+    let (raw_tool, raw_args_json) = extract_post_tool(root)
+    let raw_args_doc = match try { std.json.Doc.parse(raw_args_json)? } {
+        .Ok(d) => d,
+        .Err(_) => return "{}",
+    }
+    let (tool_name, args_json) = unwrap_mcp_call(raw_tool, raw_args_doc.root(), raw_args_json)
     let args_doc = match try { std.json.Doc.parse(args_json)? } {
         .Ok(d) => d,
         .Err(_) => return "{}",
@@ -21,6 +27,7 @@ pub fn handle_post_tool_use(raw_stdin: str, cfg: agy_core.Config, db_path: str) 
     let env_conv = std.sys.Env.var("ANTIGRAVITY_CONVERSATION_ID") ?? ""
     let session_id = agy_core.resolve_session_id(root, env_root, env_parent, env_conv)
     let cwd = agy_core.find_str_nested(root, "cwd") ?? "."
+    let result_text = extract_result_text(root)
 
     let store_opt: Option<agy_store.Store> = try { agy_store.Store.open(db_path, true)? }
     let .Some(store) = move store_opt else { return "{}" }
@@ -34,6 +41,14 @@ pub fn handle_post_tool_use(raw_stdin: str, cfg: agy_core.Config, db_path: str) 
             let _ = try { store.invalidate_file_reads(session_id, abs)? }
             record_modified_file(mut store, session_id, cwd, abs)
         }
+        return "{}"
+    }
+    if tool_name == "apply_edits" || tool_name.ends_with("_apply_edits") {
+        handle_apply_edits_post(mut store, session_id, cwd, args, result_text)
+        return "{}"
+    }
+    if tool_name == "run_command" || tool_name == "run_checks" || tool_name.ends_with("_run_checks") {
+        record_command_outcome(mut store, session_id, cwd, tool_name, args, result_text)
         return "{}"
     }
     if tool_name.ends_with("ctx_resume") && !(args.get("seq") is .Some(_)) {
@@ -105,6 +120,148 @@ priv fn extract_post_tool(root: std.json.DocNode) -> (str, str) {
     let name = if root.get("tool_name") is .Some(n) && n.as_str() is .Some(s) { s } else { "" }
     let args_json = match root.get("tool_input") { .Some(a) => a.encode(), .None => "{}" }
     (name, args_json)
+}
+
+priv fn unwrap_mcp_call(tool_name: str, args: std.json.DocNode, raw_args_json: str) -> (str, str) {
+    if tool_name != "call_mcp_tool" { return (tool_name.clone(), raw_args_json.clone()) }
+    let inner_tool = post_str_arg(args, ["ToolName", "toolName", "tool_name"])
+    if inner_tool.is_empty() { return (tool_name.clone(), raw_args_json.clone()) }
+    let inner_args = if args.get("Arguments") is .Some(a) {
+        if a.as_str() is .Some(s) { s } else { a.encode() }
+    } else if args.get("arguments") is .Some(a) {
+        if a.as_str() is .Some(s) { s } else { a.encode() }
+    } else {
+        "{}"
+    }
+    (inner_tool, inner_args)
+}
+
+priv fn extract_result_text(root: std.json.DocNode) -> str {
+    let keys: [str; 5] = ["toolResult", "tool_response", "result", "output", "response"]
+    for i in 0..keys.len() {
+        if root.get(keys[i]) is .Some(n) {
+            if n.as_str() is .Some(s) { return s }
+            return n.encode()
+        }
+    }
+    if root.get("toolCall") is .Some(tc) && tc.is_object() {
+        if tc.get("output") is .Some(n) {
+            if n.as_str() is .Some(s) { return s }
+            return n.encode()
+        }
+        if tc.get("result") is .Some(n) {
+            if n.as_str() is .Some(s) { return s }
+            return n.encode()
+        }
+    }
+    ""
+}
+
+priv fn handle_apply_edits_post(
+    mut store: agy_store.Store,
+    session_id: str,
+    hook_cwd: str,
+    args: std.json.DocNode,
+    result_text: str,
+) needs { std.sys.Fs, std.sys.Clock } {
+    if args.get("dryRun") is .Some(dn) && dn.as_bool() is .Some(true) { return }
+    let edit_cwd = post_str_arg(args, ["cwd"])
+    let base_cwd = if !edit_cwd.is_empty() { edit_cwd } else { hook_cwd.clone() }
+    if args.get("edits") is .Some(arr) && arr.is_array() {
+        for i in 0..arr.len() {
+            if arr.at(i) is .Some(item) && item.is_object() {
+                let p = post_str_arg(item, ["path", "Path"])
+                if !p.is_empty() {
+                    let abs = if p.starts_with("/") { p } else { std.path.join(base_cwd, p) }
+                    let _ = try { store.invalidate_file_reads(session_id, abs)? }
+                    record_modified_file(mut store, session_id, base_cwd, abs)
+                }
+            }
+        }
+    }
+    let verify_cmd = post_str_arg(args, ["verify"])
+    if !verify_cmd.is_empty() {
+        update_cmd_checkpoint(mut store, session_id, base_cwd, verify_cmd, result_text)
+    }
+}
+
+priv fn record_command_outcome(
+    mut store: agy_store.Store,
+    session_id: str,
+    hook_cwd: str,
+    tool_name: str,
+    args: std.json.DocNode,
+    result_text: str,
+) needs { std.sys.Fs, std.sys.Clock } {
+    let label = if tool_name == "run_checks" || tool_name.ends_with("_run_checks") {
+        let parts: Vec<str> = []
+        if args.get("commands") is .Some(arr) && arr.is_array() {
+            for i in 0..arr.len() {
+                if arr.at(i) is .Some(c) && c.is_object() {
+                    let cs = post_str_arg(c, ["command", "name"])
+                    if !cs.is_empty() { parts.push(cs) }
+                }
+            }
+        }
+        std.text.join(parts, "; ")
+    } else {
+        post_str_arg(args, ["CommandLine", "command"])
+    }
+    if label.is_empty() { return }
+    update_cmd_checkpoint(mut store, session_id, hook_cwd, label, result_text)
+}
+
+priv fn update_cmd_checkpoint(
+    mut store: agy_store.Store,
+    session_id: str,
+    cwd: str,
+    cmd_label: str,
+    result_text: str,
+) needs { std.sys.Fs, std.sys.Clock } {
+    let low = agy_core.ascii_lower(cmd_label)
+    let is_test = low.contains("test") || low.contains("pytest") || low.contains("jest") ||
+        low.contains("vitest") || low.contains("unittest")
+    let is_build = low.contains("build") || low.contains("check") || low.contains("clippy") ||
+        low.contains("lint") || low.contains("tsc") || low.contains("make")
+    if !is_test && !is_build { return }
+    let res_low = agy_core.ascii_lower(result_text)
+    let failed = res_low.contains("fail") || res_low.contains("error") ||
+        (res_low.contains("exit=") && !res_low.contains("exit=0")) ||
+        res_low.contains("exited with code ") && !res_low.contains("exited with code 0")
+    let tag = if failed { "FAIL" } else { "PASS" }
+    let short_cmd = agy_core.truncate_utf8_bytes(cmd_label.trim(), 80u64)
+    let summary = if failed && !result_text.is_empty() {
+        let ex = agy_core.extract_failure_excerpt(result_text, 1u64, 96u64)
+        if ex.is_empty() {
+            agy_core.truncate_utf8_bytes("$tag: $short_cmd", 200u64)
+        } else {
+            agy_core.truncate_utf8_bytes("$tag: $short_cmd — $ex", 200u64)
+        }
+    } else {
+        agy_core.truncate_utf8_bytes("$tag: $short_cmd", 200u64)
+    }
+    let cp_opt: Option<Option<agy_store.Checkpoint>> = try { store.get_checkpoint(session_id)? }
+    let mod_json = "[]"
+    let last_test = ""
+    let last_build = ""
+    let wt = cwd.clone()
+    if cp_opt is .Some(.Some(cp)) {
+        if !cp.worktree.is_empty() { wt = cp.worktree }
+        if !cp.modified_files_json.is_empty() { mod_json = cp.modified_files_json }
+        last_test = cp.last_test_json
+        last_build = cp.last_build_json
+    }
+    if is_test { last_test = summary.clone() }
+    if is_build && !is_test { last_build = summary }
+    let _ = try {
+        store.upsert_checkpoint(agy_store.Checkpoint {
+            session_id: session_id.clone(),
+            worktree: wt,
+            modified_files_json: mod_json,
+            last_test_json: last_test,
+            last_build_json: last_build,
+        })?
+    }
 }
 
 priv fn post_str_arg(args: std.json.DocNode, keys: [str]) -> str {

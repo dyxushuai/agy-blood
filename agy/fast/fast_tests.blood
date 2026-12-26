@@ -131,5 +131,11 @@ test "fast regression: ancestor symlink, git guards, multiline, sort, dup edits,
         assert git_out.contains("+four")
         assert git_out.contains("refused")
         assert git_out.contains("disallowed git flag")
+
+        // read_slices rejects binary files containing NUL bytes
+        let bin_path = std.path.join(root, "blob.dat")
+        std.sys.Fs.write(bin_path, [0x41u8, 0x42u8, 0x00u8, 0x43u8])?
+        let bin_out = run_read_slices(ws, ["blob.dat"], [], ["blob.dat:1-2"], 8000u64, true)
+        assert bin_out.contains("binary file")
     }
 }

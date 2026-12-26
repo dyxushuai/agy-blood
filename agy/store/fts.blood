@@ -38,6 +38,13 @@ priv struct FtsCandidate {
     bm25: f64
 }
 
+priv struct ScopeSpec {
+    scope: str
+    want_src: str
+    want_sess: str
+    want_wt: str
+}
+
 /// Splits text into UTF-8-safe chunks bounded by `MAX_CHUNK_BYTES`, preferring line boundaries.
 pub fn chunk_text(text: str) -> Vec<str> {
     if text.is_empty() { return [] }
@@ -238,10 +245,11 @@ pub fn Store.search(
     if q_lower.is_empty() { return [] }
 
     // 1. FTS5 + pure-Blood BM25 pass (scope pushed into SQL before LIMIT)
+    let sc = ScopeSpec { scope: scope.clone(), want_src: source_id.clone(), want_sess: session_id.clone(), want_wt: worktree.clone() }
     let q_terms = extract_query_terms(q_lower)
     let fts_q = sanitize_fts_query(q_lower)
     if !fts_q.is_empty() {
-        let (sc_sql, sc_params) = scope_sql_clause(scope, source_id, session_id, worktree, "b.")
+        let (sc_sql, sc_params) = scope_sql_clause(sc, "b.")
         let fts_params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(fts_q)]
         for p in sc_params { fts_params.push(p.clone()) }
         let fts_sql = "SELECT b.source_id, b.ord, b.title, b.body FROM chunks f JOIN chunk_bodies b ON b.id = f.rowid WHERE chunks MATCH ?${sc_sql} LIMIT 200"
@@ -272,7 +280,7 @@ pub fn Store.search(
     if !q_tris.is_empty() {
         let probe_opt = pick_rarest_trigram(mut s, q_tris)?
         if probe_opt is .Some(probe) {
-            let (sc_sql, sc_params) = scope_sql_clause(scope, source_id, session_id, worktree, "b.")
+            let (sc_sql, sc_params) = scope_sql_clause(sc, "b.")
             let tri_params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(probe)]
             for p in sc_params { tri_params.push(p.clone()) }
             let tri_sql = "SELECT DISTINCT b.source_id, b.ord, b.title, b.body FROM chunk_trigrams t JOIN chunk_bodies b ON b.source_id = t.source_id AND b.session_id = t.session_id AND b.ord = t.ord WHERE t.tri = ?${sc_sql} LIMIT 120"
@@ -309,7 +317,7 @@ pub fn Store.search(
 
     // 3. Fallback substring scan for short queries (e.g. 2-char CJK tokens), scope pushed into SQL
     if scores.len() == 0u64 && q_lower.len() >= 2u64 {
-        let (sc_sql, sc_params) = scope_sql_clause(scope, source_id, session_id, worktree, "")
+        let (sc_sql, sc_params) = scope_sql_clause(sc, "")
         let scan_sql = "SELECT source_id, ord, title, body FROM chunk_bodies WHERE 1=1${sc_sql} ORDER BY id DESC LIMIT 256"
         let scan_rows = s.db.query_params(scan_sql, sc_params)?
         let rank = 0u64
@@ -360,21 +368,15 @@ pub fn Store.search(
     out
 }
 
-priv fn scope_sql_clause(
-    scope: str,
-    want_src: str,
-    want_sess: str,
-    want_wt: str,
-    alias: str,
-) -> (str, Vec<bsqlite.OwnedVal>) {
-    if !want_src.is_empty() {
-        return (" AND ${alias}source_id = ?", [bsqlite.OwnedVal.text(want_src)])
+priv fn scope_sql_clause(sc: ScopeSpec, alias: str) -> (str, Vec<bsqlite.OwnedVal>) {
+    if !sc.want_src.is_empty() {
+        return (" AND ${alias}source_id = ?", [bsqlite.OwnedVal.text(sc.want_src)])
     }
-    if scope == "session" && !want_sess.is_empty() {
-        return (" AND ${alias}session_id = ?", [bsqlite.OwnedVal.text(want_sess)])
+    if sc.scope == "session" && !sc.want_sess.is_empty() {
+        return (" AND ${alias}session_id = ?", [bsqlite.OwnedVal.text(sc.want_sess)])
     }
-    if scope == "worktree" && !want_wt.is_empty() {
-        return (" AND ${alias}worktree = ?", [bsqlite.OwnedVal.text(want_wt)])
+    if sc.scope == "worktree" && !sc.want_wt.is_empty() {
+        return (" AND ${alias}worktree = ?", [bsqlite.OwnedVal.text(sc.want_wt)])
     }
     ("", [])
 }
@@ -382,29 +384,43 @@ priv fn scope_sql_clause(
 priv fn pick_rarest_trigram(mut s: Store, q_tris: [str]) -> Option<str> needs { std.sys.Fs } fails { bsqlite.Error } {
     let n = q_tris.len()
     if n == 0u64 { return .None }
+    let seen: Set<str> = Set.new()
     let samples: Vec<str> = []
     if n <= 4u64 {
-        for i in 0..n { samples.push(q_tris[i].clone()) }
+        for i in 0..n {
+            if seen.insert(q_tris[i].clone()) { samples.push(q_tris[i].clone()) }
+        }
     } else {
         let last = n - 1u64
-        samples.push(q_tris[0u64].clone())
-        samples.push(q_tris[last / 3u64].clone())
-        samples.push(q_tris[(last * 2u64) / 3u64].clone())
-        samples.push(q_tris[last].clone())
+        let idxs: [u64; 4] = [0u64, last / 3u64, (last * 2u64) / 3u64, last]
+        for j in 0..idxs.len() {
+            let t = q_tris[idxs[j]]
+            if seen.insert(t.clone()) { samples.push(t.clone()) }
+        }
     }
+    if samples.is_empty() { return .None }
+    let placeholders = std.bytes.Bytes.new()
+    let params: Vec<bsqlite.OwnedVal> = []
+    for i in 0..samples.len() {
+        if i > 0u64 { placeholders.push_str(", ") }
+        placeholders.push_byte('?')
+        params.push(bsqlite.OwnedVal.text(samples[i]))
+    }
+    let ph = placeholders.into_str_lossy()
+    let cnt_rows = s.db.query_params(
+        "SELECT tri, COUNT(*) FROM chunk_trigrams WHERE tri IN ($ph) GROUP BY tri",
+        params,
+    )?
+    // Missing row means that sampled trigram has count 0 -> substring cannot exist.
+    if cnt_rows.len() < samples.len() { return .None }
     let best_tri = ""
     let best_cnt = 0i64
-    for i in 0..samples.len() {
-        let tri = samples[i]
-        let cnt_rows = s.db.query_params(
-            "SELECT COUNT(*) FROM chunk_trigrams WHERE tri = ?",
-            [bsqlite.OwnedVal.text(tri)],
-        )?
-        let cnt = if cnt_rows.len() > 0u64 { cell_i64(cnt_rows, 0u64, 0u64) } else { 0i64 }
-        // If any trigram from the query is absent from the index, substring cannot exist.
-        if cnt == 0i64 { return .None }
+    for r in 0..cnt_rows.len() {
+        let tri = cell_str(cnt_rows, r, 0u64)
+        let cnt = cell_i64(cnt_rows, r, 1u64)
+        if cnt <= 0i64 { return .None }
         if best_tri.is_empty() || cnt < best_cnt {
-            best_tri = tri.clone()
+            best_tri = tri
             best_cnt = cnt
         }
     }

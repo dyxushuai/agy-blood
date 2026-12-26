@@ -197,7 +197,14 @@ pub fn build_post_compact_anchor(
         let limit = if modified_files.len() > 8u64 { 8u64 } else { modified_files.len() }
         for i in 0..limit {
             if i > 0u64 { out.push_str(", ") }
-            out.push_str(truncate_utf8_bytes(modified_files[i], 96u64))
+            let fp = modified_files[i]
+            if fp.len() > 96u64 {
+                let start = ceil_char_boundary(fp, fp.len() - 93u64)
+                let tail: view str = fp[start..fp.len()]
+                out.push_str("...$tail")
+            } else {
+                out.push_str(fp)
+            }
         }
         if modified_files.len() > limit {
             out.push_str(" (+${modified_files.len() - limit} more)")

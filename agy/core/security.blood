@@ -34,6 +34,7 @@ pub fn redact_secrets(text: str, enabled: bool) -> RedactResult {
     let cur = text.clone()
     let total = 0u64
     for i in 0..patterns.len() {
+        if !secret_hint_present(cur, i) { continue }
         let (pat, repl) = patterns[i]
         let (next, hits) = replace_regex_all(cur, pat, repl)
         if hits > 0u64 {
@@ -42,6 +43,27 @@ pub fn redact_secrets(text: str, enabled: bool) -> RedactResult {
         }
     }
     RedactResult { text: cur, count: total }
+}
+
+/// Sound necessary-substring pre-check avoiding regex compilation on clean outputs.
+priv fn secret_hint_present(text: str, idx: u64) -> bool {
+    if idx == 0u64 { return text.contains("PRIVATE KEY") }
+    if idx == 1u64 { return text.contains("sk-ant-") }
+    if idx == 2u64 { return text.contains("sk-proj-") }
+    if idx == 3u64 { return text.contains("sk-") }
+    if idx == 4u64 {
+        return text.contains("ghp_") || text.contains("gho_") || text.contains("ghu_") ||
+            text.contains("ghs_") || text.contains("ghr_")
+    }
+    if idx == 5u64 { return text.contains("github_pat_") }
+    if idx == 6u64 { return text.contains("xox") }
+    if idx == 7u64 { return text.contains("AKIA") }
+    if idx == 8u64 { return text.contains("AIza") }
+    if idx == 9u64 { return text.contains("_live_") }
+    if idx == 10u64 { return text.contains("eyJ") }
+    if idx == 11u64 { return text.contains("Bearer") }
+    if idx == 12u64 { return text.contains("://") }
+    true
 }
 
 priv fn replace_regex_all(input: str, pat: str, repl: str) -> (str, u64) {

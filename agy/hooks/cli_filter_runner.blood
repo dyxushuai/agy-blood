@@ -7,7 +7,7 @@ pub fn run_cli_filter(
     args: [str],
     cfg: agy_core.Config,
     db_path: str,
-) -> (str, str, u8) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+) -> (str, str, u8) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let rule_id = ""
     let cmd_b64 = ""
     let orig_b64 = ""

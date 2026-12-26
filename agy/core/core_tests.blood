@@ -110,3 +110,21 @@ test "json_crusher, text_diff, hook_proto, cache_model" {
     assert m.hit_rate_pct() == 80u64
     assert parse_glog_tod_ms("I1226 01:02:03.456 msg") == .Some(3723000u64)
 }
+
+test "html_strip cleans scripts, styles, tags, and entities; redact covers all classes" {
+    let html = "<!DOCTYPE html><html><head><style>.x{color:red}</style></head><body><script>var secret=1;</script><h1>Title &amp; Guide</h1><p>Hello &lt;world&gt; &quot;ok&quot;</p></body></html>"
+    assert looks_like_html(html)
+    assert !looks_like_html("# Plain Markdown\nHello world")
+    let clean = strip_html_to_text(html)
+    assert !clean.contains("var secret") && !clean.contains("color:red")
+    assert clean.contains("Title & Guide") && clean.contains("Hello <world> \"ok\"")
+
+    let clean_res = redact_secrets("ordinary log line with zero secrets 12345", true)
+    assert clean_res.count == 0u64 && clean_res.text == "ordinary log line with zero secrets 12345"
+
+    let sample = "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----\nsk-ant-1234567890abcdefghij sk-proj-1234567890abcdefghij ghp_1234567890abcdefghij1234 AKIAIOSFODNN7EXAMPLE AIzaSyDaGmWKa4JsXZ-HjGw7ISLn_3namBGewQe eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U Bearer abcdefghijklmnopqrstuvwxyz postgres://admin:supersecret@db.local/app"
+    let r = redact_secrets(sample, true)
+    assert r.count >= 8u64
+    assert !r.text.contains("supersecret") && !r.text.contains("AKIAIOSFODNN7EXAMPLE")
+    assert !r.text.contains("sk-ant-1234567890") && !r.text.contains("AIzaSyDaGmWKa4JsXZ")
+}
