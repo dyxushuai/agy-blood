@@ -97,3 +97,78 @@ test "store reads, gzip snapshot roundtrip, checkpoints, stats, purge" {
         assert st2.events == 0i64
     }
 }
+
+test "store regression: SQL scope before LIMIT, BM25 order, trigram >2KiB, worktree trigram purge" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("agy-store-reg")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let db_path = std.path.join(td.path(), "ctx.db")
+        let s = Store.open(db_path, false)?
+        defer Store.close(move s)
+
+        // Index 1 doc in target session, then 65 docs in another session containing the same keyword.
+        let target = s.index_content(IndexRequest {
+            session_id: "target-s",
+            worktree: "/wt-target",
+            agent: "agy",
+            kind: "doc",
+            label: "target.md",
+            content: "needleword unique_target_payload",
+        })?
+        for i in 0..65 {
+            let _ = s.index_content(IndexRequest {
+                session_id: "other-s",
+                worktree: "/wt-other",
+                agent: "agy",
+                kind: "doc",
+                label: "noise-${i}.md",
+                content: "needleword filler item number ${i}",
+            })?
+        }
+        let scoped = s.search("needleword", "session", "target-s", "/wt-target", "", 5u64, 0u64)?
+        assert !scoped.is_empty()
+        assert scoped[0].source_id == target.source_id
+
+        // BM25 ordering: high-TF document must outrank single-mention longer document
+        let low_tf = s.index_content(IndexRequest {
+            session_id: "bm-s",
+            worktree: "/wt-bm",
+            agent: "agy",
+            kind: "doc",
+            label: "low.md",
+            content: "zephyr appears once inside a much longer background paragraph with lots of unrelated filler words about gardening, weather, traffic, cooking, hiking, music, and astronomy.",
+        })?
+        let high_tf = s.index_content(IndexRequest {
+            session_id: "bm-s",
+            worktree: "/wt-bm",
+            agent: "agy",
+            kind: "doc",
+            label: "high.md",
+            content: "zephyr zephyr zephyr zephyr note",
+        })?
+        let bm_hits = s.search("zephyr", "session", "bm-s", "/wt-bm", "", 5u64, 0u64)?
+        assert bm_hits.len() >= 2u64
+        assert bm_hits[0].source_id == high_tf.source_id
+        assert bm_hits[1].source_id == low_tf.source_id
+
+        // Trigram coverage past 2048 bytes in a single chunk
+        let pad = std.bytes.Bytes.new()
+        for _i in 0..220 { pad.push_str("abcdefghij ") }
+        pad.push_str("TAIL_UNIQUE_TRIGRAM_987")
+        let _tail_src = s.index_content(IndexRequest {
+            session_id: "tri-s",
+            worktree: "/wt-tri",
+            agent: "agy",
+            kind: "doc",
+            label: "tail.md",
+            content: pad.into_str_lossy(),
+        })?
+        let tail_hits = s.search("tail_unique_trigram", "session", "tri-s", "/wt-tri", "", 5u64, 0u64)?
+        assert !tail_hits.is_empty()
+
+        // purge("worktree") must also delete chunk_trigrams rows for that worktree
+        let _ = s.purge("worktree", "", "/wt-tri", 0i64, false)?
+        let orphan_rows = s.db.query_params("SELECT COUNT(*) FROM chunk_trigrams WHERE session_id = ?", [bsqlite.OwnedVal.text("tri-s")])?
+        assert cell_i64(orphan_rows, 0u64, 0u64) == 0i64
+    }
+}

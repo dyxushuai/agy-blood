@@ -31,7 +31,7 @@ test "hooks lifecycle, read guard, cli-filter rewrite & exit code, compaction an
 
         // cli-filter preserves exact non-zero exit code
         let enc = std.enc.base64_str("echo filter-hi && exit 7", std.enc.Base64.UrlNoPad)
-        let (cf_out, cf_code) = run_cli_filter(["--rule", "custom", "--b64", "b:$enc"], cfg, db)
+        let (cf_out, _cf_err, cf_code) = run_cli_filter(["--rule", "custom", "--b64", "b:$enc"], cfg, db)
         assert cf_code == 7u8
         assert cf_out.contains("filter-hi")
 
@@ -39,5 +39,48 @@ test "hooks lifecycle, read guard, cli-filter rewrite & exit code, compaction an
         let missing_db = std.path.join(root, "missing.db")
         assert handle_stop("{\"conversationId\":\"c1\"}", missing_db) == STOP_ALLOW_JSON
         assert !std.sys.Fs.exists(missing_db)?
+    }
+}
+
+test "hooks regression: soft read guard on fresh DB, quoted self_bin, cat guard, unsafe shell syntax" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("agy-hooks-reg")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = td.path()
+        let fresh_db = std.path.join(root, "fresh.db")
+        let cfg = agy_core.Config.default()
+
+        // Oversized file > 46080B triggers soft deny on 1st call (creating fresh DB), allow on 2nd
+        let big = std.path.join(root, "big.txt")
+        let buf = std.bytes.Bytes.new()
+        for _i in 0..2000 { buf.push_str("01234567890123456789012345\n") }
+        std.sys.write_text(big, buf.into_str_lossy())?
+
+        let payload = "{\"conversationId\":\"c-soft\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"read_file\",\"args\":{\"Path\":\"$big\"}}}"
+        let r1 = handle_pre_tool_use(payload, cfg, fresh_db, "/bin/agy-blood")
+        assert r1.contains("\"deny\"")
+        assert std.sys.Fs.exists(fresh_db)?
+        let r2 = handle_pre_tool_use(payload, cfg, fresh_db, "/bin/agy-blood")
+        assert r2 == "{\"decision\":\"allow\"}"
+
+        // cat <large-file> is denied by shell dump guard
+        let cat_p = "{\"conversationId\":\"c-soft\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"cat big.txt\",\"WaitMsBeforeAsync\":5000}}}"
+        let cat_res = handle_pre_tool_use(cat_p, cfg, fresh_db, "/bin/agy-blood")
+        assert cat_res.contains("\"deny\"")
+
+        // self_bin with spaces is single-quoted in cli-filter overwrite
+        let sp_bin = "/tmp/my app's bin/agy-blood"
+        let rw = handle_pre_tool_use("{\"conversationId\":\"c1\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"git status\",\"WaitMsBeforeAsync\":5000}}}", cfg, fresh_db, sp_bin)
+        let rw_doc = std.json.Doc.parse(rw)?
+        let .Some(ov) = rw_doc.root().get("overwrite") else { assert false; return }
+        let .Some(cl) = ov.get("CommandLine") else { assert false; return }
+        let .Some(cl_s) = cl.as_str() else { assert false; return }
+        assert cl_s.contains("'/tmp/my app'\\''s bin/agy-blood'")
+
+        // Unsafe shell syntax ($VAR, ~, env prefix) must not be rewritten
+        assert agy_core.has_unsafe_shell_syntax("git log $$BRANCH")
+        assert agy_core.has_unsafe_shell_syntax("ls ~/docs")
+        assert agy_core.has_unsafe_shell_syntax("FOO=bar git status")
+        assert agy_core.match_filter_rule("FOO=bar git status") is .None
     }
 }

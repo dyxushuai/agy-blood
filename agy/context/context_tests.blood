@@ -20,7 +20,8 @@ test "context execute, batch, index, search, resume, stats, doctor, purge, SSRF 
         assert !ssrf_ok
         assert ssrf_out.contains("Blocked")
 
-        let search_out = run_ctx_search(mut store, SearchArgs { queries: ["HAProxy", "路由"], session_id: "s1", worktree: root.clone() })
+        let (search_out, search_ok) = run_ctx_search(mut store, SearchArgs { queries: ["HAProxy", "路由"], session_id: "s1", worktree: root.clone() })
+        assert search_ok
         assert search_out.contains("HAProxy")
         assert search_out.contains("路由")
 
@@ -35,10 +36,35 @@ test "context execute, batch, index, search, resume, stats, doctor, purge, SSRF 
         assert run_ctx_resume(mut store, "s1", 0i64, true).contains("Session Checkpoint")
         assert run_ctx_stats(mut store, "s1", false).contains("Sources:")
         assert run_ctx_doctor(mut store, agy_core.Config.default(), root).contains("native Blood")
-        assert run_ctx_purge(mut store, "session", "s1", root, 0i64, false).contains("Purged")
+        let (purge_out, purge_ok) = run_ctx_purge(mut store, "session", "s1", root, 0i64, false)
+        assert purge_ok
+        assert purge_out.contains("Purged")
 
         let tx_path = std.path.join(root, "transcript.jsonl")
         std.sys.write_text(tx_path, "{\"usage\":{\"inputTokens\":1000,\"cacheReadInputTokens\":750}}\n")?
         assert audit_cache(root, tx_path).contains("75%")
+
+        // Regression: inline shell positional args ($1, $2)
+        let (args_out, args_ok) = execute_and_index(mut store, ExecRequest {
+            intent: "shell args",
+            language: "shell",
+            code: "echo $1:$2",
+            args: ["foo", "bar"],
+            cwd: root.clone(),
+            session_id: "s1",
+        })
+        assert args_ok
+        assert args_out.contains("foo:bar")
+
+        // Regression: cmd language must be rejected, not run under sh
+        let (cmd_out, cmd_ok) = execute_and_index(mut store, ExecRequest {
+            intent: "cmd reject",
+            language: "cmd",
+            code: "echo hi",
+            cwd: root,
+            session_id: "s1",
+        })
+        assert !cmd_ok
+        assert cmd_out.contains("Windows")
     }
 }

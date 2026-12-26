@@ -1,6 +1,8 @@
 /// `batch_search`: 1-20 workspace text, regex, glob, fuzzy-path, and read-only git queries.
 namespace agy_fast
 
+pub const MAX_SEARCH_FILES: u64 = 10000u64
+
 pub struct SearchQuery {
     pub qtype: str
     pub pattern: str
@@ -64,17 +66,22 @@ priv fn run_one_query(ws: Workspace, q: SearchQuery) -> str needs { std.sys.Fs, 
     } else {
         ws.root.clone()
     }
-    let files = collect_workspace_files(ws, start_dir, q.glob_filter, q.file_type, 2000u64)
-    if q.qtype == "glob" {
-        return run_glob_query(files, q.pattern, q.max_results)
+    let (files, truncated) = collect_workspace_files_bounded(ws, start_dir, q.glob_filter, q.file_type, MAX_SEARCH_FILES)
+    let ordered = sort_workspace_files(files, q.sort_by)
+    let body = if q.qtype == "glob" {
+        run_glob_query(ordered, q.pattern, q.max_results)
+    } else if q.qtype == "fuzzy" {
+        run_fuzzy_query(ordered, q.pattern, q.max_results)
+    } else if q.qtype == "text" || q.qtype == "regex" {
+        run_content_query(ordered, q)
+    } else {
+        return "error: unsupported query type '${q.qtype}'\n"
     }
-    if q.qtype == "fuzzy" {
-        return run_fuzzy_query(files, q.pattern, q.max_results)
+    if truncated {
+        "${body}[note: file scan truncated at ${MAX_SEARCH_FILES} files; narrow path or glob]\n"
+    } else {
+        body
     }
-    if q.qtype == "text" || q.qtype == "regex" {
-        return run_content_query(ws, files, q)
-    }
-    "error: unsupported query type '${q.qtype}'\n"
 }
 
 /// Walks files strictly inside `start_dir`, honoring `.antigravityignore`, default ignored dirs, and sensitive guard.
@@ -85,9 +92,22 @@ pub fn collect_workspace_files(
     file_type: str,
     max_files: u64,
 ) -> Vec<(str, str)> needs { std.sys.Fs } {
+    let (files, _) = collect_workspace_files_bounded(ws, start_dir, glob_filter, file_type, max_files)
+    files
+}
+
+/// Bounded workspace walk returning `(files, truncated)`.
+pub fn collect_workspace_files_bounded(
+    ws: Workspace,
+    start_dir: str,
+    glob_filter: str,
+    file_type: str,
+    max_files: u64,
+) -> (Vec<(str, str)>, bool) needs { std.sys.Fs } {
     let opts = walk.Options.new([start_dir.clone()])
     let w = walk.Walk.new(opts)
     let out: Vec<(str, str)> = []
+    let truncated = false
     loop {
         let .Some(entry) = w.next() else { break }
         if entry.kind != std.sys.FileKind.File { continue }
@@ -105,8 +125,53 @@ pub fn collect_workspace_files(
                 continue
             }
         }
+        if out.len() >= max_files {
+            truncated = true
+            break
+        }
         out.push((entry.path, rel))
-        if out.len() >= max_files { break }
+    }
+    (out, truncated)
+}
+
+priv fn sort_workspace_files(files: Vec<(str, str)>, sort_by: str) -> Vec<(str, str)> needs { std.sys.Fs } {
+    if sort_by == "mtime" {
+        let keyed: Vec<(i64, str, str)> = Vec.with_capacity(files.len())
+        for i in 0..files.len() {
+            let (abs, rel) = files[i]
+            let mtime_ns = match try { std.sys.Fs.stat(abs)? } {
+                .Ok(st) => st.modified.ns,
+                .Err(_) => 0i64,
+            }
+            keyed.push((mtime_ns, abs.clone(), rel.clone()))
+        }
+        keyed.sort_by { a, b =>
+            let (am, _, ar) = a
+            let (bm, _, br) = b
+            if am > bm { .Less }
+            else if am < bm { .Greater }
+            else if ar < br { .Less }
+            else if ar > br { .Greater }
+            else { .Equal }
+        }
+        let out: Vec<(str, str)> = Vec.with_capacity(keyed.len())
+        for item in keyed {
+            let (_, abs, rel) = item
+            out.push((abs.clone(), rel.clone()))
+        }
+        return out
+    }
+    let out: Vec<(str, str)> = Vec.with_capacity(files.len())
+    for i in 0..files.len() {
+        let (abs, rel) = files[i]
+        out.push((abs.clone(), rel.clone()))
+    }
+    out.sort_by { a, b =>
+        let (_, ar) = a
+        let (_, br) = b
+        if ar < br { .Less }
+        else if ar > br { .Greater }
+        else { .Equal }
     }
     out
 }
@@ -151,10 +216,19 @@ priv fn run_fuzzy_query(files: Vec<(str, str)>, pattern: str, max_results: u64) 
     out.into_str_lossy()
 }
 
-priv fn run_content_query(ws: Workspace, files: Vec<(str, str)>, q: SearchQuery) -> str needs { std.sys.Fs } {
+priv fn run_content_query(files: Vec<(str, str)>, q: SearchQuery) -> str needs { std.sys.Fs } {
     let cap = clamp_max_results(q.max_results)
     let compiled: Option<regex.Matcher> = if q.qtype == "regex" {
-        let pat = if q.case_sensitive { q.pattern.clone() } else { "(?i)${q.pattern}" }
+        let prefix = if q.multiline && !q.case_sensitive {
+            "(?im)"
+        } else if q.multiline {
+            "(?m)"
+        } else if !q.case_sensitive {
+            "(?i)"
+        } else {
+            ""
+        }
+        let pat = "${prefix}${q.pattern}"
         match try { regex.Matcher.compile(pat, regex.CompileOptions {})? } {
             .Ok(m) => .Some(m),
             .Err(_) => return "error: invalid or unsupported regex pattern\n",
@@ -166,7 +240,6 @@ priv fn run_content_query(ws: Workspace, files: Vec<(str, str)>, q: SearchQuery)
     let out = std.bytes.Bytes.new()
     let total_hits = 0u64
     let ctx = if q.context_lines > 5u64 { 5u64 } else { q.context_lines }
-    let _ = ws
     for i in 0..files.len() {
         if total_hits >= cap { break }
         let (abs, rel) = files[i]
@@ -174,35 +247,63 @@ priv fn run_content_query(ws: Workspace, files: Vec<(str, str)>, q: SearchQuery)
         let .Some(txt) = txt_opt else { continue }
         let lines = txt.lines()
         let file_hits = 0u64
-        for li in 0..lines.len() {
-            let line = lines[li]
-            let matched = match compiled {
-                .Some(m) => regex.is_match(m, line),
-                .None => {
-                    let hay = if q.case_sensitive { line } else { agy_core.ascii_lower(line) }
-                    hay.contains(needle)
+        if q.multiline {
+            let match_lines = find_multiline_match_lines(txt, compiled, needle, q.case_sensitive)
+            let printed_lines: Set<u64> = Set.new()
+            for li in match_lines {
+                file_hits += 1u64
+                total_hits += 1u64
+                if q.output_mode == "files_with_matches" {
+                    out.push_str("$rel\n")
+                    break
                 }
-            }
-            if !matched { continue }
-            file_hits += 1u64
-            total_hits += 1u64
-            if q.output_mode == "files_with_matches" {
-                out.push_str("$rel\n")
-                break
-            }
-            if q.output_mode == "content" {
-                if ctx > 0u64 {
-                    let lo = if li > ctx { li - ctx } else { 0u64 }
-                    let hi = if li + ctx + 1u64 < lines.len() { li + ctx + 1u64 } else { lines.len() }
-                    for j in lo..hi {
-                        let sep = if j == li { ":" } else { "-" }
-                        out.push_str("${rel}${sep}${j + 1u64}${sep} ${agy_core.truncate_utf8_bytes(lines[j], 200u64)}\n")
+                if q.output_mode == "content" {
+                    if ctx > 0u64 {
+                        let lo = if li > ctx { li - ctx } else { 0u64 }
+                        let hi = if li + ctx + 1u64 < lines.len() { li + ctx + 1u64 } else { lines.len() }
+                        for j in lo..hi {
+                            if printed_lines.insert(j) {
+                                let sep = if j == li { ":" } else { "-" }
+                                out.push_str("${rel}${sep}${j + 1u64}${sep} ${agy_core.truncate_utf8_bytes(lines[j], 200u64)}\n")
+                            }
+                        }
+                    } else if printed_lines.insert(li) {
+                        out.push_str("${rel}:${li + 1u64}: ${agy_core.truncate_utf8_bytes(lines[li], 200u64)}\n")
                     }
-                } else {
-                    out.push_str("${rel}:${li + 1u64}: ${agy_core.truncate_utf8_bytes(line, 200u64)}\n")
                 }
+                if total_hits >= cap { break }
             }
-            if total_hits >= cap { break }
+        } else {
+            for li in 0..lines.len() {
+                let line = lines[li]
+                let matched = match compiled {
+                    .Some(m) => regex.is_match(m, line),
+                    .None => {
+                        let hay = if q.case_sensitive { line } else { agy_core.ascii_lower(line) }
+                        hay.contains(needle)
+                    }
+                }
+                if !matched { continue }
+                file_hits += 1u64
+                total_hits += 1u64
+                if q.output_mode == "files_with_matches" {
+                    out.push_str("$rel\n")
+                    break
+                }
+                if q.output_mode == "content" {
+                    if ctx > 0u64 {
+                        let lo = if li > ctx { li - ctx } else { 0u64 }
+                        let hi = if li + ctx + 1u64 < lines.len() { li + ctx + 1u64 } else { lines.len() }
+                        for j in lo..hi {
+                            let sep = if j == li { ":" } else { "-" }
+                            out.push_str("${rel}${sep}${j + 1u64}${sep} ${agy_core.truncate_utf8_bytes(lines[j], 200u64)}\n")
+                        }
+                    } else {
+                        out.push_str("${rel}:${li + 1u64}: ${agy_core.truncate_utf8_bytes(line, 200u64)}\n")
+                    }
+                }
+                if total_hits >= cap { break }
+            }
         }
         if q.output_mode == "count" && file_hits > 0u64 {
             out.push_str("${rel}:${file_hits}\n")
@@ -210,6 +311,56 @@ priv fn run_content_query(ws: Workspace, files: Vec<(str, str)>, q: SearchQuery)
     }
     if total_hits == 0u64 { return "(no matches)\n" }
     out.into_str_lossy()
+}
+
+priv fn find_multiline_match_lines(txt: str, compiled: Option<regex.Matcher>, needle: str, case_sensitive: bool) -> Vec<u64> {
+    let starts: Vec<u64> = [0u64]
+    for i in 0..txt.len() {
+        if txt.byte(i) == '\n' {
+            starts.push(i + 1u64)
+        }
+    }
+    let out: Vec<u64> = []
+    match compiled {
+        .Some(m) => {
+            let spans = regex.find_all(m, txt)
+            for i in 0..spans.len() {
+                let li = byte_offset_to_line(starts, spans[i].lo)
+                out.push(li)
+            }
+        }
+        .None => {
+            if needle.is_empty() { return out }
+            let hay = if case_sensitive { txt } else { agy_core.ascii_lower(txt) }
+            let pos = 0u64
+            loop {
+                match try { hay.find_from(needle, pos)? } {
+                    .Ok(hit) => {
+                        let li = byte_offset_to_line(starts, hit)
+                        out.push(li)
+                        pos = hit + needle.len()
+                        if pos > hay.len() { break }
+                    }
+                    .Err(_) => break,
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn byte_offset_to_line(starts: [u64], offset: u64) -> u64 {
+    let lo = 0u64
+    let hi = starts.len()
+    while lo + 1u64 < hi {
+        let mid = lo + (hi - lo) / 2u64
+        if starts[mid] <= offset {
+            lo = mid
+        } else {
+            hi = mid
+        }
+    }
+    lo
 }
 
 priv fn run_readonly_git(ws: Workspace, pattern: str, max_results: u64) -> str needs { std.sys.Process } {
@@ -226,6 +377,11 @@ priv fn run_readonly_git(ws: Workspace, pattern: str, max_results: u64) -> str n
     if !allowed {
         return "error: disallowed git subcommand '$sub' (read-only allowlist)\n"
     }
+    let rest: Vec<str> = []
+    for i in 1..args.len() { rest.push(args[i].clone()) }
+    if validate_readonly_git_args(sub, rest) is .Err(msg) {
+        return "error: $msg\n"
+    }
     let cmd = std.sys.command("git")
     std.sys.in_dir(mut cmd, ws.root)
     std.sys.timeout(mut cmd, 15u64 * 1000000000u64)
@@ -234,15 +390,83 @@ priv fn run_readonly_git(ws: Workspace, pattern: str, max_results: u64) -> str n
     std.sys.arg(mut cmd, "core.fsmonitor=false")
     std.sys.arg(mut cmd, "-c")
     std.sys.arg(mut cmd, "core.hooksPath=")
-    std.sys.arg(mut cmd, "-c")
-    std.sys.arg(mut cmd, "diff.external=")
-    for a in args { std.sys.arg(mut cmd, a) }
+    std.sys.arg(mut cmd, sub)
+    if sub == "diff" || sub == "show" || sub == "log" {
+        std.sys.arg(mut cmd, "--no-ext-diff")
+    }
+    for a in rest { std.sys.arg(mut cmd, a) }
     let res = try { std.sys.Process.run_status(cmd)? } catch {
         std.sys.IoError { .. } => return "error: failed to execute git\n",
     }
     let combined = if res.stderr.is_empty() { res.stdout } else { "${res.stdout}\n${res.stderr}" }
-    let _ = max_results
-    if combined.trim().is_empty() { "(empty git output)\n" } else { "$combined\n" }
+    if combined.trim().is_empty() { return "(empty git output)\n" }
+    if max_results > 0u64 {
+        let cap = clamp_max_results(max_results)
+        let lines = combined.lines()
+        if lines.len() > cap {
+            let out = std.bytes.Bytes.new()
+            for i in 0..cap {
+                out.push_str("${lines[i]}\n")
+            }
+            out.push_str("... [truncated at $cap lines]\n")
+            return out.into_str_lossy()
+        }
+    }
+    "$combined\n"
+}
+
+priv fn validate_readonly_git_args(sub: str, rest: [str]) -> Result<(), str> {
+    for a in rest {
+        if a == "--output" || a.starts_with("--output=") || a == "-o" || a == "--ext-diff" || a == "--textconv" {
+            return .Err("disallowed git flag '$a' in read-only mode")
+        }
+    }
+    if sub == "branch" {
+        let list_mode = false
+        let expect_val = false
+        for a in rest {
+            if expect_val { expect_val = false; continue }
+            if a == "--contains" || a == "--no-contains" || a == "--merged" || a == "--no-merged" || a == "--points-at" {
+                expect_val = true
+                continue
+            }
+            if a == "-l" || a == "--list" { list_mode = true; continue }
+            if a.starts_with("-") {
+                let ok = a == "-a" || a == "--all" || a == "-r" || a == "--remotes" ||
+                    a == "-v" || a == "-vv" || a == "--verbose" || a == "--show-current" ||
+                    a == "--no-color" || a == "-i" || a == "--ignore-case" ||
+                    a.starts_with("--sort=") || a.starts_with("--format=") ||
+                    a.starts_with("--abbrev") || a.starts_with("--color")
+                if !ok {
+                    return .Err("disallowed git branch flag '$a' (read-only allowlist)")
+                }
+            } else if !list_mode {
+                return .Err("git branch positional arg '$a' refused (would create/modify branch)")
+            }
+        }
+    } else if sub == "tag" {
+        let list_mode = false
+        let expect_val = false
+        for a in rest {
+            if expect_val { expect_val = false; continue }
+            if a == "--contains" || a == "--no-contains" || a == "--merged" || a == "--no-merged" || a == "--points-at" {
+                expect_val = true
+                continue
+            }
+            if a == "-l" || a == "--list" { list_mode = true; continue }
+            if a.starts_with("-") {
+                let ok = a.starts_with("-n") || a.starts_with("--sort=") || a.starts_with("--format=") ||
+                    a.starts_with("--column") || a == "--no-column" || a.starts_with("--color") ||
+                    a == "-i" || a == "--ignore-case"
+                if !ok {
+                    return .Err("disallowed git tag flag '$a' (read-only allowlist)")
+                }
+            } else if !list_mode {
+                return .Err("git tag positional arg '$a' refused (would create tag)")
+            }
+        }
+    }
+    .Ok(())
 }
 
 priv fn clamp_max_results(v: u64) -> u64 {

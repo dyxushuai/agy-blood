@@ -24,7 +24,10 @@ pub fn main() -> u8 fails { std.sys.IoError } {
                     ?? std.sys.Env.var("ANTIGRAVITY_CONVERSATION_ID")
                     ?? "default"
                 let include_fast = args[1] == "unified"
-                let fetch_cfg = http.ClientFetchConfig.default().with_allow_http(true)
+                let fetch_cfg = http.ClientFetchConfig {
+                    allow_http: true,
+                    allow_private_ips: cfg.allow_private_urls,
+                }
                 return provide { http.DnsLookup, http.ClientFetch(fetch_cfg) } {
                     agy_mcp_host.run_context_mcp_server(cfg, db_path, default_cwd, sid, include_fast)
                 }
@@ -68,8 +71,11 @@ pub fn main() -> u8 fails { std.sys.IoError } {
             let db_path = cfg.effective_db_path(home)
             let rest: Vec<str> = []
             for i in 1..args.len() { rest.push(args[i].clone()) }
-            let (out, code) = agy_hooks.run_cli_filter(rest, cfg, db_path)
+            let (out, err_out, code) = agy_hooks.run_cli_filter(rest, cfg, db_path)
             std.sys.Stdio.write_out(out)?
+            if !err_out.is_empty() {
+                std.sys.Stdio.write_err_bytes(err_out)?
+            }
             return code
         }
         if args[0] == "install" {
@@ -113,17 +119,28 @@ pub fn main() -> u8 fails { std.sys.IoError } {
 
 priv fn load_runtime_config(home: str) -> agy_core.Config needs { std.sys.Fs, std.sys.Env } {
     let cfg = agy_core.Config.default()
-    let cfg_path = match std.sys.Env.var("AGY_DART_CONFIG_PATH") {
-        .Some(p) => if !p.trim().is_empty() { p.trim() } else { std.path.join(std.path.join(home, ".agy-blood"), "config.json") },
-        .None => std.path.join(std.path.join(home, ".agy-blood"), "config.json"),
+    let explicit_cfg = match std.sys.Env.var("AGY_DART_CONFIG_PATH") {
+        .Some(p) => p.trim(),
+        .None => "",
+    }
+    let cfg_path = if !explicit_cfg.is_empty() {
+        explicit_cfg
+    } else {
+        let blood_cfg = std.path.join(std.path.join(home, ".agy-blood"), "config.json")
+        if (try { std.sys.Fs.exists(blood_cfg)? }) is .Ok(true) {
+            blood_cfg
+        } else {
+            std.path.join(std.path.join(home, ".agy-dart"), "config.json")
+        }
     }
     let txt_opt: Option<str> = try { std.sys.Fs.read_text(cfg_path)? }
     if txt_opt is .Some(txt) {
         cfg.apply_json(txt)
     }
-    let env_keys: [str; 13] = [
+    let env_keys: [str; 18] = [
         "AGY_BLOOD_DB_PATH",
         "AGY_DART_DB_PATH",
+        "AGY_BLOOD_DEFAULT_CWD",
         "AGY_DART_DEFAULT_CWD",
         "AGY_DART_READ_HOOK",
         "AGY_DART_READ_GUARD_MODE",
@@ -131,9 +148,13 @@ priv fn load_runtime_config(home: str) -> agy_core.Config needs { std.sys.Fs, st
         "AGY_DART_DIFF_READ",
         "AGY_DART_CLI_FILTER",
         "AGY_DART_NO_CLI_FILTER",
+        "AGY_DART_DISABLE_CLI_FILTER",
         "AGY_DART_SECRET_REDACTION",
         "AGY_DART_SENSITIVE_FILE_GUARD",
         "AGY_DART_ALLOW_PRIVATE_URLS",
+        "AGY_DART_MAX_READ_BYTES",
+        "AGY_DART_EXEC_TIMEOUT_MS",
+        "AGY_DART_POST_COMPACT_AUTO_INJECT",
         "AGY_DART_TOOL_LOADING",
     ]
     for i in 0..env_keys.len() {

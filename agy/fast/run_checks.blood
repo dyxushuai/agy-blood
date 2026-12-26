@@ -24,7 +24,10 @@ pub fn run_checks(
     let def_to = if default_timeout_sec == 0u64 { 60u64 } else if default_timeout_sec > 170u64 { 170u64 } else { default_timeout_sec }
     let cmds: Vec<std.sys.Command> = []
     let labels: Vec<str> = []
+    let pre_err: Vec<Option<str>> = []
+    let batch_idx: Vec<Option<u64>> = []
     let ws_root: view str = ws.root
+    let all_ok = true
     for i in 0..count {
         let cc = commands[i]
         let label = if !cc.name.trim().is_empty() { cc.name.trim() } else { "check-${i + 1u64}" }
@@ -32,7 +35,12 @@ pub fn run_checks(
         let dir = if !cc.cwd.trim().is_empty() {
             match ws.resolve_contained(cc.cwd, false) {
                 .Ok((abs, _)) => abs,
-                .Err(_) => ws_root.to_owned(),
+                .Err(msg) => {
+                    all_ok = false
+                    pre_err.push(.Some("invalid cwd '${cc.cwd}': $msg"))
+                    batch_idx.push(.None)
+                    continue
+                }
             }
         } else {
             ws_root.to_owned()
@@ -43,29 +51,41 @@ pub fn run_checks(
         std.sys.timeout(mut c, to * 1000000000u64)
         std.sys.arg(mut c, "-c")
         std.sys.arg(mut c, cc.command)
+        pre_err.push(.None)
+        batch_idx.push(.Some(cmds.len()))
         cmds.push(c)
     }
-    let outputs = match try { std.sys.run_batch(cmds, width)? } {
-        .Ok(outs) => outs,
-        .Err(_) => return ("ERROR: failed to execute check batch\n", false),
+    let outputs: Vec<std.sys.Output> = if cmds.is_empty() {
+        []
+    } else {
+        match try { std.sys.run_batch(cmds, width)? } {
+            .Ok(outs) => outs,
+            .Err(_) => return ("ERROR: failed to execute check batch\n", false),
+        }
     }
     let budget = agy_core.clamp_budget(max_chars, agy_core.DEFAULT_MAX_CHARS, agy_core.MAX_INLINE_BYTES)
     let sections: Vec<str> = []
     let sizes: Vec<u64> = []
-    let all_ok = true
-    for i in 0..outputs.len() {
-        let o = outputs[i]
-        let code = exit_code_i64(o.status)
-        if code != 0i64 || o.timed_out { all_ok = false }
-        let status_tag = if o.timed_out { "TIMEOUT" } else if code == 0i64 { "PASS" } else { "FAIL exit=$code" }
-        let combined = if o.stderr.is_empty() { o.stdout } else { "${o.stdout}\n${o.stderr}" }
-        let clean = agy_core.strip_ansi_and_progress(combined)
-        let body = if output_mode == "full" {
-            clean
+    for i in 0..count {
+        let sec = if pre_err[i] is .Some(msg) {
+            "### ${labels[i]} [ERROR]\n$msg\n"
+        } else if batch_idx[i] is .Some(bi) && bi < outputs.len() {
+            let o = outputs[bi]
+            let code = exit_code_i64(o.status)
+            if code != 0i64 || o.timed_out { all_ok = false }
+            let status_tag = if o.timed_out { "TIMEOUT" } else if code == 0i64 { "PASS" } else { "FAIL exit=$code" }
+            let combined = if o.stderr.is_empty() { o.stdout } else { "${o.stdout}\n${o.stderr}" }
+            let clean = agy_core.strip_ansi_and_progress(combined)
+            let body = if output_mode == "full" {
+                clean
+            } else {
+                agy_core.filter_cli_output("cargo-test", clean, code, 2400u64)
+            }
+            "### ${labels[i]} [$status_tag]\n$body\n"
         } else {
-            agy_core.filter_cli_output("cargo-test", clean, code, 2400u64)
+            all_ok = false
+            "### ${labels[i]} [ERROR]\nmissing check output\n"
         }
-        let sec = "### ${labels[i]} [$status_tag]\n$body\n"
         sizes.push(sec.len())
         sections.push(sec)
     }

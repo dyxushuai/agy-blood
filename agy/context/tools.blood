@@ -15,29 +15,30 @@ pub struct SearchArgs {
     pub redact: bool = true
 }
 
-pub fn run_ctx_search(mut store: agy_store.Store, args: SearchArgs) -> str needs { std.sys.Fs } {
+pub fn run_ctx_search(mut store: agy_store.Store, args: SearchArgs) -> (str, bool) needs { std.sys.Fs } {
     // Chunk drill-down mode when sourceId + ord provided
     if !args.source_id.trim().is_empty() && args.ord >= 0i64 {
         let exp_opt: Option<(str, Option<u64>)> = try {
             store.expand_chunk(args.source_id.trim(), args.ord, args.context_chunks, args.byte_offset, 7800u64)?
         }
-        let .Some((body, next_off)) = exp_opt else { return "error: failed to expand chunk" }
-        if body.is_empty() { return "(no chunk found for ${args.source_id} ord=${args.ord})" }
+        let .Some((body, next_off)) = exp_opt else { return ("error: failed to expand chunk", false) }
+        if body.is_empty() { return ("(no chunk found for ${args.source_id} ord=${args.ord})", true) }
         let out = std.bytes.Bytes.new()
         out.push_str("### ${args.source_id} ord=${args.ord} offset=${args.byte_offset}\n")
         out.push_str(body)
         if next_off is .Some(no) {
             out.push_str("\n\n... [nextByteOffset: $no]")
         }
-        return agy_core.redact_secrets(agy_core.truncate_utf8_bytes(out.into_str_lossy(), agy_core.MAX_INLINE_BYTES), args.redact).text
+        return (agy_core.redact_secrets(agy_core.truncate_utf8_bytes(out.into_str_lossy(), agy_core.MAX_INLINE_BYTES), args.redact).text, true)
     }
     if args.queries.is_empty() {
-        return "Provide queries: [...] or sourceId + ord for ctx_search."
+        return ("Provide queries: [...] or sourceId + ord for ctx_search.", false)
     }
     let scope = if args.scope.is_empty() { "session" } else { args.scope }
     let limit = if args.limit == 0u64 { 8u64 } else if args.limit > 20u64 { 20u64 } else { args.limit }
     let out = std.bytes.Bytes.new()
     let total_hits = 0u64
+    let had_err = false
     for qi in 0..args.queries.len() {
         let q = args.queries[qi].trim()
         if q.is_empty() { continue }
@@ -45,7 +46,7 @@ pub fn run_ctx_search(mut store: agy_store.Store, args: SearchArgs) -> str needs
         let hits_opt: Option<Vec<agy_store.SearchHit>> = try {
             store.search(q, scope, args.session_id, args.worktree, args.source_id.trim(), limit, args.offset)?
         }
-        let .Some(hits) = hits_opt else { out.push_str("(search error)\n"); continue }
+        let .Some(hits) = hits_opt else { out.push_str("(search error)\n"); had_err = true; continue }
         if hits.is_empty() { out.push_str("(no hits)\n"); continue }
         for h in hits {
             total_hits += 1u64
@@ -60,7 +61,8 @@ pub fn run_ctx_search(mut store: agy_store.Store, args: SearchArgs) -> str needs
     } else {
         out.push_str("\nExpand snippets via ctx_search(sourceId, ord, contextChunks).")
     }
-    agy_core.redact_secrets(agy_core.truncate_utf8_bytes(out.into_str_lossy(), agy_core.MAX_INLINE_BYTES), args.redact).text
+    let ok = !had_err || total_hits > 0u64
+    (agy_core.redact_secrets(agy_core.truncate_utf8_bytes(out.into_str_lossy(), agy_core.MAX_INLINE_BYTES), args.redact).text, ok)
 }
 
 pub fn run_ctx_resume(mut store: agy_store.Store, session_id: str, seq: i64, redact: bool) -> str needs { std.sys.Fs } {
@@ -141,10 +143,10 @@ pub fn run_ctx_purge(
     worktree: str,
     older_than_days: i64,
     vacuum: bool,
-) -> str needs { std.sys.Fs, std.sys.Clock } {
+) -> (str, bool) needs { std.sys.Fs, std.sys.Clock } {
     let sc = if scope.trim().is_empty() { "session" } else { scope.trim() }
     match try { store.purge(sc, session_id, worktree, older_than_days, vacuum)? } {
-        .Ok(n) => "Purged scope='$sc' ($n row(s) deleted, vacuum=$vacuum).",
-        .Err(_) => "error: purge failed for scope='$sc'",
+        .Ok(n) => ("Purged scope='$sc' ($n row(s) deleted, vacuum=$vacuum).", true),
+        .Err(_) => ("error: purge failed for scope='$sc'", false),
     }
 }

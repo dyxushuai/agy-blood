@@ -56,10 +56,18 @@ pub fn execute_and_index(
     }
     let lang = resolve_exec_language(req.language, req.file)
     let to_sec = if req.timeout_sec < 1u64 { 120u64 } else if req.timeout_sec > 300u64 { 300u64 } else { req.timeout_sec }
-    let prog = match lang {
-        "python" => "python3",
-        "javascript" | "nodejs" => "node",
-        _ => "sh",
+    let prog = if lang == "python" {
+        "python3"
+    } else if lang == "javascript" || lang == "nodejs" {
+        "node"
+    } else if lang == "shell" || lang == "bash" || lang == "sh" {
+        "sh"
+    } else if lang == "powershell" {
+        "pwsh"
+    } else if lang == "cmd" {
+        return ("error: 'cmd' language is only supported on Windows", false)
+    } else {
+        return ("error: unsupported language '$lang'", false)
     }
     let cmd = std.sys.command(prog)
     if !req.cwd.trim().is_empty() {
@@ -67,7 +75,17 @@ pub fn execute_and_index(
     }
     std.sys.timeout(mut cmd, to_sec * 1000000000u64)
     cmd.env = .Some(build_safe_child_env(req.allowlist))
-    if has_file {
+    if lang == "powershell" {
+        std.sys.arg(mut cmd, "-NoProfile")
+        if has_file {
+            std.sys.arg(mut cmd, "-File")
+            std.sys.arg(mut cmd, req.file.trim())
+            for a in req.args { std.sys.arg(mut cmd, a) }
+        } else {
+            std.sys.arg(mut cmd, "-Command")
+            std.sys.arg(mut cmd, req.code)
+        }
+    } else if has_file {
         std.sys.arg(mut cmd, req.file.trim())
         for a in req.args { std.sys.arg(mut cmd, a) }
     } else if lang == "python" {
@@ -81,10 +99,19 @@ pub fn execute_and_index(
     } else {
         std.sys.arg(mut cmd, "-c")
         std.sys.arg(mut cmd, req.code)
+        if !req.args.is_empty() {
+            std.sys.arg(mut cmd, "agy-exec")
+            for a in req.args { std.sys.arg(mut cmd, a) }
+        }
     }
     let res = match try { std.sys.Process.run_status(cmd)? } {
         .Ok(o) => o,
-        .Err(_) => return ("error: failed to spawn '$prog' or execution timed out", false),
+        .Err(_) => {
+            if lang == "powershell" {
+                return ("error: powershell ('pwsh') is not available on this host", false)
+            }
+            return ("error: failed to spawn '$prog' or execution timed out", false)
+        }
     }
     let code = agy_fast.exit_code_i64(res.status)
     let combined = if res.stderr.is_empty() {

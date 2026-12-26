@@ -52,6 +52,21 @@ priv fn extract_tool_call(root: std.json.DocNode) -> (str, str) {
     (name, args_json)
 }
 
+priv fn shell_single_quote(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 2u64)
+    out.push_byte('\'')
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '\'' {
+            out.push_str("'\\''")
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.push_byte('\'')
+    out.into_str_lossy()
+}
+
 priv fn evaluate_run_command(
     proto: agy_core.HookProtocol,
     args: std.json.DocNode,
@@ -59,7 +74,7 @@ priv fn evaluate_run_command(
     session_id: str,
     cwd: str,
     self_bin: str,
-) -> str {
+) -> str needs { std.sys.Fs } {
     let raw_cmd = first_str_arg(args, ["CommandLine", "command"])
     if raw_cmd.trim().is_empty() { return agy_core.encode_pre_tool_allow(proto) }
     // Bypass background / daemon commands
@@ -71,20 +86,50 @@ priv fn evaluate_run_command(
             return agy_core.encode_pre_tool_allow(proto)
         }
     }
-    // Check shell dump guard for `cat <large-file>`
-    if raw_cmd.starts_with("cat ") && !raw_cmd.contains("|") && !raw_cmd.contains(">") {
-        let _ = cwd
+    // Shell dump guard for simple `cat <large-file>`
+    let trimmed = raw_cmd.trim()
+    if trimmed.starts_with("cat ") && !agy_core.has_unsafe_shell_syntax(trimmed) {
+        let toks = trimmed.split(" ")
+        let file_args: Vec<str> = []
+        for i in 1..toks.len() {
+            let t = toks[i].trim()
+            if t.is_empty() || t.starts_with("-") { continue }
+            file_args.push(strip_outer_quotes(t))
+        }
+        if file_args.len() == 1u64 {
+            let p = file_args[0]
+            let abs = if p.starts_with("/") { p.clone() } else { std.path.join(cwd, p) }
+            if (try { std.sys.Fs.stat(abs)? }) is .Ok(st) && st.kind == std.sys.FileKind.File && st.len > cfg.shell_dump_max_bytes {
+                return agy_core.encode_pre_tool_deny(
+                    proto,
+                    "Shell dump exceeds guard (${st.len}B > ${cfg.shell_dump_max_bytes}B): use ranged read_file or read_slices instead of cat.",
+                )
+            }
+        }
     }
     // Transparent CLI output filter rewrite
     if cfg.cli_filter && !self_bin.is_empty() {
         if agy_core.match_filter_rule(raw_cmd) is .Some(rule_id) {
             let cmd_b64 = std.enc.base64_str(raw_cmd, std.enc.Base64.UrlNoPad)
             let sess_b64 = std.enc.base64_str(session_id, std.enc.Base64.UrlNoPad)
-            let wrapped = "$self_bin cli-filter --rule $rule_id --b64 b:$cmd_b64 --orig-b64 b:$cmd_b64 --session b:$sess_b64"
+            let qbin = shell_single_quote(self_bin)
+            let wrapped = "$qbin cli-filter --rule $rule_id --b64 b:$cmd_b64 --orig-b64 b:$cmd_b64 --session b:$sess_b64"
             return agy_core.encode_pre_tool_overwrite_cmd(proto, wrapped)
         }
     }
     agy_core.encode_pre_tool_allow(proto)
+}
+
+priv fn strip_outer_quotes(s: str) -> str {
+    if s.len() >= 2u64 {
+        let f = s.byte(0u64)
+        let l = s.byte(s.len() - 1u64)
+        if (f == '"' && l == '"') || (f == '\'' && l == '\'') {
+            let inner: view str = s[1..(s.len() - 1u64)]
+            return inner.to_owned()
+        }
+    }
+    s.clone()
 }
 
 priv fn evaluate_read_tool(
@@ -106,6 +151,14 @@ priv fn evaluate_read_tool(
         let sens = agy_core.detect_sensitive_file(abs)
         if sens.matched && cfg.sensitive_file_guard == .Deny {
             return agy_core.encode_pre_tool_deny(proto, "Blocked sensitive file (${sens.reason}): $raw_path")
+        }
+        if sens.matched && cfg.sensitive_file_guard == .Warn {
+            if check_sensitive_warn_block(db_path, session_id, abs) {
+                return agy_core.encode_pre_tool_deny(
+                    proto,
+                    "[agy-dart sensitive-file] '${raw_path}' looks like a sensitive file (${sens.reason}). Avoid pulling raw credentials into LLM context (or use ctx_index which redacts common secrets). Call ${tool_name} once more if you intentionally need to inspect it.",
+                )
+            }
         }
     }
 
@@ -164,44 +217,52 @@ priv fn evaluate_read_tool(
             cfg.max_read_bytes
         }
         if st.len > cutoff {
-            if (try { std.sys.Fs.exists(db_path)? }) is .Ok(true) {
+            if cfg.read_guard_mode == .Soft {
+                // Create DB if missing so 2-strike bypass persists; fail OPEN if DB cannot be opened.
                 let store_opt: Option<agy_store.Store> = try { agy_store.Store.open(db_path, true)? }
-                match move store_opt {
-                    .Some(store) => {
-                        if cfg.read_guard_mode == .Soft {
-                            let prev_opt: Option<Option<agy_store.FileReadRecord>> = try {
-                                store.find_file_read(session_id, abs, 0i64, 0i64)?
-                            }
-                            if prev_opt is .Some(.Some(prev)) && prev.bypass_armed {
-                                let _ = try {
-                                    store.upsert_file_read(agy_store.FileReadRecord { bypass_armed: false, ..prev })?
-                                }
-                                agy_store.Store.close(move store)
-                                return agy_core.encode_pre_tool_allow(proto)
-                            }
-                            let _ = try {
-                                store.upsert_file_read(agy_store.FileReadRecord {
-                                    session_id: session_id.clone(),
-                                    file_path: abs.clone(),
-                                    start_line: 0i64,
-                                    end_line: 0i64,
-                                    mtime_ns: st.modified.ns,
-                                    file_size: st.len.to_i64(),
-                                    ctime_ns: st.changed.ns,
-                                    ino: st.inode.to_i64(),
-                                    byte_est: st.len.to_i64(),
-                                    read_ts: agy_store.now_ms(),
-                                    bypass_armed: true,
-                                    read_step: 0i64,
-                                    read_turn_seq: 0i64,
-                                    read_context_tokens: 0i64,
-                                })?
-                            }
-                        }
-                        let _ = try { store.record_ghost_block(session_id, abs, st.len.to_i64(), cutoff.to_i64())? }
-                        agy_store.Store.close(move store)
+                let .Some(store) = move store_opt else {
+                    return agy_core.encode_pre_tool_allow(proto)
+                }
+                let prev_opt: Option<Option<agy_store.FileReadRecord>> = try {
+                    store.find_file_read(session_id, abs, 0i64, 0i64)?
+                }
+                if prev_opt is .Some(.Some(prev)) && prev.bypass_armed {
+                    let _ = try {
+                        store.upsert_file_read(agy_store.FileReadRecord { bypass_armed: false, ..prev })?
                     }
-                    .None => ()
+                    agy_store.Store.close(move store)
+                    return agy_core.encode_pre_tool_allow(proto)
+                }
+                let saved = (try {
+                    store.upsert_file_read(agy_store.FileReadRecord {
+                        session_id: session_id.clone(),
+                        file_path: abs.clone(),
+                        start_line: 0i64,
+                        end_line: 0i64,
+                        mtime_ns: st.modified.ns,
+                        file_size: st.len.to_i64(),
+                        ctime_ns: st.changed.ns,
+                        ino: st.inode.to_i64(),
+                        byte_est: st.len.to_i64(),
+                        read_ts: agy_store.now_ms(),
+                        bypass_armed: true,
+                        read_step: 0i64,
+                        read_turn_seq: 0i64,
+                        read_context_tokens: 0i64,
+                    })?
+                }) is .Ok
+                if saved {
+                    let _ = try { store.record_ghost_block(session_id, abs, st.len.to_i64(), cutoff.to_i64())? }
+                }
+                agy_store.Store.close(move store)
+                if !saved {
+                    return agy_core.encode_pre_tool_allow(proto)
+                }
+            } else if (try { std.sys.Fs.exists(db_path)? }) is .Ok(true) {
+                let store_opt: Option<agy_store.Store> = try { agy_store.Store.open(db_path, true)? }
+                if move store_opt is .Some(store) {
+                    let _ = try { store.record_ghost_block(session_id, abs, st.len.to_i64(), cutoff.to_i64())? }
+                    agy_store.Store.close(move store)
                 }
             }
             return agy_core.encode_pre_tool_deny(
@@ -211,6 +272,30 @@ priv fn evaluate_read_tool(
         }
     }
     agy_core.encode_pre_tool_allow(proto)
+}
+
+/// Returns true on first sensitive file access (arming 2-strike bypass in DB); fails open on DB error.
+priv fn check_sensitive_warn_block(db_path: str, session_id: str, abs: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let store_opt: Option<agy_store.Store> = try { agy_store.Store.open(db_path, true)? }
+    let .Some(store) = move store_opt else { return false }
+    let key = "sens_warn:$session_id:$abs"
+    let got_opt: Option<Option<str>> = try { store.get_meta(key)? }
+    match got_opt {
+        .Some(.Some(val)) if val == "1" => {
+            let _ = try { store.set_meta(key, "0")? }
+            agy_store.Store.close(move store)
+            false
+        }
+        .Some(_) => {
+            let ok = (try { store.set_meta(key, "1")? }) is .Ok
+            agy_store.Store.close(move store)
+            ok
+        }
+        .None => {
+            agy_store.Store.close(move store)
+            false
+        }
+    }
 }
 
 priv fn is_instruction_file(abs: str) -> bool {

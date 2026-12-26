@@ -1,0 +1,65 @@
+namespace agy_cli
+
+test "manifests parse as valid JSON and hooks escape quotes" {
+    let p_doc = std.json.Doc.parse(render_plugin_json())?
+    assert p_doc.root().get("name") is .Some(n) && n.as_str() == .Some("agy-dart")
+
+    let m_doc = std.json.Doc.parse(render_mcp_config_json("fast-eager"))?
+    let .Some(servers) = m_doc.root().get("mcpServers") else { assert false; return }
+    assert servers.get("fast") is .Some && servers.get("context") is .Some
+
+    let h_raw = render_hooks_json()
+    let h_doc = std.json.Doc.parse(h_raw)?
+    let .Some(lc) = h_doc.root().get("agy-dart-lifecycle") else { assert false; return }
+    assert lc.get("SessionStart") is .Some
+    assert lc.get("PreToolUse") is .Some
+    assert lc.get("PostToolUse") is .Some
+    assert lc.get("PreInvocation") is .Some
+    assert lc.get("Stop") is .Some
+}
+
+test "install, doctor, backup collision refusal, replace, uninstall guards" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("agy-install-test")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = td.path()
+        let target = std.path.join(root, "plugin")
+        let backup1 = std.path.join(root, "backup-1")
+        let backup2 = std.path.join(root, "backup-2")
+        let unrelated = std.path.join(root, "unrelated")
+        let cfg = agy_core.Config.default()
+
+        // Create an unrelated directory with a sentinel file
+        std.sys.Fs.make_dir_all(unrelated)?
+        std.sys.write_text(std.path.join(unrelated, "keep.txt"), "do not delete")?
+        // uninstall must refuse unrelated directory
+        assert cmd_uninstall(unrelated, "") != 0u8
+        assert std.sys.Fs.exists(std.path.join(unrelated, "keep.txt"))?
+
+        // Initial install + doctor
+        let code1 = cmd_install(InstallArgs { target: target.clone(), tool_loading: "fast-eager" }, root)
+        assert code1 == 0u8
+        assert cmd_doctor(root, cfg, target) == 0u8
+
+        // Colliding backup_dir must abort without touching target
+        std.sys.Fs.make_dir_all(backup1)?
+        std.sys.write_text(std.path.join(backup1, "existing.txt"), "old")?
+        assert cmd_install(InstallArgs { target: target.clone(), replace: true, backup_dir: backup1.clone() }, root) != 0u8
+        assert std.sys.Fs.exists(std.path.join(target, "plugin.json"))?
+
+        // Replace with clean backup_dir succeeds and preserves previous install
+        assert cmd_install(InstallArgs { target: target.clone(), replace: true, backup_dir: backup2.clone() }, root) == 0u8
+        assert std.sys.Fs.exists(std.path.join(backup2, "plugin.json"))?
+        assert cmd_doctor(root, cfg, target) == 0u8
+
+        // Uninstall refusing missing backup plugin.json
+        let bad_backup = std.path.join(root, "empty-backup")
+        std.sys.Fs.make_dir_all(bad_backup)?
+        assert cmd_uninstall(target, bad_backup) != 0u8
+        assert std.sys.Fs.exists(std.path.join(target, "plugin.json"))?
+
+        // Uninstall with valid restore backup succeeds
+        assert cmd_uninstall(target, backup2) == 0u8
+        assert std.sys.Fs.exists(std.path.join(target, "plugin.json"))?
+    }
+}

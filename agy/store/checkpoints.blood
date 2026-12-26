@@ -155,38 +155,55 @@ pub fn Store.purge(
     older_than_days: i64,
     vacuum: bool,
 ) -> i64 needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
-    let deleted = 0i64
-    if scope == "all" {
-        deleted += s.db.exec_params("DELETE FROM chunk_trigrams", [])?
-        deleted += s.db.exec_params("DELETE FROM chunk_bodies", [])?
-        deleted += s.db.exec_params("DELETE FROM sources", [])?
-        deleted += s.db.exec_params("DELETE FROM events", [])?
-        deleted += s.db.exec_params("DELETE FROM file_reads", [])?
-        deleted += s.db.exec_params("DELETE FROM file_snapshots", [])?
-        deleted += s.db.exec_params("DELETE FROM ghost_interceptions", [])?
-        deleted += s.db.exec_params("DELETE FROM session_checkpoints", [])?
-    } else if scope == "worktree" && !worktree.is_empty() {
-        deleted += s.db.exec_params("DELETE FROM chunk_bodies WHERE worktree = ?", [bsqlite.OwnedVal.text(worktree)])?
-        deleted += s.db.exec_params("DELETE FROM sources WHERE worktree = ?", [bsqlite.OwnedVal.text(worktree)])?
-        deleted += s.db.exec_params("DELETE FROM events WHERE worktree = ?", [bsqlite.OwnedVal.text(worktree)])?
-    } else if scope == "stale" {
-        let days = if older_than_days > 0i64 { older_than_days } else { 14i64 }
-        let cutoff = now_ms() - (days * 86400i64 * 1000i64)
-        let stale_rows = s.db.query_params("SELECT id FROM sources WHERE accessed_ts < ?", [bsqlite.OwnedVal.Int(cutoff)])?
-        for r in 0..stale_rows.len() {
-            let sid = cell_str(stale_rows, r, 0u64)
-            deleted += s.db.exec_params("DELETE FROM chunk_trigrams WHERE source_id = ?", [bsqlite.OwnedVal.text(sid)])?
-            deleted += s.db.exec_params("DELETE FROM chunk_bodies WHERE source_id = ?", [bsqlite.OwnedVal.text(sid)])?
-            deleted += s.db.exec_params("DELETE FROM sources WHERE id = ?", [bsqlite.OwnedVal.text(sid)])?
+    let cutoff = now_ms() - ((if older_than_days > 0i64 { older_than_days } else { 14i64 }) * 86400i64 * 1000i64)
+    let deleted = s.db.transaction_immediate(|mut db| {
+        let d = 0i64
+        if scope == "all" {
+            d += db.exec_params("DELETE FROM chunk_trigrams", [])?
+            d += db.exec_params("DELETE FROM chunk_bodies", [])?
+            d += db.exec_params("DELETE FROM sources", [])?
+            d += db.exec_params("DELETE FROM events", [])?
+            d += db.exec_params("DELETE FROM file_reads", [])?
+            d += db.exec_params("DELETE FROM file_snapshots", [])?
+            d += db.exec_params("DELETE FROM ghost_interceptions", [])?
+            d += db.exec_params("DELETE FROM session_checkpoints", [])?
+        } else if scope == "worktree" && !worktree.is_empty() {
+            let wt_seen: Set<str> = Set.new()
+            let wt_src_ids: Vec<str> = []
+            let cb_rows = db.query_params("SELECT DISTINCT source_id FROM chunk_bodies WHERE worktree = ?", [bsqlite.OwnedVal.text(worktree)])?
+            for r in 0..cb_rows.len() {
+                let sid = cell_str(cb_rows, r, 0u64)
+                if wt_seen.insert(sid.clone()) { wt_src_ids.push(sid) }
+            }
+            let sr_rows = db.query_params("SELECT id FROM sources WHERE worktree = ?", [bsqlite.OwnedVal.text(worktree)])?
+            for r in 0..sr_rows.len() {
+                let sid = cell_str(sr_rows, r, 0u64)
+                if wt_seen.insert(sid.clone()) { wt_src_ids.push(sid) }
+            }
+            for i in 0..wt_src_ids.len() {
+                d += db.exec_params("DELETE FROM chunk_trigrams WHERE source_id = ?", [bsqlite.OwnedVal.text(wt_src_ids[i])])?
+            }
+            d += db.exec_params("DELETE FROM chunk_bodies WHERE worktree = ?", [bsqlite.OwnedVal.text(worktree)])?
+            d += db.exec_params("DELETE FROM sources WHERE worktree = ?", [bsqlite.OwnedVal.text(worktree)])?
+            d += db.exec_params("DELETE FROM events WHERE worktree = ?", [bsqlite.OwnedVal.text(worktree)])?
+        } else if scope == "stale" {
+            let stale_rows = db.query_params("SELECT id FROM sources WHERE accessed_ts < ?", [bsqlite.OwnedVal.Int(cutoff)])?
+            for r in 0..stale_rows.len() {
+                let sid = cell_str(stale_rows, r, 0u64)
+                d += db.exec_params("DELETE FROM chunk_trigrams WHERE source_id = ?", [bsqlite.OwnedVal.text(sid)])?
+                d += db.exec_params("DELETE FROM chunk_bodies WHERE source_id = ?", [bsqlite.OwnedVal.text(sid)])?
+                d += db.exec_params("DELETE FROM sources WHERE id = ?", [bsqlite.OwnedVal.text(sid)])?
+            }
+        } else if !session_id.is_empty() {
+            d += db.exec_params("DELETE FROM chunk_trigrams WHERE session_id = ?", [bsqlite.OwnedVal.text(session_id)])?
+            d += db.exec_params("DELETE FROM chunk_bodies WHERE session_id = ?", [bsqlite.OwnedVal.text(session_id)])?
+            d += db.exec_params("DELETE FROM sources WHERE session_id = ?", [bsqlite.OwnedVal.text(session_id)])?
+            d += db.exec_params("DELETE FROM events WHERE session_id = ?", [bsqlite.OwnedVal.text(session_id)])?
+            d += db.exec_params("DELETE FROM file_reads WHERE session_id = ?", [bsqlite.OwnedVal.text(session_id)])?
+            d += db.exec_params("DELETE FROM file_snapshots WHERE session_id = ?", [bsqlite.OwnedVal.text(session_id)])?
         }
-    } else if !session_id.is_empty() {
-        deleted += s.db.exec_params("DELETE FROM chunk_trigrams WHERE session_id = ?", [bsqlite.OwnedVal.text(session_id)])?
-        deleted += s.db.exec_params("DELETE FROM chunk_bodies WHERE session_id = ?", [bsqlite.OwnedVal.text(session_id)])?
-        deleted += s.db.exec_params("DELETE FROM sources WHERE session_id = ?", [bsqlite.OwnedVal.text(session_id)])?
-        deleted += s.db.exec_params("DELETE FROM events WHERE session_id = ?", [bsqlite.OwnedVal.text(session_id)])?
-        deleted += s.db.exec_params("DELETE FROM file_reads WHERE session_id = ?", [bsqlite.OwnedVal.text(session_id)])?
-        deleted += s.db.exec_params("DELETE FROM file_snapshots WHERE session_id = ?", [bsqlite.OwnedVal.text(session_id)])?
-    }
+        d
+    })?
     if vacuum {
         let _ = s.db.exec("VACUUM;")?
     }

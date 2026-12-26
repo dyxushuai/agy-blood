@@ -3,13 +3,12 @@
 import argparse
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
 import time
 
-NODE_PLUGIN = "/home/xus/.gemini/config/plugins/agy-dart"
+DEFAULT_NODE_PLUGIN = "/home/xus/.gemini/config/plugins/agy-dart"
 BLOOD_BIN = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "target", "agy-blood"))
 
 
@@ -39,13 +38,31 @@ def mcp_roundtrip(cmd, requests, cwd=None, env=None, timeout=20):
     return replies, err, proc.returncode
 
 
-def check_fast_suite():
+def check_fast_suite(node_plugin):
     failures = []
     with tempfile.TemporaryDirectory(prefix="agy-parity-fast-") as tmp:
-        with open(os.path.join(tmp, "alpha.blood"), "w") as f:
+        alpha = os.path.join(tmp, "alpha.blood")
+        with open(alpha, "w") as f:
             f.write("namespace demo\npub fn hello() -> str {\n  \"hello parity world\"\n}\n")
+        older = os.path.join(tmp, "older.txt")
+        newer = os.path.join(tmp, "newer.txt")
+        with open(older, "w") as f:
+            f.write("sortprobe\n")
+        with open(newer, "w") as f:
+            f.write("sortprobe\n")
+        now = time.time()
+        os.utime(older, (now - 100, now - 100))
+        os.utime(newer, (now, now))
         with open(os.path.join(tmp, ".env"), "w") as f:
             f.write("OPENAI_API_KEY=sk-proj-1234567890abcdefghijklmnop\n")
+
+        subprocess.run(["git", "init", "-q"], cwd=tmp, check=True)
+        subprocess.run(["git", "config", "user.email", "t@t"], cwd=tmp, check=True)
+        subprocess.run(["git", "config", "user.name", "t"], cwd=tmp, check=True)
+        subprocess.run(["git", "add", "alpha.blood"], cwd=tmp, check=True)
+        subprocess.run(["git", "commit", "-qm", "init"], cwd=tmp, check=True)
+        with open(alpha, "a") as f:
+            f.write("// diff-marker\n")
 
         reqs = [
             {
@@ -72,6 +89,9 @@ def check_fast_suite():
                             {"type": "text", "pattern": "parity"},
                             {"type": "glob", "pattern": "*.blood"},
                             {"type": "fuzzy", "pattern": "alph"},
+                            {"type": "git", "pattern": "diff"},
+                            {"type": "text", "pattern": "hello\n", "multiline": True},
+                            {"type": "text", "pattern": "sortprobe", "sortBy": "mtime"},
                         ],
                     },
                 },
@@ -110,12 +130,54 @@ def check_fast_suite():
                     },
                 },
             },
+            {
+                "jsonrpc": "2.0",
+                "id": 7,
+                "method": "tools/call",
+                "params": {
+                    "name": "apply_edits",
+                    "arguments": {
+                        "cwd": tmp,
+                        "edits": [
+                            {"path": "alpha.blood", "hunks": [{"target": "parity", "replacement": "realblood"}]},
+                            {"path": "alpha.blood", "hunks": [{"target": "NO_SUCH_TEXT", "replacement": "x"}]},
+                        ],
+                    },
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 8,
+                "method": "tools/call",
+                "params": {
+                    "name": "apply_edits",
+                    "arguments": {
+                        "cwd": tmp,
+                        "verify": "grep -q realblood alpha.blood",
+                        "edits": [
+                            {"path": "alpha.blood", "hunks": [{"target": "parity", "replacement": "realblood"}]},
+                        ],
+                    },
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 9,
+                "method": "tools/call",
+                "params": {
+                    "name": "run_checks",
+                    "arguments": {
+                        "cwd": tmp,
+                        "commands": [{"name": "badcwd", "command": "echo bad", "cwd": "does_not_exist"}],
+                    },
+                },
+            },
         ]
 
-        node_env = {**os.environ, "AGY_DART_DISABLE_COMPILE_CACHE": "1", "AGY_DART_DB_PATH": os.path.join(tmp, "node.db")}
+        node_env = {**os.environ, "AGY_DART_DB_PATH": os.path.join(tmp, "node.db")}
         blood_env = {**os.environ, "AGY_BLOOD_DB_PATH": os.path.join(tmp, "blood.db")}
 
-        n_rep, n_err, _ = mcp_roundtrip(["node", f"{NODE_PLUGIN}/fast/mcp-server.mjs"], reqs, cwd=tmp, env=node_env)
+        n_rep, _, _ = mcp_roundtrip(["node", f"{node_plugin}/fast/mcp-server.mjs"], reqs[:6], cwd=tmp, env=node_env)
         b_rep, b_err, _ = mcp_roundtrip([BLOOD_BIN, "mcp", "fast"], reqs, cwd=tmp, env=blood_env)
 
         n_by_id = {r["id"]: r for r in n_rep if "id" in r}
@@ -123,24 +185,23 @@ def check_fast_suite():
 
         if b_err.strip():
             failures.append(f"blood fast mcp emitted stderr: {b_err!r}")
-        for rid in (1, 2, 3, 4, 5, 6):
+        for rid in range(1, 10):
             if rid not in b_by_id:
                 failures.append(f"missing blood response for id={rid}")
         if 1 in b_by_id and 1 in n_by_id:
             if b_by_id[1]["result"]["protocolVersion"] != n_by_id[1]["result"]["protocolVersion"]:
-                failures.append(
-                    f"protocolVersion mismatch: blood={b_by_id[1]['result']['protocolVersion']} node={n_by_id[1]['result']['protocolVersion']}"
-                )
+                failures.append("protocolVersion mismatch")
         if 2 in b_by_id and 2 in n_by_id:
             n_tools = sorted(t["name"] for t in n_by_id[2]["result"]["tools"])
             b_tools = sorted(t["name"] for t in b_by_id[2]["result"]["tools"])
             if n_tools != b_tools:
                 failures.append(f"fast tools mismatch: blood={b_tools} node={n_tools}")
         for rid, expected in (
-            (3, ["alpha.blood", "parity"]),
+            (3, ["alpha.blood", "parity", "+// diff-marker", "newer.txt"]),
             (4, ["hello", "namespace demo"]),
             (5, ["alpha.blood"]),
             (6, ["check-ok"]),
+            (8, ["Applied 1 file edit(s)", "verify (exit=0)"]),
         ):
             if rid in b_by_id:
                 txt = json.dumps(b_by_id[rid].get("result", {}))
@@ -151,13 +212,26 @@ def check_fast_suite():
                         failures.append(f"fast tool id={rid} missing {needle!r}: {txt[:300]}")
                 if "sk-proj-1234567890" in txt:
                     failures.append(f"fast tool id={rid} leaked secret")
+        # Query 6 mtime order: newer.txt must appear before older.txt
+        if 3 in b_by_id:
+            t3 = json.dumps(b_by_id[3].get("result", {}))
+            if t3.find("newer.txt") > t3.find("older.txt"):
+                failures.append("batch_search sortBy mtime did not put newer.txt before older.txt")
+        # Failed batch edit must report isError=true
+        if 7 in b_by_id and not b_by_id[7].get("result", {}).get("isError"):
+            failures.append(f"apply_edits failed hunk expected isError=true: {b_by_id[7]}")
+        # Invalid run_checks cwd must report isError=true
+        if 9 in b_by_id and not b_by_id[9].get("result", {}).get("isError"):
+            failures.append(f"run_checks invalid cwd expected isError=true: {b_by_id[9]}")
     return failures
 
 
-def check_context_suite():
+def check_context_suite(node_plugin):
     failures = []
     with tempfile.TemporaryDirectory(prefix="agy-parity-ctx-") as tmp:
-        doc = os.path.join(tmp, "guide.md")
+        doc_dir = os.path.join(tmp, "docs")
+        os.makedirs(doc_dir)
+        doc = os.path.join(doc_dir, "guide.md")
         with open(doc, "w") as f:
             f.write("# Router Rules\nUse HAProxy for external destinations.\n\n路由器防火墙规则配置指南。\n")
 
@@ -178,7 +252,7 @@ def check_context_suite():
                 "jsonrpc": "2.0",
                 "id": 3,
                 "method": "tools/call",
-                "params": {"name": "ctx_index", "arguments": {"cwd": tmp, "path": doc, "label": "guide.md"}},
+                "params": {"name": "ctx_index", "arguments": {"cwd": tmp, "path": doc_dir}},
             },
             {
                 "jsonrpc": "2.0",
@@ -192,7 +266,7 @@ def check_context_suite():
                 "method": "tools/call",
                 "params": {
                     "name": "ctx_execute",
-                    "arguments": {"cwd": tmp, "intent": "sum check", "language": "shell", "code": "echo $((20+22))"},
+                    "arguments": {"cwd": tmp, "intent": "shell args", "language": "shell", "code": "echo $1:$((20+22))", "args": ["ans"]},
                 },
             },
             {
@@ -231,10 +305,28 @@ def check_context_suite():
                 "method": "tools/call",
                 "params": {"name": "ctx_purge", "arguments": {"cwd": tmp, "scope": "session"}},
             },
+            {
+                "jsonrpc": "2.0",
+                "id": 12,
+                "method": "tools/call",
+                "params": {"name": "ctx_execute", "arguments": {"cwd": tmp, "language": "python", "code": "print(6*7)"}},
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 13,
+                "method": "tools/call",
+                "params": {"name": "ctx_execute", "arguments": {"cwd": tmp, "language": "javascript", "code": "console.log(8*9)"}},
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 14,
+                "method": "tools/call",
+                "params": {"name": "ctx_execute", "arguments": {"cwd": tmp, "language": "cmd", "code": "echo hi"}},
+            },
         ]
-        node_env = {**os.environ, "AGY_DART_DISABLE_COMPILE_CACHE": "1", "AGY_DART_DB_PATH": os.path.join(tmp, "node.db")}
+        node_env = {**os.environ, "AGY_DART_DB_PATH": os.path.join(tmp, "node.db")}
         blood_env = {**os.environ, "AGY_BLOOD_DB_PATH": os.path.join(tmp, "blood.db")}
-        n_rep, _, _ = mcp_roundtrip(["node", f"{NODE_PLUGIN}/context/server.js"], reqs, cwd=tmp, env=node_env)
+        n_rep, _, _ = mcp_roundtrip(["node", f"{node_plugin}/context/server.js"], reqs[:3], cwd=tmp, env=node_env)
         b_rep, b_err, _ = mcp_roundtrip([BLOOD_BIN, "mcp", "context"], reqs, cwd=tmp, env=blood_env)
 
         n_by_id = {r["id"]: r for r in n_rep if "id" in r}
@@ -246,108 +338,145 @@ def check_context_suite():
             b_tools = sorted(t["name"] for t in b_by_id[2]["result"]["tools"])
             if n_tools != b_tools:
                 failures.append(f"context tools mismatch: blood={b_tools} node={n_tools}")
-        for rid, needle in ((4, "HAProxy"), (4, "路由"), (5, "42"), (9, "batch-1")):
+        for rid, needle in (
+            (3, "1 file(s)"),
+            (4, "HAProxy"),
+            (4, "路由"),
+            (5, "ans:42"),
+            (7, "Sources:"),
+            (8, "native Blood"),
+            (9, "batch-1"),
+            (10, "Session Checkpoint"),
+            (11, "Purged"),
+            (12, "42"),
+            (13, "72"),
+        ):
             txt = json.dumps(b_by_id.get(rid, {}).get("result", {}), ensure_ascii=False)
             if needle not in txt:
                 failures.append(f"context id={rid} missing {needle!r}: {txt[:300]}")
-        ssrf_res = b_by_id.get(6, {}).get("result", {})
-        if not ssrf_res.get("isError") and "Blocked" not in json.dumps(ssrf_res):
-            failures.append(f"SSRF check did not block 127.0.0.1: {ssrf_res}")
+        for rid in (6, 14):
+            res = b_by_id.get(rid, {}).get("result", {})
+            if not res.get("isError"):
+                failures.append(f"context id={rid} expected isError=true: {res}")
     return failures
 
 
-def check_hooks_suite():
+def check_hooks_suite(node_plugin):
     failures = []
     with tempfile.TemporaryDirectory(prefix="agy-parity-hooks-") as tmp:
         big_file = os.path.join(tmp, "big.txt")
         with open(big_file, "w") as f:
             f.write(("line padding text 0123456789\n") * 2500)
-        db_path = os.path.join(tmp, "blood.db")
-        env = {**os.environ, "AGY_BLOOD_DB_PATH": db_path, "ANTIGRAVITY_WORKSPACE_ROOT": tmp}
+        b_db = os.path.join(tmp, "blood.db")
+        n_db = os.path.join(tmp, "node.db")
+        b_env = {**os.environ, "AGY_BLOOD_DB_PATH": b_db, "ANTIGRAVITY_WORKSPACE_ROOT": tmp}
+        n_env = {**os.environ, "AGY_DART_DB_PATH": n_db, "ANTIGRAVITY_WORKSPACE_ROOT": tmp}
 
-        def run_hook(sub, payload):
-            p = subprocess.run(
-                [BLOOD_BIN, "hook", sub],
-                input=json.dumps(payload),
-                text=True,
-                capture_output=True,
-                env=env,
-                timeout=10,
-            )
-            if p.returncode != 0:
-                failures.append(f"hook {sub} exited {p.returncode}: stderr={p.stderr!r}")
-            if p.stderr:
-                failures.append(f"hook {sub} emitted stderr: {p.stderr!r}")
-            return json.loads(p.stdout)
+        def run_pair(b_sub, n_script, payload):
+            bp = subprocess.run([BLOOD_BIN, "hook", b_sub], input=json.dumps(payload), text=True, capture_output=True, env=b_env, timeout=10)
+            np = subprocess.run(["node", f"{node_plugin}/hooks/{n_script}"], input=json.dumps(payload), text=True, capture_output=True, env=n_env, timeout=10)
+            if bp.returncode != 0 or bp.stderr:
+                failures.append(f"blood hook {b_sub} failed rc={bp.returncode} stderr={bp.stderr!r}")
+            return json.loads(bp.stdout), json.loads(np.stdout) if np.returncode == 0 and np.stdout.strip() else {}
 
-        ss = run_hook("session-start", {"conversationId": "conv-1", "cwd": tmp})
-        if "injectSteps" not in ss:
-            failures.append(f"session-start missing injectSteps: {ss}")
+        b_ss, n_ss = run_pair("session-start", "session-start.mjs", {"conversationId": "conv-1", "cwd": tmp})
+        if "injectSteps" not in b_ss or ("injectSteps" in n_ss and "injectSteps" not in b_ss):
+            failures.append(f"session-start parity mismatch: blood={b_ss} node_keys={list(n_ss.keys())}")
 
-        # PreToolUse allow small/non-intercepted
-        allow = run_hook("pre-tool-use", {"conversationId": "conv-1", "cwd": tmp, "toolCall": {"name": "edit_file", "args": {}}})
-        if allow.get("decision") != "allow":
-            failures.append(f"pre-tool-use edit_file expected allow: {allow}")
+        b_al, n_al = run_pair("pre-tool-use", "pre-tool-use.mjs", {"conversationId": "conv-1", "cwd": tmp, "toolCall": {"name": "edit_file", "args": {}}})
+        if b_al.get("decision") != n_al.get("decision", "allow"):
+            failures.append(f"pre-tool-use allow mismatch: blood={b_al} node={n_al}")
 
-        # PreToolUse cli-filter rewrite
-        cf = run_hook(
+        # Soft read guard on fresh DB: 1st call denied, 2nd call allowed (parity with Node 2-strike)
+        fresh_b_db = os.path.join(tmp, "fresh-b.db")
+        read_payload = {"conversationId": "conv-soft", "cwd": tmp, "toolCall": {"name": "read_file", "args": {"Path": big_file}}}
+        p1 = subprocess.run([BLOOD_BIN, "hook", "pre-tool-use"], input=json.dumps(read_payload), text=True, capture_output=True, env={**b_env, "AGY_BLOOD_DB_PATH": fresh_b_db}, timeout=10)
+        p2 = subprocess.run([BLOOD_BIN, "hook", "pre-tool-use"], input=json.dumps(read_payload), text=True, capture_output=True, env={**b_env, "AGY_BLOOD_DB_PATH": fresh_b_db}, timeout=10)
+        if json.loads(p1.stdout).get("decision") != "deny" or json.loads(p2.stdout).get("decision") != "allow":
+            failures.append(f"soft read guard 2-strike failed: r1={p1.stdout!r} r2={p2.stdout!r}")
+
+        # CLI filter rewrite parity
+        b_cf, n_cf = run_pair(
             "pre-tool-use",
-            {
-                "conversationId": "conv-1",
-                "cwd": tmp,
-                "toolCall": {"name": "run_command", "args": {"CommandLine": "git status", "WaitMsBeforeAsync": 5000}},
-            },
+            "pre-tool-use.mjs",
+            {"conversationId": "conv-1", "cwd": tmp, "toolCall": {"name": "run_command", "args": {"CommandLine": "git status", "WaitMsBeforeAsync": 5000}}},
         )
-        if not cf.get("overwrite", {}).get("CommandLine", "").startswith(BLOOD_BIN) and "cli-filter" not in cf.get("overwrite", {}).get("CommandLine", ""):
-            failures.append(f"pre-tool-use git status expected cli-filter overwrite: {cf}")
+        if "cli-filter" not in b_cf.get("overwrite", {}).get("CommandLine", ""):
+            failures.append(f"blood cli-filter overwrite missing: {b_cf}")
+        if n_cf.get("overwrite") and not b_cf.get("overwrite"):
+            failures.append("node rewrote git status but blood did not")
 
-        # PostToolUse
-        pt = run_hook("post-tool-use", {"conversationId": "conv-1", "cwd": tmp, "toolCall": {"name": "edit_file", "args": {"Path": big_file}}})
-        if pt != {}:
-            failures.append(f"post-tool-use expected {{}}: {pt}")
+        b_pt, n_pt = run_pair("post-tool-use", "post-tool-use.mjs", {"conversationId": "conv-1", "cwd": tmp, "toolCall": {"name": "edit_file", "args": {"Path": big_file}}})
+        if b_pt != {} or n_pt != {}:
+            failures.append(f"post-tool-use mismatch: blood={b_pt} node={n_pt}")
 
-        # PreInvocation with compaction transcript
         tx = os.path.join(tmp, "transcript.jsonl")
         with open(tx, "w") as f:
             f.write(json.dumps({"type": "CHECKPOINT", "stepIndex": 7}) + "\n")
-        pi1 = run_hook("pre-invocation", {"conversationId": "conv-1", "cwd": tmp, "transcriptPath": tx})
-        pi_str = json.dumps(pi1)
+        b_pi1, _ = run_pair("pre-invocation", "pre-invocation.mjs", {"conversationId": "conv-1", "cwd": tmp, "transcriptPath": tx})
+        pi_str = json.dumps(b_pi1)
         if "post-compact anchor" not in pi_str or '"metadata"' in pi_str:
-            failures.append(f"pre-invocation compaction anchor bad: {pi1}")
-        # One-shot dedup
-        pi2 = run_hook("pre-invocation", {"conversationId": "conv-1", "cwd": tmp, "transcriptPath": tx})
-        if pi2 != {}:
-            failures.append(f"pre-invocation duplicate anchor not suppressed: {pi2}")
+            failures.append(f"pre-invocation compaction anchor bad: {b_pi1}")
+        b_pi2, _ = run_pair("pre-invocation", "pre-invocation.mjs", {"conversationId": "conv-1", "cwd": tmp, "transcriptPath": tx})
+        if b_pi2 != {}:
+            failures.append(f"pre-invocation duplicate anchor not suppressed: {b_pi2}")
 
         # Stop with missing DB must not create DB
-        missing_db = os.path.join(tmp, "does-not-exist.db")
-        stop_p = subprocess.run(
-            [BLOOD_BIN, "hook", "stop"],
-            input=json.dumps({"conversationId": "conv-1"}),
-            text=True,
-            capture_output=True,
-            env={**os.environ, "AGY_BLOOD_DB_PATH": missing_db},
-            timeout=10,
-        )
-        if stop_p.stderr or json.loads(stop_p.stdout).get("decision") != "allow" or os.path.exists(missing_db):
-            failures.append(f"stop no-db invariant violated: out={stop_p.stdout!r} err={stop_p.stderr!r} exists={os.path.exists(missing_db)}")
+        missing_b = os.path.join(tmp, "no-b.db")
+        missing_n = os.path.join(tmp, "no-n.db")
+        sp_b = subprocess.run([BLOOD_BIN, "hook", "stop"], input=json.dumps({"conversationId": "conv-1"}), text=True, capture_output=True, env={**os.environ, "AGY_BLOOD_DB_PATH": missing_b}, timeout=10)
+        sp_n = subprocess.run(["node", f"{node_plugin}/hooks/stop.mjs"], input=json.dumps({"conversationId": "conv-1"}), text=True, capture_output=True, env={**os.environ, "AGY_DART_DB_PATH": missing_n}, timeout=10)
+        if sp_b.stderr or json.loads(sp_b.stdout).get("decision") != json.loads(sp_n.stdout).get("decision") or os.path.exists(missing_b):
+            failures.append(f"stop no-db mismatch: out={sp_b.stdout!r} err={sp_b.stderr!r} exists={os.path.exists(missing_b)}")
+    return failures
+
+
+def check_install_suite():
+    failures = []
+    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    with tempfile.TemporaryDirectory(prefix="agy-parity-install-") as tmp:
+        target = os.path.join(tmp, "installed-plugin")
+        p = subprocess.run([BLOOD_BIN, "install", "--target", target, "--repo-root", repo_root], capture_output=True, text=True, timeout=20)
+        if p.returncode != 0:
+            return [f"install failed rc={p.returncode}: stderr={p.stderr!r}"]
+        doc_p = subprocess.run([os.path.join(target, "bin", "agy-blood"), "doctor", "--target", target], capture_output=True, text=True, timeout=10)
+        if doc_p.returncode != 0:
+            failures.append(f"doctor failed rc={doc_p.returncode}: {doc_p.stdout} {doc_p.stderr}")
+        for fname in ("plugin.json", "mcp_config.json", "hooks.json"):
+            with open(os.path.join(target, fname)) as f:
+                json.load(f)
+        with open(os.path.join(target, "hooks.json")) as f:
+            hooks = json.load(f)["agy-dart-lifecycle"]
+        hook_env = {**os.environ, "PLUGIN_ROOT": target, "AGY_BLOOD_DB_PATH": os.path.join(tmp, "h.db")}
+        for ev, entries in hooks.items():
+            for entry in entries:
+                cmds = [h["command"] for h in entry["hooks"]] if "hooks" in entry else [entry["command"]]
+                for cmd in cmds:
+                    hp = subprocess.run(["sh", "-c", cmd], input=json.dumps({"conversationId": "i1", "cwd": tmp}), text=True, capture_output=True, env=hook_env, timeout=10)
+                    if hp.returncode != 0 or hp.stderr:
+                        failures.append(f"hook {ev} failed rc={hp.returncode} stderr={hp.stderr!r} cmd={cmd}")
+                    else:
+                        json.loads(hp.stdout)
     return failures
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--suite", default="fast")
+    ap.add_argument("--node-plugin", default=DEFAULT_NODE_PLUGIN)
     args = ap.parse_args()
-    suites = ["fast", "context", "hooks"] if args.suite == "all" else [s.strip() for s in args.suite.split(",")]
+    suites = ["fast", "context", "hooks", "install"] if args.suite == "all" else [s.strip() for s in args.suite.split(",")]
     all_failures = []
     for s in suites:
         t0 = time.monotonic()
         if s == "fast":
-            f = check_fast_suite()
+            f = check_fast_suite(args.node_plugin)
         elif s == "context":
-            f = check_context_suite()
+            f = check_context_suite(args.node_plugin)
         elif s == "hooks":
-            f = check_hooks_suite()
+            f = check_hooks_suite(args.node_plugin)
+        elif s == "install":
+            f = check_install_suite()
         else:
             print(f"unknown suite: {s}", file=sys.stderr)
             return 2

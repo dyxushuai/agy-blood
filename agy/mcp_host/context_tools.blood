@@ -83,7 +83,7 @@ pub fn dispatch_context_tool(
     if name == "ctx_search" {
         let ord: i64 = if root.get("ord") is .Some(n) && n.as_i64() is .Some(v) { v } else { -1i64 }
         let ctx_c: i64 = if root.get("contextChunks") is .Some(n) && n.as_i64() is .Some(v) { v } else { 0i64 }
-        let txt = agy_context.run_ctx_search(mut store, agy_context.SearchArgs {
+        let (txt, ok) = agy_context.run_ctx_search(mut store, agy_context.SearchArgs {
             queries: json_str_vec(root, "queries"),
             source_id: json_opt_str(root, "sourceId"),
             ord,
@@ -96,7 +96,7 @@ pub fn dispatch_context_tool(
             offset: json_u64(root, "offset"),
             redact: cfg.secret_redaction,
         })
-        return mcp.Tool.Result.text(txt)
+        return if ok { mcp.Tool.Result.text(txt) } else { mcp.Tool.Result.error(txt) }
     }
     if name == "ctx_resume" {
         let seq: i64 = if root.get("seq") is .Some(n) && n.as_i64() is .Some(v) { v } else { 0i64 }
@@ -110,14 +110,15 @@ pub fn dispatch_context_tool(
     }
     if name == "ctx_purge" {
         let days: i64 = if root.get("olderThanDays") is .Some(n) && n.as_i64() is .Some(v) { v } else { 14i64 }
-        return mcp.Tool.Result.text(agy_context.run_ctx_purge(
+        let (txt, ok) = agy_context.run_ctx_purge(
             mut store,
             json_opt_str(root, "scope"),
             sid,
             cwd,
             days,
             json_bool(root, "vacuum", false),
-        ))
+        )
+        return if ok { mcp.Tool.Result.text(txt) } else { mcp.Tool.Result.error(txt) }
     }
     mcp.Tool.Result.error("unknown context tool: $name")
 }

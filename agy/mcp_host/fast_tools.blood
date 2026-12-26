@@ -66,8 +66,8 @@ pub fn dispatch_fast_tool(
         let to = json_u64(root, "timeoutSec")
         let mode = json_opt_str(root, "outputMode")
         let max_c = json_u64(root, "maxChars")
-        let (text, _ok) = agy_fast.run_checks(ws, cmds, conc, to, mode, max_c, redact)
-        return mcp.Tool.Result.text(text)
+        let (text, ok) = agy_fast.run_checks(ws, cmds, conc, to, mode, max_c, redact)
+        return if ok { mcp.Tool.Result.text(text) } else { mcp.Tool.Result.error(text) }
     }
     mcp.Tool.Result.error("unknown fast tool: $name")
 }

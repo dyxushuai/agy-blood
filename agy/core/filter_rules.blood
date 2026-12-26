@@ -34,10 +34,14 @@ pub fn strip_ansi_and_progress(text: str) -> str {
 pub fn has_unsafe_shell_syntax(cmd: str) -> bool {
     let c = cmd.trim()
     if c.is_empty() { return true }
-    if c.contains("\n") || c.contains("<<") || c.contains("$(") || c.contains("`") { return true }
+    if c.contains("\n") || c.contains("<<") || c.contains("$") || c.contains("`") || c.contains("~") || c.contains("<") {
+        return true
+    }
     if c.contains("|") || c.contains(";") || c.contains("&&") || c.contains("||") { return true }
     if c.contains(">") && !c.ends_with("2>&1") { return true }
     if c.contains(" &") || c.ends_with("&") { return true }
+    let first = c.split(" ")
+    if !first.is_empty() && first[0].contains("=") { return true }
     false
 }
 

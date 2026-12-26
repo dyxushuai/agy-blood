@@ -15,71 +15,231 @@ pub fn cmd_install(args: InstallArgs, repo_root: str) -> u8 needs { std.sys.Fs, 
         std.sys.Stdio.eprintln("install: target directory is required")
         return 2u8
     }
-    let self_bin = match try { std.sys.Process.self_path()? } {
+    let raw_self = match try { std.sys.Process.self_path()? } {
         .Ok(p) => p,
         .Err(_) => { std.sys.Stdio.eprintln("install: failed to resolve own binary path"); return 1u8 }
     }
-    let exists = (try { std.sys.Fs.exists(target)? }) is .Ok(true)
+    let self_bin = match try { std.sys.Fs.resolve(raw_self)? } {
+        .Ok(p) => p,
+        .Err(_) => { std.sys.Stdio.eprintln("install: failed to canonicalize own binary path"); return 1u8 }
+    }
+    let exists = match try { std.sys.Fs.exists(target)? } {
+        .Ok(b) => b,
+        .Err(_) => { std.sys.Stdio.eprintln("install: failed to inspect target $target"); return 1u8 }
+    }
+    let backed_up = false
+    let bdir = args.backup_dir.trim()
     if exists {
         if !args.replace {
             std.sys.Stdio.eprintln("install: $target already exists (pass --replace --backup-dir <dir>)")
             return 1u8
         }
-        if args.backup_dir.trim().is_empty() {
+        if bdir.is_empty() {
             std.sys.Stdio.eprintln("install: --replace requires --backup-dir OUTSIDE plugins/")
             return 1u8
         }
-        let bdir = args.backup_dir.trim()
         if bdir.contains("/config/plugins/") || bdir.ends_with("/config/plugins") {
             std.sys.Stdio.eprintln("install: refusing backup inside plugins/ directory: $bdir")
             return 1u8
         }
-        let parent_opt: Option<str> = try { std.path.parent(bdir)? }
-        if parent_opt is .Some(bp) && !bp.is_empty() {
-            let _ = try { std.sys.Fs.make_dir_all(bp)? }
+        let b_exists = match try { std.sys.Fs.exists(bdir)? } {
+            .Ok(b) => b,
+            .Err(_) => { std.sys.Stdio.eprintln("install: failed to inspect backup path $bdir"); return 1u8 }
         }
-        let _ = try { std.sys.Fs.rename(target, bdir)? }
+        if b_exists {
+            std.sys.Stdio.eprintln("install: backup path already exists (refusing overwrite): $bdir")
+            return 1u8
+        }
+        if (try { std.path.parent(bdir)? }) is .Ok(bp) && !bp.is_empty() {
+            if (try { std.sys.Fs.make_dir_all(bp)? }) is .Err(_) {
+                std.sys.Stdio.eprintln("install: failed to create backup parent directory $bp")
+                return 1u8
+            }
+        }
+        if move_tree(target, bdir) is .Err(msg) {
+            std.sys.Stdio.eprintln("install: mandatory backup failed ($msg); target left untouched")
+            return 1u8
+        }
+        backed_up = true
     }
-    let bin_dir = std.path.join(target, "bin")
-    let _ = try { std.sys.Fs.make_dir_all(bin_dir)? }
-    let dst_bin = std.path.join(bin_dir, "agy-blood")
-    let copy_cmd = std.sys.command("cp")
-    std.sys.arg(mut copy_cmd, "-f")
-    std.sys.arg(mut copy_cmd, self_bin)
-    std.sys.arg(mut copy_cmd, dst_bin)
-    if (try { std.sys.Process.run_status(copy_cmd)? }) is .Err(_) {
-        std.sys.Stdio.eprintln("install: failed to copy binary to $dst_bin")
-        return 1u8
+    match install_into_target(target, self_bin, args.tool_loading, repo_root) {
+        .Ok(_) => {
+            let _ = try { std.sys.Stdio.write_out("Installed agy-blood plugin to $target\n")? }
+            0u8
+        }
+        .Err(msg) => {
+            std.sys.Stdio.eprintln("install: $msg")
+            if (try { std.sys.Fs.remove_tree(target)? }) is .Err(_) {
+                std.sys.Stdio.eprintln("install: warning: failed to remove partial target $target")
+            }
+            if backed_up {
+                match move_tree(bdir, target) {
+                    .Ok(_) => std.sys.Stdio.eprintln("install: rolled back previous plugin from $bdir"),
+                    .Err(rb_msg) => std.sys.Stdio.eprintln("install: CRITICAL: rollback from $bdir failed: $rb_msg"),
+                }
+            }
+            1u8
+        }
     }
-    let chmod_cmd = std.sys.command("chmod")
-    std.sys.arg(mut chmod_cmd, "0755")
-    std.sys.arg(mut chmod_cmd, dst_bin)
-    let _ = try { std.sys.Process.run_status(chmod_cmd)? }
-
-    let _ = try { std.sys.write_text(std.path.join(target, "plugin.json"), render_plugin_json())? }
-    let _ = try { std.sys.write_text(std.path.join(target, "mcp_config.json"), render_mcp_config_json(args.tool_loading))? }
-    let _ = try { std.sys.write_text(std.path.join(target, "hooks.json"), render_hooks_json())? }
-
-    // Copy static plugin-assets if available
-    let assets_src = std.path.join(repo_root, "plugin-assets")
-    if (try { std.sys.Fs.exists(assets_src)? }) is .Ok(true) {
-        let cp_assets = std.sys.command("sh")
-        std.sys.arg(mut cp_assets, "-c")
-        std.sys.arg(mut cp_assets, "cp -r \"$assets_src\"/* \"$target\"/")
-        let _ = try { std.sys.Process.run_status(cp_assets)? }
-    }
-    let _ = try { std.sys.Stdio.write_out("Installed agy-blood plugin to $target\n")? }
-    0u8
 }
 
-/// Checks health of installed plugin, binary, manifests, and DB.
+priv fn install_into_target(target: str, self_bin: str, tool_loading: str, repo_root: str) -> Result<(), str> needs { std.sys.Fs } {
+    let bin_dir = std.path.join(target, "bin")
+    if (try { std.sys.Fs.make_dir_all(bin_dir)? }) is .Err(_) {
+        return .Err("failed to create bin directory $bin_dir")
+    }
+    let dst_bin = std.path.join(bin_dir, "agy-blood")
+    if (try { std.sys.Fs.copy_file(self_bin, dst_bin)? }) is .Err(_) {
+        return .Err("failed to copy binary from $self_bin to $dst_bin")
+    }
+    if (try { std.sys.write_text(std.path.join(target, "plugin.json"), render_plugin_json())? }) is .Err(_) {
+        return .Err("failed to write plugin.json")
+    }
+    if (try { std.sys.write_text(std.path.join(target, "mcp_config.json"), render_mcp_config_json(tool_loading))? }) is .Err(_) {
+        return .Err("failed to write mcp_config.json")
+    }
+    if (try { std.sys.write_text(std.path.join(target, "hooks.json"), render_hooks_json())? }) is .Err(_) {
+        return .Err("failed to write hooks.json")
+    }
+    let assets_src = std.path.join(repo_root, "plugin-assets")
+    if (try { std.sys.Fs.exists(assets_src)? }) is .Ok(true) {
+        copy_tree_contents(assets_src, target)?
+    }
+    validate_manifest_dir(target)?
+    .Ok(())
+}
+
+/// Validates installed binary presence and JSON structure of all three plugin manifests.
+pub fn validate_manifest_dir(dir: str) -> Result<(), str> needs { std.sys.Fs } {
+    let bin_path = std.path.join(dir, "bin/agy-blood")
+    let bin_st = match try { std.sys.Fs.stat(bin_path)? } {
+        .Ok(st) => st,
+        .Err(_) => return .Err("missing binary: $bin_path"),
+    }
+    if bin_st.kind != std.sys.FileKind.File {
+        return .Err("bin/agy-blood is not a regular file")
+    }
+    let plug_txt = read_text_opt(std.path.join(dir, "plugin.json"), "plugin.json")?
+    let plug_doc = try { std.json.Doc.parse(plug_txt)? } catch {
+        std.json.Bad { .. } => return .Err("invalid JSON in plugin.json"),
+    }
+    if !plug_doc.root().is_object() {
+        return .Err("plugin.json root must be an object")
+    }
+    let mcp_txt = read_text_opt(std.path.join(dir, "mcp_config.json"), "mcp_config.json")?
+    let mcp_doc = try { std.json.Doc.parse(mcp_txt)? } catch {
+        std.json.Bad { .. } => return .Err("invalid JSON in mcp_config.json"),
+    }
+    let mcp_root = mcp_doc.root()
+    let .Some(servers) = mcp_root.get("mcpServers") else {
+        return .Err("mcp_config.json missing mcpServers object")
+    }
+    if !servers.is_object() || servers.get("fast") is .None || servers.get("context") is .None {
+        return .Err("mcp_config.json mcpServers must define fast and context")
+    }
+    let hooks_txt = read_text_opt(std.path.join(dir, "hooks.json"), "hooks.json")?
+    let hooks_doc = try { std.json.Doc.parse(hooks_txt)? } catch {
+        std.json.Bad { .. } => return .Err("invalid JSON in hooks.json"),
+    }
+    let hooks_root = hooks_doc.root()
+    let .Some(lc) = hooks_root.get("agy-dart-lifecycle") else {
+        return .Err("hooks.json missing agy-dart-lifecycle object")
+    }
+    if !lc.is_object() {
+        return .Err("hooks.json agy-dart-lifecycle must be an object")
+    }
+    let required: [str; 5] = ["SessionStart", "PreToolUse", "PostToolUse", "PreInvocation", "Stop"]
+    for i in 0..required.len() {
+        let ev = required[i]
+        if lc.get(ev) is .None {
+            return .Err("hooks.json missing lifecycle hook: $ev")
+        }
+    }
+    .Ok(())
+}
+
+priv fn read_text_opt(path: str, label: str) -> Result<str, str> needs { std.sys.Fs } {
+    let txt_opt: Option<str> = try { std.sys.Fs.read_text(path)? }
+    let .Some(txt) = txt_opt else { return .Err("failed to read $label at $path") }
+    .Ok(txt)
+}
+
+priv fn copy_tree_contents(src: str, dst: str) -> Result<(), str> needs { std.sys.Fs } {
+    let entries = match try { std.sys.Fs.list(src)? } {
+        .Ok(list) => list,
+        .Err(_) => return .Err("failed to list directory $src"),
+    }
+    for i in 0..entries.len() {
+        let e = entries[i]
+        let s_path = std.path.join(src, e.name)
+        let d_path = std.path.join(dst, e.name)
+        if e.kind == std.sys.FileKind.Dir {
+            copy_tree(s_path, d_path)?
+        } else if e.kind == std.sys.FileKind.File {
+            if (try { std.sys.Fs.copy_file(s_path, d_path)? }) is .Err(_) {
+                return .Err("failed to copy file $s_path to $d_path")
+            }
+        } else if e.kind == std.sys.FileKind.Symlink {
+            let link_target = match try { std.sys.Fs.read_link(s_path)? } {
+                .Ok(t) => t,
+                .Err(_) => return .Err("failed to read symlink $s_path"),
+            }
+            if (try { std.sys.Fs.symlink(link_target, d_path)? }) is .Err(_) {
+                return .Err("failed to create symlink $d_path")
+            }
+        }
+    }
+    .Ok(())
+}
+
+priv fn copy_tree(src: str, dst: str) -> Result<(), str> needs { std.sys.Fs } {
+    if (try { std.sys.Fs.make_dir_all(dst)? }) is .Err(_) {
+        return .Err("failed to create directory $dst")
+    }
+    copy_tree_contents(src, dst)
+}
+
+priv fn move_tree(src: str, dst: str) -> Result<(), str> needs { std.sys.Fs } {
+    if (try { std.sys.Fs.rename(src, dst)? }) is .Ok(_) {
+        return .Ok(())
+    }
+    // Cross-filesystem fallback (e.g. EXDEV)
+    if copy_tree(src, dst) is .Err(msg) {
+        let _ = try { std.sys.Fs.remove_tree(dst)? }
+        return .Err("rename failed and copy fallback failed: $msg")
+    }
+    if (try { std.sys.Fs.remove_tree(src)? }) is .Err(_) {
+        return .Err("copied to $dst but failed to remove source $src")
+    }
+    .Ok(())
+}
+
+priv fn is_agy_blood_install(dir: str) -> bool needs { std.sys.Fs } {
+    if !((try { std.sys.Fs.exists(std.path.join(dir, "bin/agy-blood"))? }) is .Ok(true)) {
+        return false
+    }
+    let plug_opt: Option<str> = try { std.sys.Fs.read_text(std.path.join(dir, "plugin.json"))? }
+    let .Some(plug_txt) = plug_opt else { return false }
+    let doc = match try { std.json.Doc.parse(plug_txt)? } {
+        .Ok(d) => d,
+        .Err(_) => return false,
+    }
+    if doc.root().get("displayName") is .Some(n) && n.as_str() is .Some(s) {
+        return s.contains("agy-blood")
+    }
+    false
+}
+
+/// Checks health of installed plugin, binary, parsed manifests, and DB.
 pub fn cmd_doctor(home: str, cfg: agy_core.Config, target: str) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let dir = if !target.trim().is_empty() { target.trim() } else { std.path.join(home, ".gemini/config/plugins/agy-dart") }
     let db_path = cfg.effective_db_path(home)
-    let bin_ok = (try { std.sys.Fs.exists(std.path.join(dir, "bin/agy-blood"))? }) is .Ok(true)
-    let plug_ok = (try { std.sys.Fs.exists(std.path.join(dir, "plugin.json"))? }) is .Ok(true)
-    let mcp_ok = (try { std.sys.Fs.exists(std.path.join(dir, "mcp_config.json"))? }) is .Ok(true)
-    let hooks_ok = (try { std.sys.Fs.exists(std.path.join(dir, "hooks.json"))? }) is .Ok(true)
+    let manifest_res = validate_manifest_dir(dir)
+    let manifest_ok = manifest_res is .Ok
+    let manifest_status = match manifest_res {
+        .Ok(_) => "ok (binary + plugin.json + mcp_config.json + hooks.json parsed)",
+        .Err(msg) => "ERROR ($msg)",
+    }
     let db_status = if (try { std.sys.Fs.exists(db_path)? }) is .Ok(true) {
         let st_opt: Option<agy_store.Store> = try { agy_store.Store.open_ro(db_path)? }
         match st_opt {
@@ -96,27 +256,68 @@ pub fn cmd_doctor(home: str, cfg: agy_core.Config, target: str) -> u8 needs { st
     } else {
         "not yet created (will initialize on first context call)"
     }
-    let out = "agy-blood doctor v${agy_core.VERSION}\n- target: $dir\n- bin/agy-blood: $bin_ok\n- plugin.json: $plug_ok\n- mcp_config.json: $mcp_ok\n- hooks.json: $hooks_ok\n- db ($db_path): $db_status\n- readGuard: ${cfg.read_guard_mode.to_str()}\n- cliFilter: ${cfg.cli_filter}\n- secretRedaction: ${cfg.secret_redaction}\n"
+    let out = "agy-blood doctor v${agy_core.VERSION}\n- target: $dir\n- manifests: $manifest_status\n- db ($db_path): $db_status\n- readGuard: ${cfg.read_guard_mode.to_str()}\n- cliFilter: ${cfg.cli_filter}\n- secretRedaction: ${cfg.secret_redaction}\n"
     let _ = try { std.sys.Stdio.write_out(out)? }
-    if bin_ok && plug_ok && mcp_ok && hooks_ok { 0u8 } else { 1u8 }
+    if manifest_ok { 0u8 } else { 1u8 }
 }
 
-/// Removes installed plugin directory and optionally restores a backup.
+/// Removes an agy-blood installation and optionally restores a validated backup safely.
 pub fn cmd_uninstall(target: str, restore_backup: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     let dir = target.trim()
     if dir.is_empty() {
         std.sys.Stdio.eprintln("uninstall: target directory is required")
         return 2u8
     }
-    if (try { std.sys.Fs.exists(dir)? }) is .Ok(true) {
-        let _ = try { std.sys.Fs.remove_tree(dir)? }
+    let exists = match try { std.sys.Fs.exists(dir)? } {
+        .Ok(b) => b,
+        .Err(_) => { std.sys.Stdio.eprintln("uninstall: failed to inspect target $dir"); return 1u8 }
     }
-    if !restore_backup.trim().is_empty() {
-        let _ = try { std.sys.Fs.rename(restore_backup.trim(), dir)? }
-        let _ = try { std.sys.Stdio.write_out("Restored backup from $restore_backup to $dir\n")? }
-    } else {
-        let _ = try { std.sys.Stdio.write_out("Removed $dir\n")? }
+    if !exists {
+        std.sys.Stdio.eprintln("uninstall: target does not exist: $dir")
+        return 1u8
     }
+    if !is_agy_blood_install(dir) {
+        std.sys.Stdio.eprintln("uninstall: refusing to remove directory that is not an agy-blood install: $dir")
+        return 1u8
+    }
+    let bdir = restore_backup.trim()
+    if !bdir.is_empty() {
+        let bp_exists = match try { std.sys.Fs.exists(std.path.join(bdir, "plugin.json"))? } {
+            .Ok(b) => b,
+            .Err(_) => { std.sys.Stdio.eprintln("uninstall: failed to inspect backup $bdir"); return 1u8 }
+        }
+        if !bp_exists {
+            std.sys.Stdio.eprintln("uninstall: backup missing plugin.json: $bdir (target untouched)")
+            return 1u8
+        }
+        let stage = "${dir}.agy-uninstall-tmp"
+        if (try { std.sys.Fs.exists(stage)? }) is .Ok(true) {
+            std.sys.Stdio.eprintln("uninstall: staging path already exists: $stage")
+            return 1u8
+        }
+        if move_tree(dir, stage) is .Err(msg) {
+            std.sys.Stdio.eprintln("uninstall: failed to stage current install: $msg")
+            return 1u8
+        }
+        if move_tree(bdir, dir) is .Err(msg) {
+            std.sys.Stdio.eprintln("uninstall: restore failed ($msg); restoring previous install")
+            if move_tree(stage, dir) is .Err(rb_msg) {
+                std.sys.Stdio.eprintln("uninstall: CRITICAL: failed to restore staged install $stage: $rb_msg")
+            }
+            return 1u8
+        }
+        if (try { std.sys.Fs.remove_tree(stage)? }) is .Err(_) {
+            std.sys.Stdio.eprintln("uninstall: restored backup, but failed to clean staging dir $stage")
+            return 1u8
+        }
+        let _ = try { std.sys.Stdio.write_out("Restored backup from $bdir to $dir\n")? }
+        return 0u8
+    }
+    if (try { std.sys.Fs.remove_tree(dir)? }) is .Err(_) {
+        std.sys.Stdio.eprintln("uninstall: failed to remove $dir")
+        return 1u8
+    }
+    let _ = try { std.sys.Stdio.write_out("Removed $dir\n")? }
     0u8
 }
 
@@ -154,7 +355,29 @@ pub fn render_mcp_config_json(tool_loading: str) -> str {
     "{\n  \"mcpServers\": {\n    \"fast\": {\n      \"command\": \"$${PLUGIN_ROOT}/bin/agy-blood\",\n      \"args\": [\"mcp\", \"fast\"]$fast_tools\n    },\n    \"context\": {\n      \"command\": \"$${PLUGIN_ROOT}/bin/agy-blood\",\n      \"args\": [\"mcp\", \"context\"],\n      \"timeoutSeconds\": 310$ctx_tools\n    }\n  }\n}\n"
 }
 
+priv fn push_hook_command_json(mut out: std.bytes.Bytes, subcmd: str) {
+    let cmd = "sh -c 'exec \"$${PLUGIN_ROOT:-$$HOME/.gemini/config/plugins/agy-dart}/bin/agy-blood\" hook ${subcmd}'"
+    std.json.push_str(mut out, cmd)
+}
+
 pub fn render_hooks_json() -> str {
-    let prefix = "sh -c 'exec \"$${PLUGIN_ROOT:-$$HOME/.gemini/config/plugins/agy-dart}/bin/agy-blood\" hook "
-    "{\n  \"agy-dart-lifecycle\": {\n    \"SessionStart\": [\n      { \"type\": \"command\", \"command\": \"${prefix}session-start'\", \"timeout\": 8 }\n    ],\n    \"PreToolUse\": [\n      { \"matcher\": \"run_command|read_file|view_file\", \"hooks\": [ { \"type\": \"command\", \"command\": \"${prefix}pre-tool-use'\", \"timeout\": 10 } ] }\n    ],\n    \"PostToolUse\": [\n      { \"matcher\": \"run_command|read_file|view_file|edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file|.*apply_edits|.*run_checks|.*ctx_resume|.*ctx_execute|.*ctx_index|.*ctx_batch|call_mcp_tool\", \"hooks\": [ { \"type\": \"command\", \"command\": \"${prefix}post-tool-use'\", \"timeout\": 5 } ] }\n    ],\n    \"PreInvocation\": [\n      { \"type\": \"command\", \"command\": \"${prefix}pre-invocation'\", \"timeout\": 5 }\n    ],\n    \"Stop\": [\n      { \"type\": \"command\", \"command\": \"${prefix}stop'\", \"timeout\": 5 }\n    ]\n  }\n}\n"
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\n  \"agy-dart-lifecycle\": {\n")
+    out.push_str("    \"SessionStart\": [\n      { \"type\": \"command\", \"command\": ")
+    push_hook_command_json(mut out, "session-start")
+    out.push_str(", \"timeout\": 8 }\n    ],\n")
+    out.push_str("    \"PreToolUse\": [\n      { \"matcher\": \"run_command|read_file|view_file\", \"hooks\": [ { \"type\": \"command\", \"command\": ")
+    push_hook_command_json(mut out, "pre-tool-use")
+    out.push_str(", \"timeout\": 10 } ] }\n    ],\n")
+    out.push_str("    \"PostToolUse\": [\n      { \"matcher\": \"run_command|read_file|view_file|edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file|.*apply_edits|.*run_checks|.*ctx_resume|.*ctx_execute|.*ctx_index|.*ctx_batch|call_mcp_tool\", \"hooks\": [ { \"type\": \"command\", \"command\": ")
+    push_hook_command_json(mut out, "post-tool-use")
+    out.push_str(", \"timeout\": 5 } ] }\n    ],\n")
+    out.push_str("    \"PreInvocation\": [\n      { \"type\": \"command\", \"command\": ")
+    push_hook_command_json(mut out, "pre-invocation")
+    out.push_str(", \"timeout\": 5 }\n    ],\n")
+    out.push_str("    \"Stop\": [\n      { \"type\": \"command\", \"command\": ")
+    push_hook_command_json(mut out, "stop")
+    out.push_str(", \"timeout\": 5 }\n    ]\n")
+    out.push_str("  }\n}\n")
+    out.into_str_lossy()
 }

@@ -32,22 +32,15 @@ pub fn Workspace.resolve_contained(ws: Workspace, raw_path: str, allow_missing: 
     let joined = if clean.starts_with("/") { clean.clone() } else { std.path.join(ws.root, clean) }
     let norm = std.path.normalize(joined)
     let resolved = match try { std.sys.Fs.resolve(norm)? } {
-        .Ok(r) => r,
+        .Ok(r) => {
+            if !allow_missing && !((try { std.sys.Fs.exists(r)? }) is .Ok(true)) {
+                return .Err("path not found: $raw_path")
+            }
+            r
+        }
         .Err(_) => {
             if !allow_missing { return .Err("path not found: $raw_path") }
-            // Verify parent exists inside workspace
-            match try { std.path.parent(norm)? } {
-                .Ok(parent) => match try { std.sys.Fs.resolve(parent)? } {
-                    .Ok(rp) => {
-                        if !is_inside_root(rp, ws.root) {
-                            return .Err("path escapes workspace: $raw_path")
-                        }
-                        norm
-                    }
-                    .Err(_) => norm,
-                }
-                .Err(_) => return .Err("invalid path: $raw_path"),
-            }
+            resolve_with_existing_ancestor(norm, ws.root, raw_path)?
         }
     }
     if !is_inside_root(resolved, ws.root) {
@@ -59,6 +52,58 @@ pub fn Workspace.resolve_contained(ws: Workspace, raw_path: str, allow_missing: 
     }
     let rel = relative_to_root(resolved, ws.root)
     .Ok((resolved, rel))
+}
+
+/// Walks up to the nearest existing ancestor, resolves symlinks on it, and verifies containment.
+priv fn resolve_with_existing_ancestor(norm: str, root: str, raw_path: str) -> Result<str, str> needs { std.sys.Fs } {
+    let cur = norm.clone()
+    let tail: Vec<str> = []
+    loop {
+        if (try { std.sys.Fs.exists(cur)? }) is .Ok(true) {
+            let resolved_anc = match try { std.sys.Fs.resolve(cur)? } {
+                .Ok(r) => r,
+                .Err(_) => return .Err("failed to resolve ancestor for: $raw_path"),
+            }
+            if !is_inside_root(resolved_anc, root) {
+                return .Err("path escapes workspace: $raw_path")
+            }
+            let rebuilt = resolved_anc.clone()
+            let i = tail.len()
+            while i > 0u64 {
+                i -= 1u64
+                rebuilt = std.path.join(rebuilt, tail[i])
+            }
+            let final_norm = std.path.normalize(rebuilt)
+            if !is_inside_root(final_norm, root) {
+                return .Err("path escapes workspace: $raw_path")
+            }
+            return .Ok(final_norm)
+        }
+        let leaf = path_basename(cur)
+        let parent = match try { std.path.parent(cur)? } {
+            .Ok(p) => p,
+            .Err(_) => return .Err("invalid path: $raw_path"),
+        }
+        if parent.is_empty() || parent == cur {
+            return .Err("no existing ancestor for path: $raw_path")
+        }
+        if !leaf.is_empty() {
+            tail.push(leaf)
+        }
+        cur = parent
+    }
+}
+
+priv fn path_basename(p: str) -> str {
+    let segs = p.split("/")
+    let i = segs.len()
+    while i > 0u64 {
+        i -= 1u64
+        if !segs[i].is_empty() {
+            return segs[i].clone()
+        }
+    }
+    ""
 }
 
 /// Checks whether `abs_path` is equal to or a strict descendant of canonical `root`.

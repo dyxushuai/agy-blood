@@ -2,12 +2,12 @@
 namespace agy_hooks
 
 /// Runs decoded command, preserves exact exit code (`u8`), compacts output to `<= 7900B`,
-/// redacts secrets, and indexes full output into `agy_store` when truncated.
+/// redacts secrets, honors `merge_stderr`, and returns `(stdout, stderr, exit_code)`.
 pub fn run_cli_filter(
     args: [str],
     cfg: agy_core.Config,
     db_path: str,
-) -> (str, u8) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+) -> (str, str, u8) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
     let rule_id = ""
     let cmd_b64 = ""
     let orig_b64 = ""
@@ -33,7 +33,7 @@ pub fn run_cli_filter(
     }
     let command = decode_payload(cmd_b64)
     if command.trim().is_empty() {
-        return ("agy-blood cli-filter: empty command\n", 2u8)
+        return ("", "agy-blood cli-filter: empty command\n", 2u8)
     }
     let orig_cmd = if !orig_b64.is_empty() { decode_payload(orig_b64) } else { command.clone() }
     let session_id = if !sess_b64.is_empty() { decode_payload(sess_b64) } else { "default" }
@@ -47,40 +47,52 @@ pub fn run_cli_filter(
     std.sys.arg(mut c, unwrapped.inner_command)
     let res = match try { std.sys.Process.run_status(c)? } {
         .Ok(o) => o,
-        .Err(_) => return ("agy-blood cli-filter: failed to execute command\n", 127u8),
+        .Err(_) => return ("", "agy-blood cli-filter: failed to execute command\n", 127u8),
     }
     let code_u8: u8 = match res.status {
         .Code { code } => code,
-        .Signal { number } => (128u8 + number),
+        .Signal { number } => if number <= 127u8 { 128u8 + number } else { 255u8 },
         .Unknown => 1u8,
     }
     let code_i64 = code_u8.to_i64()
     let combined = if res.stderr.is_empty() {
-        res.stdout
+        res.stdout.clone()
     } else if res.stdout.is_empty() {
-        res.stderr
+        res.stderr.clone()
     } else {
         "${res.stdout}\n${res.stderr}"
     }
-    let redacted = agy_core.redact_secrets(combined, cfg.secret_redaction).text
-    let compacted = agy_core.filter_cli_output(rule_id, redacted, code_i64, agy_core.MAX_FILTER_BYTES)
+    let redacted_all = agy_core.redact_secrets(combined, cfg.secret_redaction).text
+    let (out_body, err_body) = if unwrapped.merge_stderr {
+        (agy_core.filter_cli_output(rule_id, redacted_all, code_i64, agy_core.MAX_FILTER_BYTES), "")
+    } else {
+        let r_out = agy_core.redact_secrets(res.stdout, cfg.secret_redaction).text
+        let r_err = agy_core.redact_secrets(res.stderr, cfg.secret_redaction).text
+        let f_out = agy_core.filter_cli_output(rule_id, r_out, code_i64, agy_core.MAX_FILTER_BYTES)
+        let f_err = if r_err.is_empty() { "" } else { agy_core.filter_cli_output(rule_id, r_err, code_i64, 2000u64) }
+        (f_out, f_err)
+    }
     let src_id = ""
-    if redacted.len() > agy_core.MAX_FILTER_BYTES {
+    let truncated = redacted_all.len() > agy_core.MAX_FILTER_BYTES
+    let db_exists = (try { std.sys.Fs.exists(db_path)? }) is .Ok(true)
+    if truncated || db_exists {
         let store_opt: Option<agy_store.Store> = try { agy_store.Store.open(db_path, true)? }
         match move store_opt {
             .Some(store) => {
                 let wt = match unwrapped.cd_path { .Some(d) => d.clone(), .None => "." }
-                let idx_opt: Option<agy_store.IndexResult> = try {
-                    store.index_content(agy_store.IndexRequest {
-                        session_id: session_id.clone(),
-                        worktree: wt.clone(),
-                        agent: "antigravity",
-                        kind: "cli_filter",
-                        label: orig_cmd,
-                        content: redacted.clone(),
-                    })?
+                if truncated {
+                    let idx_opt: Option<agy_store.IndexResult> = try {
+                        store.index_content(agy_store.IndexRequest {
+                            session_id: session_id.clone(),
+                            worktree: wt.clone(),
+                            agent: "antigravity",
+                            kind: "cli_filter",
+                            label: orig_cmd,
+                            content: redacted_all.clone(),
+                        })?
+                    }
+                    if idx_opt is .Some(ir) { src_id = ir.source_id }
                 }
-                if idx_opt is .Some(ir) { src_id = ir.source_id }
                 let _ = try {
                     store.record_event(agy_store.EventRecord {
                         session_id: session_id.clone(),
@@ -89,9 +101,9 @@ pub fn run_cli_filter(
                         tool: rule_id.clone(),
                         ok: code_u8 == 0u8,
                         exit_code: code_i64,
-                        bytes: redacted.len().to_i64(),
-                        sandbox_bytes: redacted.len().to_i64(),
-                        returned_bytes: compacted.len().to_i64(),
+                        bytes: redacted_all.len().to_i64(),
+                        sandbox_bytes: redacted_all.len().to_i64(),
+                        returned_bytes: (out_body.len() + err_body.len()).to_i64(),
                         source_id: src_id.clone(),
                     })?
                 }
@@ -100,12 +112,12 @@ pub fn run_cli_filter(
             .None => ()
         }
     }
-    let out = if !src_id.is_empty() {
-        agy_core.truncate_utf8_bytes("$compacted\n[agy-blood: full output indexed as $src_id]", agy_core.MAX_INLINE_BYTES)
+    let final_out = if !src_id.is_empty() {
+        agy_core.truncate_utf8_bytes("$out_body\n[agy-blood: full output indexed as $src_id]", agy_core.MAX_INLINE_BYTES)
     } else {
-        compacted
+        out_body
     }
-    (out, code_u8)
+    (final_out, err_body, code_u8)
 }
 
 priv fn decode_payload(encoded: str) -> str {
