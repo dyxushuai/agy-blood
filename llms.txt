@@ -1,0 +1,41 @@
+# agy-blood
+
+> Native Blood (`0.0.23`) rewrite of the core `agy-dart` runtime for Google Antigravity. Compiles to one `9.7 MiB` multicall binary with `12` stdio MCP tools (`4` fast and `8` context), `5` lifecycle hooks plus `cli-filter`, SQLite WAL storage with FTS5 and CJK trigram search, zero Node.js runtime dependency, and zero custom C FFI.
+
+Base URL: https://raw.githubusercontent.com/dyxushuai/agy-blood/main/
+
+## Key facts for agents
+
+- Codebase: `3,662` non-test `.blood` lines across 3 acyclic packages (`agy.core` with `caps: []`, `agy.rt` with zero `provide {`, and `app` as the sole production host capability provider).
+- Database isolation: defaults to `~/.agy-blood/context.db` (`PRAGMA wal_autocheckpoint = 200` with passive checkpointing on purge and daily TTL), leaving `~/.agy-dart/context.db` untouched.
+- Config lookup: reads `AGY_DART_CONFIG_PATH` when set, otherwise `~/.agy-blood/config.json`, falling back to `~/.agy-dart/config.json`.
+- Benchmarks (measured on `8f0c8b3`, `9.6 MiB`, Linux x86-64, `nproc=16`, load avg `11.62`, vs Node `v26.15.1` `agy-dart` v1.22.13): cold hooks `1.20` to `1.25 ms` (`26.22x` to `56.63x`, Linux `fork+execve` floor), steady repo `batch_search text` `0.69 ms` (`21.13x`), CJK `ctx_search` `1.75 ms` (`1.66x`), `ctx_index` ~89 KiB `11.88 ms` (`0.52x` vs C `node:sqlite`).
+- Verification: `29/29` unit tests via `scripts/check-gates.sh`, `16` seeded property suites x `64` seeds (`1,024` cases), `4` TLA+ specs (`EXIT=0`) and `5` negative-control mutants (`EXIT=12`) via `everystate 0.4.13`, `8x5` WAL stress test, and `scripts/dogfood-e2e.py` (including headless `agy 1.6.4` sessions).
+- Out of scope: Sidecar web dashboard GUI, macOS and Windows Dynamic Island popouts, Stall Watchdog, and Memory Bank distillation.
+
+## Start here
+
+- [README](README.md): Project overview, Mermaid architecture diagram, three runtime surfaces, 5-step Quickstart, benchmarks, and documentation map.
+- [Frequently asked questions](docs/faq.md): Direct answers about dependencies, DB isolation, rollback, benchmarks, formal proofs, and omitted features.
+
+## Architecture and comparisons
+
+- [Architecture and design](docs/architecture.md): 3-package DAG, pure-Blood BM25 + batched trigram indexing, SIMD workspace search, formal invariants, and Antigravity `1.6.4` dogfood details.
+- [How agy-blood compares](docs/comparison.md): Objective side-by-side comparison against Node `agy-dart` v1.22.13 and raw Antigravity, full benchmark tables, and when not to use `agy-blood`.
+
+## Reference and operations
+
+- [CLI, MCP, and configuration reference](docs/cli-and-mcp.md): All `12` MCP tools, `5` lifecycle hooks, `cli-filter`, CLI commands, and environment variables.
+- [Operations guide](docs/operations.md): Staged install and upgrade, `--tool-loading` switching, rollback, `audit cache`, `audit safety`, WAL health checks, and test suites.
+- [Security policy](SECURITY.md): SSRF validation, workspace containment, stripped execution environments, secret redaction, staged installer safety, and private reporting.
+
+## Formal proofs and full context
+
+- [Invariant verification playbook](.agents/skills/verify-invariants/SKILL.md): How to run static gates, seeded property tests, and `everystate` TLA+ model checking.
+- [Full concatenated docs](llms-full.txt): Single-file bundle of README, docs, and security policy for single-fetch LLM context ingestion.
+
+## Optional
+
+- [Contributing guide](CONTRIBUTING.md): Prerequisites, local checks, line-count caps, and pull request workflow.
+- [Citation metadata](CITATION.cff): CFF 1.2.0 citation metadata for academic and technical referencing.
+- [CodeMeta JSON-LD](codemeta.json): Machine-readable CodeMeta 2.0 and Schema.org `SoftwareSourceCode` metadata.

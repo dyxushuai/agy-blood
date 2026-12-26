@@ -1,0 +1,35 @@
+# Frequently asked questions
+
+These concise answers explain what `agy-blood` provides, how it stays isolated from Node `agy-dart`, and where its technical limits lie.
+
+## What is agy-blood?
+
+`agy-blood` is a native Blood (`0.0.23`) rewrite of the core runtime of `agy-dart` for Google Antigravity. It compiles to one `9.7 MiB` multicall binary providing `12` stdio MCP tools (`4` fast and `8` context), `5` lifecycle hooks plus `cli-filter`, SQLite WAL storage with FTS5 and CJK trigram search, and Antigravity `1.6.4` cache and safety audits.
+
+## Does agy-blood require Node.js or custom C FFI?
+
+No. The compiled binary runs with zero Node.js runtime dependency and zero custom C FFI. The only FFI entry in `package.lock` is `pkg/diff` with `10` explicit allowlisted callbacks.
+
+## Will installing agy-blood overwrite my existing agy-dart database?
+
+No. `agy-blood` defaults to `~/.agy-blood/context.db` and leaves Node `agy-dart`'s `~/.agy-dart/context.db` untouched. When `AGY_DART_CONFIG_PATH` is unset, it reads `~/.agy-blood/config.json` and falls back to `~/.agy-dart/config.json`.
+
+## How do I roll back safely if something breaks?
+
+Run `./target/agy-blood uninstall --target ~/.gemini/config/plugins/agy-dart --restore-backup <backup-dir>`. The installer stages and validates the binary and all 3 JSON manifests inside `${target}.agy-install-stage` before moving the existing plugin into `--backup-dir`.
+
+## Why do cold hooks stop around 1.2 ms?
+
+Linux `fork+execve` adds a `~1.0-1.2 ms` process-spawn floor per one-shot hook invocation. Going below one millisecond would require a persistent daemon instead of spawning the CLI on each hook event.
+
+## Why is ctx_index slower than Node agy-dart on 89 KiB documents?
+
+Node `agy-dart` uses SQLite's C `node:sqlite` binding with native trigram tokenization. Because `pkg/bsqlite` lacks `tokenize='trigram'`, `agy-blood` maintains `chunk_trigrams` in pure Blood using 16-row batched prepared statements (`11.88 ms` vs `6.22 ms`).
+
+## What did formal verification and property testing catch?
+
+`everystate 0.4.13` checks 4 TLA+ specifications (`EXIT=0`) and 5 negative-control mutants (`EXIT=12`). Modeling uncovered and fixed 4 real defects: a 3-strike read-guard lockout when `bypass_armed` fell through, concurrent `PreInvocation` double-anchor races (fixed via transactional `Store.cas_meta`), cross-session same-ms `source_id` collisions, and non-staged plugin replacement crashes. Sixteen seeded property suites (`64` seeds each, `1,024` cases) guard those invariants continuously.
+
+## Which upstream agy-dart features are intentionally omitted?
+
+`agy-blood` omits the Sidecar web dashboard GUI, macOS and Windows Dynamic Island popouts, Stall Watchdog, and Memory Bank distillation. See [How agy-blood compares](comparison.md) for tradeoffs.
