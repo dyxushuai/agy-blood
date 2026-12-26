@@ -177,8 +177,10 @@ pub fn run_fast_mcp_server(default_cwd: str, redact: bool) -> u8 needs { std.sys
 }
 
 pub fn run_context_mcp_server(app_cfg: agy_core.Config, db_path: str, default_cwd: str, default_session: str, include_fast: bool) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, http.Client } {
-    let s_opt: Option<Store> = try { Store.open(db_path, false)? }
-    let .Some(store) = move s_opt else { std.sys.Stdio.eprintln("agy-blood context mcp: failed to open DB at $db_path"); return 1u8 }
+    let store = try { Store.open(db_path, false)? } catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("agy-blood context mcp: IO error at $db_path"); return 1u8 }
+        e => { std.sys.Stdio.eprintln("agy-blood context mcp: DB error at $db_path: $e"); return 1u8 }
+    }
     defer Store.close(move store)
     try {
         let tools = register_context_tools()?

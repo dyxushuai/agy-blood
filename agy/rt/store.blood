@@ -19,35 +19,41 @@ priv struct ScopeSpec { scope: str, want_src: str, want_sess: str, want_wt: str 
 pub fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000i64 }
 pub fn sha256_hex(content: str) -> str { std.enc.hex_32(std.crypto.sha256(content)) }
 
-pub fn Store.open(path: str, hook_mode: bool) -> Store needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error, std.sys.IoError } {
-    if path != ":memory:" {
-        if (try { std.path.parent(path)? }) is .Ok(parent) && !parent.is_empty() && !std.sys.Fs.exists(parent)? {
-            std.sys.Fs.make_dir_all(parent)?
+priv fn open_db_retry(path: str, rw: bool, budget_ms: i64) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {
+    let deadline = std.perf.now_ns() + budget_ms.to_u64() * 1_000_000u64; let wait = 1_000_000u64
+    loop {
+        match move (if rw { try { bsqlite.Database.open_rw(path)? } } else { try { bsqlite.Database.open(path)? } }) {
+            .Ok(db) => return move db,
+            .Err(e) => {
+                if !(e is .Busy) || std.perf.now_ns() >= deadline { fail e }
+                let f = std.sync.WaitFlag.new(); defer std.sync.WaitFlag.close(move f); let _ = f.wait_timeout(wait)
+                if wait < 20_000_000u64 { wait = wait * 2u64 }
+            }
         }
     }
-    let db = bsqlite.Database.open_rw(path)?
+}
+pub fn Store.open(path: str, hook_mode: bool) -> Store needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error, std.sys.IoError } {
+    if path != ":memory:" && (try { std.path.parent(path)? }) is .Ok(parent) && !parent.is_empty() && !std.sys.Fs.exists(parent)? { std.sys.Fs.make_dir_all(parent)? }
+    let budget = if hook_mode { 1500i64 } else { 5000i64 }
+    let db = open_db_retry(path, true, budget)?
     errdefer bsqlite.Database.close(move db)
-    db.set_busy_timeout(std.time.millis(if hook_mode { 800i64 } else { 5000i64 }))
-    db.set_clock_wall_ns(std.sys.Clock.wall().ns)
+    db.set_busy_timeout(std.time.millis(budget)); db.set_clock_wall_ns(std.sys.Clock.wall().ns)
     if path != ":memory:" {
-        let _ = db.exec("PRAGMA journal_mode = WAL;")?
-        let _ = db.exec("PRAGMA synchronous = NORMAL;")?
-        let _ = db.exec("PRAGMA wal_autocheckpoint = 200;")?
+        let jm = db.query("PRAGMA journal_mode;")?
+        if jm.len() == 0u64 || agy_core.ascii_lower(cell_str(jm, 0u64, 0u64)) != "wal" { let _ = db.exec("PRAGMA journal_mode = WAL;")? }
+        let _ = db.exec("PRAGMA synchronous = NORMAL;")?; let _ = db.exec("PRAGMA wal_autocheckpoint = 200;")?
     }
-    init_schema(mut db)?
+    let ready = match try { db.query("SELECT value FROM meta WHERE key = 'schema_version' LIMIT 1")? } {
+        .Ok(r) => r.len() > 0u64 && cell_str(r, 0u64, 0u64) == "blood-1",
+        .Err(e) => if e is .NotFound { false } else { fail e },
+    }
+    if !ready { init_schema(mut db)? }
     Store { db, path: path.clone() }
 }
-
 pub fn Store.open_ro(path: str) -> Store needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
-    let db = bsqlite.Database.open(path)?
-    db.set_clock_wall_ns(std.sys.Clock.wall().ns)
-    Store { db, path: path.clone() }
+    let db = open_db_retry(path, false, 2000i64)?; db.set_clock_wall_ns(std.sys.Clock.wall().ns); Store { db, path: path.clone() }
 }
-
-pub fn Store.close(move s: Store) needs { std.sys.Fs } {
-    let Store { db, path: _ } = move s
-    bsqlite.Database.close(move db)
-}
+pub fn Store.close(move s: Store) needs { std.sys.Fs } { let Store { db, path: _ } = move s; bsqlite.Database.close(move db) }
 
 pub fn Store.touch_clock(mut s: Store) needs { std.sys.Clock } { s.db.set_clock_wall_ns(std.sys.Clock.wall().ns) }
 pub fn Store.checkpoint_wal(mut s: Store) needs { std.sys.Fs } { if s.path != ":memory:" { let _ = try { s.db.exec("PRAGMA wal_checkpoint(PASSIVE);")? } } }
@@ -80,12 +86,8 @@ INSERT INTO meta(key, value) VALUES ('schema_version', 'blood-1') ON CONFLICT(ke
     ()
 }
 
-pub fn cell_str(rows: bsqlite.RowSet, row: u64, col: u64) -> str {
-    if rows.cell(row, col) is .Some(v) && v.as_str() is .Some(s) { s.clone() } else { "" }
-}
-pub fn cell_i64(rows: bsqlite.RowSet, row: u64, col: u64) -> i64 {
-    if rows.cell(row, col) is .Some(v) && v.as_i64() is .Some(n) { n } else { 0i64 }
-}
+pub fn cell_str(rows: bsqlite.RowSet, row: u64, col: u64) -> str { if rows.cell(row, col) is .Some(v) && v.as_str() is .Some(s) { s.clone() } else { "" } }
+pub fn cell_i64(rows: bsqlite.RowSet, row: u64, col: u64) -> i64 { if rows.cell(row, col) is .Some(v) && v.as_i64() is .Some(n) { n } else { 0i64 } }
 priv fn cell_blob(rows: bsqlite.RowSet, row: u64, col: u64) -> Vec<u8> {
     if rows.cell(row, col) is .Some(v) && v.as_blob() is .Some(bs) {
         let out: Vec<u8> = Vec.with_capacity(bs.len())
