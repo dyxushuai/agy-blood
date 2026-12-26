@@ -1,0 +1,12 @@
+/// `agy.store`: pure-Blood SQLite 3 storage engine (FTS5 + trigram table + gzip snapshots + checkpoints).
+Package {
+    name: "agy.store"
+    version: "0.1.0"
+    src: "."
+    caps: [.Clock, .Fs, .Stdio, .Random]
+    test_caps: [.Clock, .Fs, .Stdio, .Random, .Env]
+    deps: [
+        Dep { name: "agy.core", source: .Path { path: "../core" }, caps: [] }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+    ]
+}

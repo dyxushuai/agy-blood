@@ -1,0 +1,17 @@
+/// `agy.mcp_host`: stdio MCP server adapters for fast (4 tools), context (8 tools), and unified (12 tools).
+Package {
+    name: "agy.mcp_host"
+    version: "0.1.0"
+    src: "."
+    caps: [.Stdio, .Env, .Fs, .Process, .Clock, .Net, .Random, .Scheduler]
+    test_caps: [.Stdio, .Env, .Fs, .Process, .Clock, .Net, .Random, .Scheduler]
+    deps: [
+        Dep { name: "agy.core", source: .Path { path: "../core" }, caps: [] }
+        Dep { name: "agy.store", source: .Path { path: "../store" }, caps: [.Clock, .Fs, .Stdio, .Random] }
+        Dep { name: "agy.fast", source: .Path { path: "../fast" }, caps: [.Env, .Fs, .Process, .Clock, .Scheduler, .Stdio, .Random], allow_ffi: true }
+        Dep { name: "agy.context", source: .Path { path: "../context" }, caps: [.Env, .Fs, .Process, .Clock, .Net, .Random, .Scheduler, .Stdio], allow_ffi: true }
+        Dep { name: "mcp", source: .Blood, caps: [] }
+        Dep { name: "mcp.stdio", source: .Blood, caps: [.Stdio] }
+        Dep { name: "jsonrpc", source: .Blood, caps: [] }
+    ]
+}

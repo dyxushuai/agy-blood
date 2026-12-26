@@ -1,0 +1,9 @@
+namespace agy_mcp_host
+
+pub fn mcp_host_version() -> str {
+    agy_context.context_version()
+}
+
+test "agy_mcp_host smoke" {
+    assert mcp_host_version() == "0.1.0"
+}

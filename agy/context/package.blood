@@ -1,0 +1,16 @@
+/// `agy.context`: context engine (ctx_execute, ctx_index, ctx_search, ctx_batch, ctx_resume, ctx_stats, ctx_doctor, ctx_purge, audit).
+Package {
+    name: "agy.context"
+    version: "0.1.0"
+    src: "."
+    caps: [.Env, .Fs, .Process, .Clock, .Net, .Random, .Scheduler, .Stdio]
+    test_caps: [.Env, .Fs, .Process, .Clock, .Net, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "agy.core", source: .Path { path: "../core" }, caps: [] }
+        Dep { name: "agy.store", source: .Path { path: "../store" }, caps: [.Clock, .Fs, .Stdio, .Random] }
+        Dep { name: "agy.fast", source: .Path { path: "../fast" }, caps: [.Env, .Fs, .Process, .Clock, .Scheduler, .Stdio, .Random], allow_ffi: true }
+        Dep { name: "walk", source: .Blood, caps: [.Env, .Fs], allow_ffi: true }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "regex", source: .Blood }
+    ]
+}

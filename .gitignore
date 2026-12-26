@@ -1,0 +1,7 @@
+/target/
+/.blood/
+/.audit/
+*.tmp
+*.bak
+decisions.tsv
+todo.md

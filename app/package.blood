@@ -1,0 +1,17 @@
+/// `agy-blood`: single multicall binary implementing the agy-dart core runtime in Blood.
+Package {
+    name: "agy-blood"
+    version: "0.1.0"
+    src: "."
+    entry: "agy_cli.main"
+    caps: [.Stdio, .Env, .Fs, .Clock, .Net, .Process, .Random, .Scheduler]
+    test_caps: [.Stdio, .Env, .Fs, .Clock, .Net, .Process, .Random, .Scheduler]
+    deps: [
+        Dep { name: "agy.core", source: .Path { path: "../agy/core" }, caps: [] }
+        Dep { name: "agy.store", source: .Path { path: "../agy/store" }, caps: [.Clock, .Fs, .Stdio, .Random] }
+        Dep { name: "agy.fast", source: .Path { path: "../agy/fast" }, caps: [.Env, .Fs, .Process, .Clock, .Scheduler, .Stdio, .Random], allow_ffi: true }
+        Dep { name: "agy.context", source: .Path { path: "../agy/context" }, caps: [.Env, .Fs, .Process, .Clock, .Net, .Random, .Scheduler, .Stdio], allow_ffi: true }
+        Dep { name: "agy.hooks", source: .Path { path: "../agy/hooks" }, caps: [.Env, .Fs, .Process, .Clock, .Stdio, .Random, .Net, .Scheduler], allow_ffi: true }
+        Dep { name: "agy.mcp_host", source: .Path { path: "../agy/mcp_host" }, caps: [.Stdio, .Env, .Fs, .Process, .Clock, .Net, .Random, .Scheduler], allow_ffi: true }
+    ]
+}
