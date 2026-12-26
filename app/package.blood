@@ -13,5 +13,6 @@ Package {
         Dep { name: "agy.context", source: .Path { path: "../agy/context" }, caps: [.Env, .Fs, .Process, .Clock, .Net, .Random, .Scheduler, .Stdio], allow_ffi: true }
         Dep { name: "agy.hooks", source: .Path { path: "../agy/hooks" }, caps: [.Env, .Fs, .Process, .Clock, .Stdio, .Random, .Net, .Scheduler], allow_ffi: true }
         Dep { name: "agy.mcp_host", source: .Path { path: "../agy/mcp_host" }, caps: [.Stdio, .Env, .Fs, .Process, .Clock, .Net, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
 }

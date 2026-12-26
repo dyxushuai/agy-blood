@@ -1,0 +1,43 @@
+namespace agy_hooks
+
+test "hooks lifecycle, read guard, cli-filter rewrite & exit code, compaction anchor, stop no-db" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("agy-hooks-test")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = td.path()
+        let db = std.path.join(root, "ctx.db")
+        let cfg = agy_core.Config.default()
+
+        let ss = handle_session_start("{\"conversationId\":\"c1\",\"cwd\":\"$root\"}", cfg, db)
+        assert ss.contains("injectSteps")
+        assert ss.contains("startup snapshot")
+
+        let allow = handle_pre_tool_use("{\"conversationId\":\"c1\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"edit_file\",\"args\":{}}}", cfg, db, "/bin/agy-blood")
+        assert allow == "{\"decision\":\"allow\"}"
+
+        let rw = handle_pre_tool_use("{\"conversationId\":\"c1\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"git status\",\"WaitMsBeforeAsync\":5000}}}", cfg, db, "/bin/agy-blood")
+        assert rw.contains("overwrite") && rw.contains("cli-filter")
+
+        // PostToolUse returns {}
+        assert handle_post_tool_use("{\"conversationId\":\"c1\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"edit_file\",\"args\":{\"Path\":\"a.blood\"}}}", cfg, db) == "{}"
+
+        // PreInvocation emits one-shot anchor without metadata
+        let tx = std.path.join(root, "tx.jsonl")
+        std.sys.write_text(tx, "{\"type\":\"CHECKPOINT\",\"stepIndex\":9}\n")?
+        let pi1 = handle_pre_invocation("{\"conversationId\":\"c1\",\"transcriptPath\":\"$tx\"}", cfg, db)
+        assert pi1.contains("post-compact anchor") && !pi1.contains("\"metadata\"")
+        let pi2 = handle_pre_invocation("{\"conversationId\":\"c1\",\"transcriptPath\":\"$tx\"}", cfg, db)
+        assert pi2 == "{}"
+
+        // cli-filter preserves exact non-zero exit code
+        let enc = std.enc.base64_str("echo filter-hi && exit 7", std.enc.Base64.UrlNoPad)
+        let (cf_out, cf_code) = run_cli_filter(["--rule", "custom", "--b64", "b:$enc"], cfg, db)
+        assert cf_code == 7u8
+        assert cf_out.contains("filter-hi")
+
+        // Stop hook with non-existent DB does not create DB
+        let missing_db = std.path.join(root, "missing.db")
+        assert handle_stop("{\"conversationId\":\"c1\"}", missing_db) == STOP_ALLOW_JSON
+        assert !std.sys.Fs.exists(missing_db)?
+    }
+}

@@ -1,0 +1,150 @@
+/// Full handlers for `ctx_search`, `ctx_resume`, `ctx_stats`, `ctx_doctor`, and `ctx_purge`.
+namespace agy_context
+
+pub struct SearchArgs {
+    pub queries: Vec<str> = []
+    pub source_id: str = ""
+    pub ord: i64 = -1i64
+    pub byte_offset: u64 = 0u64
+    pub session_id: str = "default"
+    pub worktree: str = ""
+    pub context_chunks: i64 = 0i64
+    pub scope: str = "session"
+    pub limit: u64 = 8u64
+    pub offset: u64 = 0u64
+    pub redact: bool = true
+}
+
+pub fn run_ctx_search(mut store: agy_store.Store, args: SearchArgs) -> str needs { std.sys.Fs } {
+    // Chunk drill-down mode when sourceId + ord provided
+    if !args.source_id.trim().is_empty() && args.ord >= 0i64 {
+        let exp_opt: Option<(str, Option<u64>)> = try {
+            store.expand_chunk(args.source_id.trim(), args.ord, args.context_chunks, args.byte_offset, 7800u64)?
+        }
+        let .Some((body, next_off)) = exp_opt else { return "error: failed to expand chunk" }
+        if body.is_empty() { return "(no chunk found for ${args.source_id} ord=${args.ord})" }
+        let out = std.bytes.Bytes.new()
+        out.push_str("### ${args.source_id} ord=${args.ord} offset=${args.byte_offset}\n")
+        out.push_str(body)
+        if next_off is .Some(no) {
+            out.push_str("\n\n... [nextByteOffset: $no]")
+        }
+        return agy_core.redact_secrets(agy_core.truncate_utf8_bytes(out.into_str_lossy(), agy_core.MAX_INLINE_BYTES), args.redact).text
+    }
+    if args.queries.is_empty() {
+        return "Provide queries: [...] or sourceId + ord for ctx_search."
+    }
+    let scope = if args.scope.is_empty() { "session" } else { args.scope }
+    let limit = if args.limit == 0u64 { 8u64 } else if args.limit > 20u64 { 20u64 } else { args.limit }
+    let out = std.bytes.Bytes.new()
+    let total_hits = 0u64
+    for qi in 0..args.queries.len() {
+        let q = args.queries[qi].trim()
+        if q.is_empty() { continue }
+        out.push_str("## Query: $q\n")
+        let hits_opt: Option<Vec<agy_store.SearchHit>> = try {
+            store.search(q, scope, args.session_id, args.worktree, args.source_id.trim(), limit, args.offset)?
+        }
+        let .Some(hits) = hits_opt else { out.push_str("(search error)\n"); continue }
+        if hits.is_empty() { out.push_str("(no hits)\n"); continue }
+        for h in hits {
+            total_hits += 1u64
+            let trunc = if h.truncated { " [truncated]" } else { "" }
+            out.push_str("### ${h.title} (${h.source_id} ord=${h.ord})$trunc\n${h.snippet}\n")
+            if out.len() >= 8200u64 { break }
+        }
+        if out.len() >= 8200u64 { break }
+    }
+    if total_hits == 0u64 {
+        out.push_str("0 matching chunks (scope=$scope).\n")
+    } else {
+        out.push_str("\nExpand snippets via ctx_search(sourceId, ord, contextChunks).")
+    }
+    agy_core.redact_secrets(agy_core.truncate_utf8_bytes(out.into_str_lossy(), agy_core.MAX_INLINE_BYTES), args.redact).text
+}
+
+pub fn run_ctx_resume(mut store: agy_store.Store, session_id: str, seq: i64, redact: bool) -> str needs { std.sys.Fs } {
+    if seq > 0i64 {
+        let ev_opt: Option<Option<(str, str, str)>> = try { store.get_event_body(seq)? }
+        match ev_opt {
+            .Some(.Some((kind, tool, body))) => {
+                let txt = "### Event seq=$seq ($kind / $tool)\n$body\n"
+                return agy_core.redact_secrets(agy_core.truncate_utf8_bytes(txt, agy_core.MAX_INLINE_BYTES), redact).text
+            }
+            _ => return "No event found for seq=$seq.",
+        }
+    }
+    let cp_opt: Option<Option<agy_store.Checkpoint>> = try { store.get_checkpoint(session_id)? }
+    let out = std.bytes.Bytes.new()
+    out.push_str("## Session Checkpoint ($session_id)\n")
+    match cp_opt {
+        .Some(.Some(cp)) => {
+            out.push_str("- Worktree: ${cp.worktree}\n")
+            out.push_str("- Modified files: ${cp.modified_files_json}\n")
+            if !cp.last_test_json.is_empty() { out.push_str("- Last test: ${cp.last_test_json}\n") }
+            if !cp.last_build_json.is_empty() { out.push_str("- Last build: ${cp.last_build_json}\n") }
+        }
+        _ => out.push_str("No saved checkpoint for this session yet.\n"),
+    }
+    let st_opt: Option<agy_store.StatsSummary> = try { store.stats(session_id)? }
+    if st_opt is .Some(st) {
+        out.push_str("- Indexed sources: ${st.sources} (${st.chunks} chunks), events: ${st.events}\n")
+    }
+    agy_core.redact_secrets(agy_core.truncate_utf8_bytes(out.into_str_lossy(), agy_core.MAX_INLINE_BYTES), redact).text
+}
+
+pub fn run_ctx_stats(
+    mut store: agy_store.Store,
+    session_id: str,
+    reset: bool,
+) -> str needs { std.sys.Fs, std.sys.Clock } {
+    if reset {
+        let _ = try { store.purge("session", session_id, "", 0i64, false)? }
+        return "Reset stats and indexed data for session '$session_id'."
+    }
+    let st_opt: Option<agy_store.StatsSummary> = try { store.stats(session_id)? }
+    let .Some(st) = st_opt else { return "error: failed to compute stats" }
+    let ratio = if st.sandbox_bytes > 0i64 {
+        (st.saved_bytes * 100i64) / st.sandbox_bytes
+    } else {
+        0i64
+    }
+    "## agy-blood Context Stats (session=$session_id)\n- Sources: ${st.sources}\n- Chunks: ${st.chunks}\n- Events: ${st.events}\n- Sandbox bytes: ${st.sandbox_bytes}\n- Returned bytes: ${st.returned_bytes}\n- Saved bytes: ${st.saved_bytes} ($ratio%)\n"
+}
+
+pub fn run_ctx_doctor(
+    mut store: agy_store.Store,
+    cfg: agy_core.Config,
+    cwd: str,
+) -> str needs { std.sys.Fs } {
+    let st_opt: Option<agy_store.StatsSummary> = try { store.stats("")? }
+    let db_status = match st_opt {
+        .Some(st) => "ok (sources=${st.sources}, chunks=${st.chunks}, events=${st.events})",
+        .None => "error (stats query failed)",
+    }
+    let cfg_status = match cfg.parse_error {
+        .Some(err) => "warning ($err)",
+        .None => "ok",
+    }
+    let safety = if cfg.safety_audit {
+        audit_safety_compact(cfg)
+    } else {
+        "disabled"
+    }
+    "## agy-blood Doctor\n- Version: ${agy_core.VERSION}\n- Runtime: native Blood (zero Node.js)\n- Workspace: $cwd\n- DB path: ${store.path}\n- DB status: $db_status\n- Config: $cfg_status (readGuard=${cfg.read_guard_mode.to_str()}, cliFilter=${cfg.cli_filter}, redaction=${cfg.secret_redaction})\n- Safety audit: $safety\n"
+}
+
+pub fn run_ctx_purge(
+    mut store: agy_store.Store,
+    scope: str,
+    session_id: str,
+    worktree: str,
+    older_than_days: i64,
+    vacuum: bool,
+) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let sc = if scope.trim().is_empty() { "session" } else { scope.trim() }
+    match try { store.purge(sc, session_id, worktree, older_than_days, vacuum)? } {
+        .Ok(n) => "Purged scope='$sc' ($n row(s) deleted, vacuum=$vacuum).",
+        .Err(_) => "error: purge failed for scope='$sc'",
+    }
+}

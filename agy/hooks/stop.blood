@@ -1,0 +1,29 @@
+/// Stop hook: fail-open lifecycle terminator that never creates a DB when missing.
+namespace agy_hooks
+
+pub const STOP_ALLOW_JSON: str = "{\"decision\":\"allow\"}"
+
+/// Handles Stop hook payload; always returns `{"decision":"allow"}` with 0-byte stderr.
+pub fn handle_stop(raw_stdin: str, db_path: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    if (try { std.sys.Fs.exists(db_path)? }) != .Ok(true) {
+        return STOP_ALLOW_JSON
+    }
+    let trimmed = raw_stdin.trim()
+    if trimmed.is_empty() { return STOP_ALLOW_JSON }
+    let doc_opt: Option<std.json.Doc> = try { std.json.Doc.parse(trimmed)? }
+    let .Some(doc) = doc_opt else { return STOP_ALLOW_JSON }
+    let root = doc.root()
+    if !root.is_object() { return STOP_ALLOW_JSON }
+    let env_conv = std.sys.Env.var("ANTIGRAVITY_CONVERSATION_ID") ?? ""
+    let direct_conv = agy_core.resolve_direct_conv_id(root, env_conv)
+    if direct_conv == "default" { return STOP_ALLOW_JSON }
+    let store_opt: Option<agy_store.Store> = try { agy_store.Store.open(db_path, true)? }
+    match move store_opt {
+        .Some(store) => {
+            let _ = try { store.set_meta("last_stop:$direct_conv", std.text.show(agy_store.now_ms()))? }
+            agy_store.Store.close(move store)
+        }
+        .None => ()
+    }
+    STOP_ALLOW_JSON
+}

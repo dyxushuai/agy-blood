@@ -1,0 +1,75 @@
+/// PreInvocation hook: fast transcript tail scan, compaction detection, and one-shot
+/// post-compact anchor (strictly omitting `metadata` to avoid Antigravity #1394/#1845 panic).
+namespace agy_hooks
+
+/// Evaluates PreInvocation payload; emits `"{}"` on normal turns and a one-shot anchor after compaction.
+pub fn handle_pre_invocation(raw_stdin: str, cfg: agy_core.Config, db_path: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    if !cfg.post_compact_auto_inject { return "{}" }
+    let trimmed = raw_stdin.trim()
+    if trimmed.is_empty() { return "{}" }
+    let doc_opt: Option<std.json.Doc> = try { std.json.Doc.parse(trimmed)? }
+    let .Some(doc) = doc_opt else { return "{}" }
+    let root = doc.root()
+    if !root.is_object() { return "{}" }
+
+    let env_root = std.sys.Env.var("ANTIGRAVITY_ROOT_CONVERSATION_ID") ?? ""
+    let env_parent = std.sys.Env.var("ANTIGRAVITY_PARENT_CONVERSATION_ID") ?? ""
+    let env_conv = std.sys.Env.var("ANTIGRAVITY_CONVERSATION_ID") ?? ""
+    let session_id = agy_core.resolve_session_id(root, env_root, env_parent, env_conv)
+    let direct_conv = agy_core.resolve_direct_conv_id(root, env_conv)
+    let tx_path = agy_core.find_str_nested(root, "transcriptPath")
+        ?? agy_core.find_str_nested(root, "transcript_path")
+        ?? ""
+    if tx_path.is_empty() { return "{}" }
+    let tx_opt: Option<str> = try { std.sys.Fs.read_text(tx_path)? }
+    let .Some(tx_text) = tx_opt else { return "{}" }
+
+    let tail = if tx_text.len() > 65536u64 {
+        let start = agy_core.ceil_char_boundary(tx_text, tx_text.len() - 65536u64)
+        let v: view str = tx_text[start..tx_text.len()]
+        v.to_owned()
+    } else {
+        tx_text
+    }
+    let metrics = agy_core.analyze_transcript_jsonl(tail)
+    if metrics.compactions == 0u64 || metrics.last_compaction_id.is_empty() {
+        return "{}"
+    }
+
+    let store_opt: Option<agy_store.Store> = try { agy_store.Store.open(db_path, true)? }
+    let .Some(store) = move store_opt else { return "{}" }
+    defer agy_store.Store.close(move store)
+
+    let meta_key = "compact_anchor_injected:$direct_conv"
+    let ep_id = metrics.last_compaction_id.clone()
+    let prev_ep_opt: Option<Option<str>> = try { store.get_meta(meta_key)? }
+    if prev_ep_opt is .Some(.Some(prev_ep)) && prev_ep == ep_id {
+        return "{}"
+    }
+    let _ = try { store.clear_session_reads(session_id, false)? }
+    let _ = try { store.set_meta(meta_key, ep_id)? }
+
+    let mod_files: Vec<str> = []
+    let last_test = ""
+    let last_build = ""
+    let cp_opt: Option<Option<agy_store.Checkpoint>> = try { store.get_checkpoint(session_id)? }
+    if cp_opt is .Some(.Some(cp)) {
+        last_test = cp.last_test_json
+        last_build = cp.last_build_json
+        let parsed: Option<std.json.Doc> = try { std.json.Doc.parse(cp.modified_files_json)? }
+        if parsed is .Some(d) && d.root().is_array() {
+            let arr = d.root()
+            for i in 0..arr.len() {
+                if arr.at(i) is .Some(el) && el.as_str() is .Some(s) { mod_files.push(s) }
+            }
+        }
+    }
+    let anchor = agy_core.build_post_compact_anchor(
+        session_id,
+        mod_files,
+        last_test,
+        last_build,
+        cfg.post_compact_anchor_max_bytes,
+    )
+    agy_core.encode_pre_invocation_anchor(anchor)
+}

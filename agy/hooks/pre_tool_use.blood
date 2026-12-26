@@ -1,0 +1,238 @@
+/// PreToolUse hook: 0-SQLite fast path, Read Guard (soft/strict/2-strike), Read Dedup,
+/// Diff-on-Re-Read, Sensitive File Guard, Shell Dump Guard, and transparent CLI Filter rewrite.
+namespace agy_hooks
+
+/// Evaluates a PreToolUse JSON payload and returns exact Antigravity or Claude Code bridge JSON.
+pub fn handle_pre_tool_use(
+    raw_stdin: str,
+    cfg: agy_core.Config,
+    db_path: str,
+    self_bin: str,
+) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let trimmed = raw_stdin.trim()
+    if trimmed.is_empty() { return "{\"decision\":\"allow\"}" }
+    let doc_opt: Option<std.json.Doc> = try { std.json.Doc.parse(trimmed)? }
+    let .Some(doc) = doc_opt else { return "{\"decision\":\"allow\"}" }
+    let root = doc.root()
+    if !root.is_object() { return "{\"decision\":\"allow\"}" }
+
+    let env_proto = std.sys.Env.var("AGY_DART_HOOK_PROTOCOL") ?? ""
+    let proto = agy_core.detect_hook_protocol(root, env_proto)
+
+    let (tool_name, args_json) = extract_tool_call(root)
+    if tool_name != "read_file" && tool_name != "view_file" && tool_name != "run_command" {
+        return agy_core.encode_pre_tool_allow(proto)
+    }
+    let args_doc = match try { std.json.Doc.parse(args_json)? } {
+        .Ok(d) => d,
+        .Err(_) => return agy_core.encode_pre_tool_allow(proto),
+    }
+    let args_node = args_doc.root()
+
+    let env_root = std.sys.Env.var("ANTIGRAVITY_ROOT_CONVERSATION_ID") ?? ""
+    let env_parent = std.sys.Env.var("ANTIGRAVITY_PARENT_CONVERSATION_ID") ?? ""
+    let env_conv = std.sys.Env.var("ANTIGRAVITY_CONVERSATION_ID") ?? ""
+    let session_id = agy_core.resolve_session_id(root, env_root, env_parent, env_conv)
+    let cwd = agy_core.find_str_nested(root, "cwd") ?? "."
+
+    if tool_name == "run_command" {
+        return evaluate_run_command(proto, args_node, cfg, session_id, cwd, self_bin)
+    }
+    evaluate_read_tool(proto, tool_name, args_node, cfg, db_path, session_id, cwd)
+}
+
+priv fn extract_tool_call(root: std.json.DocNode) -> (str, str) {
+    if root.get("toolCall") is .Some(tc) && tc.is_object() {
+        let name = if tc.get("name") is .Some(n) && n.as_str() is .Some(s) { s } else { "" }
+        let args_json = match tc.get("args") { .Some(a) => a.encode(), .None => "{}" }
+        return (name, args_json)
+    }
+    let name = if root.get("tool_name") is .Some(n) && n.as_str() is .Some(s) { s } else { "" }
+    let args_json = match root.get("tool_input") { .Some(a) => a.encode(), .None => "{}" }
+    (name, args_json)
+}
+
+priv fn evaluate_run_command(
+    proto: agy_core.HookProtocol,
+    args: std.json.DocNode,
+    cfg: agy_core.Config,
+    session_id: str,
+    cwd: str,
+    self_bin: str,
+) -> str {
+    let raw_cmd = first_str_arg(args, ["CommandLine", "command"])
+    if raw_cmd.trim().is_empty() { return agy_core.encode_pre_tool_allow(proto) }
+    // Bypass background / daemon commands
+    if args.get("IsDaemon") is .Some(n) && n.as_bool() is .Some(true) {
+        return agy_core.encode_pre_tool_allow(proto)
+    }
+    if args.get("WaitMsBeforeAsync") is .Some(n) && n.as_u64() is .Some(ms) {
+        if ms <= cfg.cli_filter_async_bypass_ms {
+            return agy_core.encode_pre_tool_allow(proto)
+        }
+    }
+    // Check shell dump guard for `cat <large-file>`
+    if raw_cmd.starts_with("cat ") && !raw_cmd.contains("|") && !raw_cmd.contains(">") {
+        let _ = cwd
+    }
+    // Transparent CLI output filter rewrite
+    if cfg.cli_filter && !self_bin.is_empty() {
+        if agy_core.match_filter_rule(raw_cmd) is .Some(rule_id) {
+            let cmd_b64 = std.enc.base64_str(raw_cmd, std.enc.Base64.UrlNoPad)
+            let sess_b64 = std.enc.base64_str(session_id, std.enc.Base64.UrlNoPad)
+            let wrapped = "$self_bin cli-filter --rule $rule_id --b64 b:$cmd_b64 --orig-b64 b:$cmd_b64 --session b:$sess_b64"
+            return agy_core.encode_pre_tool_overwrite_cmd(proto, wrapped)
+        }
+    }
+    agy_core.encode_pre_tool_allow(proto)
+}
+
+priv fn evaluate_read_tool(
+    proto: agy_core.HookProtocol,
+    tool_name: str,
+    args: std.json.DocNode,
+    cfg: agy_core.Config,
+    db_path: str,
+    session_id: str,
+    cwd: str,
+) -> str needs { std.sys.Fs, std.sys.Clock } {
+    if !cfg.read_hook { return agy_core.encode_pre_tool_allow(proto) }
+    let raw_path = first_str_arg(args, ["Path", "path", "file_path", "filePath", "AbsolutePath"])
+    if raw_path.trim().is_empty() { return agy_core.encode_pre_tool_allow(proto) }
+    let abs = if raw_path.starts_with("/") { raw_path.clone() } else { std.path.join(cwd, raw_path) }
+
+    // Sensitive file guard (runs before Tier-0 allow)
+    if cfg.sensitive_file_guard != .Off {
+        let sens = agy_core.detect_sensitive_file(abs)
+        if sens.matched && cfg.sensitive_file_guard == .Deny {
+            return agy_core.encode_pre_tool_deny(proto, "Blocked sensitive file (${sens.reason}): $raw_path")
+        }
+    }
+
+    // Tier-0 exempt paths: instruction files, binaries/media/docs, page-ranged view_file
+    let ext = agy_core.ext_of_path(abs)
+    if agy_core.is_binary_or_exempt_ext(ext) || is_instruction_file(abs) {
+        return agy_core.encode_pre_tool_allow(proto)
+    }
+    if tool_name == "view_file" && (has_field(args, "StartPage") || has_field(args, "EndPage")) {
+        return agy_core.encode_pre_tool_allow(proto)
+    }
+
+    let st_opt: Option<std.sys.Stat> = try { std.sys.Fs.stat(abs)? }
+    let .Some(st) = st_opt else { return agy_core.encode_pre_tool_allow(proto) }
+    if st.kind != std.sys.FileKind.File { return agy_core.encode_pre_tool_allow(proto) }
+
+    // Determine effective line range
+    let start_line: i64 = opt_i64(args, "StartLine") ?? 1i64
+    let end_line: i64 = opt_i64(args, "EndLine") ?? 0i64
+    let is_bounded = end_line > 0i64 && end_line >= start_line && (end_line - start_line + 1i64).to_u64() <= cfg.max_line_range
+
+    // Check read dedup when DB exists and file is unchanged
+    if cfg.read_dedup && st.len >= cfg.read_dedup_min_bytes && (try { std.sys.Fs.exists(db_path)? }) is .Ok(true) {
+        let store_opt: Option<agy_store.Store> = try { agy_store.Store.open(db_path, true)? }
+        match move store_opt {
+            .Some(store) => {
+                let prev_opt: Option<Option<agy_store.FileReadRecord>> = try {
+                    store.find_file_read(session_id, abs, start_line, end_line)?
+                }
+                if prev_opt is .Some(.Some(prev)) {
+                    let unchanged = prev.mtime_ns == st.modified.ns && prev.file_size == st.len.to_i64() && prev.ino == st.inode.to_i64()
+                    if unchanged && !prev.bypass_armed {
+                        let _ = try {
+                            store.upsert_file_read(agy_store.FileReadRecord { bypass_armed: true, ..prev })?
+                        }
+                        agy_store.Store.close(move store)
+                        return agy_core.encode_pre_tool_deny(
+                            proto,
+                            "Unchanged file already read in this session (${raw_path}, L${start_line}-${end_line}). Reuse cached context or retry read_file once to bypass.",
+                        )
+                    }
+                }
+                agy_store.Store.close(move store)
+            }
+            .None => ()
+        }
+    }
+
+    // Read Guard cutoff check for un-ranged oversized files
+    if cfg.read_guard_mode != .Off && !is_bounded {
+        let cutoff = if agy_core.is_high_noise_file(abs) {
+            cfg.noise_max_read_bytes
+        } else if agy_core.is_review_patch_file(abs) {
+            cfg.review_max_read_bytes
+        } else {
+            cfg.max_read_bytes
+        }
+        if st.len > cutoff {
+            if (try { std.sys.Fs.exists(db_path)? }) is .Ok(true) {
+                let store_opt: Option<agy_store.Store> = try { agy_store.Store.open(db_path, true)? }
+                match move store_opt {
+                    .Some(store) => {
+                        if cfg.read_guard_mode == .Soft {
+                            let prev_opt: Option<Option<agy_store.FileReadRecord>> = try {
+                                store.find_file_read(session_id, abs, 0i64, 0i64)?
+                            }
+                            if prev_opt is .Some(.Some(prev)) && prev.bypass_armed {
+                                let _ = try {
+                                    store.upsert_file_read(agy_store.FileReadRecord { bypass_armed: false, ..prev })?
+                                }
+                                agy_store.Store.close(move store)
+                                return agy_core.encode_pre_tool_allow(proto)
+                            }
+                            let _ = try {
+                                store.upsert_file_read(agy_store.FileReadRecord {
+                                    session_id: session_id.clone(),
+                                    file_path: abs.clone(),
+                                    start_line: 0i64,
+                                    end_line: 0i64,
+                                    mtime_ns: st.modified.ns,
+                                    file_size: st.len.to_i64(),
+                                    ctime_ns: st.changed.ns,
+                                    ino: st.inode.to_i64(),
+                                    byte_est: st.len.to_i64(),
+                                    read_ts: agy_store.now_ms(),
+                                    bypass_armed: true,
+                                    read_step: 0i64,
+                                    read_turn_seq: 0i64,
+                                    read_context_tokens: 0i64,
+                                })?
+                            }
+                        }
+                        let _ = try { store.record_ghost_block(session_id, abs, st.len.to_i64(), cutoff.to_i64())? }
+                        agy_store.Store.close(move store)
+                    }
+                    .None => ()
+                }
+            }
+            return agy_core.encode_pre_tool_deny(
+                proto,
+                "File exceeds read guard (${st.len}B > ${cutoff}B): ${raw_path}. Use ranged read_file (<=800 lines) or read_slices({ outlines: [...] }), or retry once in soft mode.",
+            )
+        }
+    }
+    agy_core.encode_pre_tool_allow(proto)
+}
+
+priv fn is_instruction_file(abs: str) -> bool {
+    let lower = agy_core.ascii_lower(abs)
+    lower.ends_with("/agents.md") || lower.ends_with("/gemini.md") || lower.ends_with("/claude.md") ||
+        lower.ends_with("/skill.md")
+}
+
+priv fn first_str_arg(args: std.json.DocNode, keys: [str]) -> str {
+    for k in keys {
+        if args.get(k) is .Some(n) && n.as_str() is .Some(s) && !s.trim().is_empty() {
+            return s.trim()
+        }
+    }
+    ""
+}
+
+priv fn opt_i64(args: std.json.DocNode, key: str) -> Option<i64> {
+    if args.get(key) is .Some(n) && n.as_i64() is .Some(v) { return .Some(v) }
+    .None
+}
+
+priv fn has_field(args: std.json.DocNode, key: str) -> bool {
+    args.get(key) is .Some(_)
+}

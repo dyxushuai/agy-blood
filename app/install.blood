@@ -1,0 +1,160 @@
+/// Plugin packaging, installer (`install`), diagnostics (`doctor`), and rollback (`uninstall`).
+namespace agy_cli
+
+pub struct InstallArgs {
+    pub target: str
+    pub tool_loading: str = "fast-eager"
+    pub replace: bool = false
+    pub backup_dir: str = ""
+}
+
+/// Installs `agy-blood` binary + generated `plugin.json`/`mcp_config.json`/`hooks.json` + static assets.
+pub fn cmd_install(args: InstallArgs, repo_root: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } {
+    let target = args.target.trim()
+    if target.is_empty() {
+        std.sys.Stdio.eprintln("install: target directory is required")
+        return 2u8
+    }
+    let self_bin = match try { std.sys.Process.self_path()? } {
+        .Ok(p) => p,
+        .Err(_) => { std.sys.Stdio.eprintln("install: failed to resolve own binary path"); return 1u8 }
+    }
+    let exists = (try { std.sys.Fs.exists(target)? }) is .Ok(true)
+    if exists {
+        if !args.replace {
+            std.sys.Stdio.eprintln("install: $target already exists (pass --replace --backup-dir <dir>)")
+            return 1u8
+        }
+        if args.backup_dir.trim().is_empty() {
+            std.sys.Stdio.eprintln("install: --replace requires --backup-dir OUTSIDE plugins/")
+            return 1u8
+        }
+        let bdir = args.backup_dir.trim()
+        if bdir.contains("/config/plugins/") || bdir.ends_with("/config/plugins") {
+            std.sys.Stdio.eprintln("install: refusing backup inside plugins/ directory: $bdir")
+            return 1u8
+        }
+        let parent_opt: Option<str> = try { std.path.parent(bdir)? }
+        if parent_opt is .Some(bp) && !bp.is_empty() {
+            let _ = try { std.sys.Fs.make_dir_all(bp)? }
+        }
+        let _ = try { std.sys.Fs.rename(target, bdir)? }
+    }
+    let bin_dir = std.path.join(target, "bin")
+    let _ = try { std.sys.Fs.make_dir_all(bin_dir)? }
+    let dst_bin = std.path.join(bin_dir, "agy-blood")
+    let copy_cmd = std.sys.command("cp")
+    std.sys.arg(mut copy_cmd, "-f")
+    std.sys.arg(mut copy_cmd, self_bin)
+    std.sys.arg(mut copy_cmd, dst_bin)
+    if (try { std.sys.Process.run_status(copy_cmd)? }) is .Err(_) {
+        std.sys.Stdio.eprintln("install: failed to copy binary to $dst_bin")
+        return 1u8
+    }
+    let chmod_cmd = std.sys.command("chmod")
+    std.sys.arg(mut chmod_cmd, "0755")
+    std.sys.arg(mut chmod_cmd, dst_bin)
+    let _ = try { std.sys.Process.run_status(chmod_cmd)? }
+
+    let _ = try { std.sys.write_text(std.path.join(target, "plugin.json"), render_plugin_json())? }
+    let _ = try { std.sys.write_text(std.path.join(target, "mcp_config.json"), render_mcp_config_json(args.tool_loading))? }
+    let _ = try { std.sys.write_text(std.path.join(target, "hooks.json"), render_hooks_json())? }
+
+    // Copy static plugin-assets if available
+    let assets_src = std.path.join(repo_root, "plugin-assets")
+    if (try { std.sys.Fs.exists(assets_src)? }) is .Ok(true) {
+        let cp_assets = std.sys.command("sh")
+        std.sys.arg(mut cp_assets, "-c")
+        std.sys.arg(mut cp_assets, "cp -r \"$assets_src\"/* \"$target\"/")
+        let _ = try { std.sys.Process.run_status(cp_assets)? }
+    }
+    let _ = try { std.sys.Stdio.write_out("Installed agy-blood plugin to $target\n")? }
+    0u8
+}
+
+/// Checks health of installed plugin, binary, manifests, and DB.
+pub fn cmd_doctor(home: str, cfg: agy_core.Config, target: str) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let dir = if !target.trim().is_empty() { target.trim() } else { std.path.join(home, ".gemini/config/plugins/agy-dart") }
+    let db_path = cfg.effective_db_path(home)
+    let bin_ok = (try { std.sys.Fs.exists(std.path.join(dir, "bin/agy-blood"))? }) is .Ok(true)
+    let plug_ok = (try { std.sys.Fs.exists(std.path.join(dir, "plugin.json"))? }) is .Ok(true)
+    let mcp_ok = (try { std.sys.Fs.exists(std.path.join(dir, "mcp_config.json"))? }) is .Ok(true)
+    let hooks_ok = (try { std.sys.Fs.exists(std.path.join(dir, "hooks.json"))? }) is .Ok(true)
+    let db_status = if (try { std.sys.Fs.exists(db_path)? }) is .Ok(true) {
+        let st_opt: Option<agy_store.Store> = try { agy_store.Store.open_ro(db_path)? }
+        match st_opt {
+            .Some(s) => {
+                let stats_opt: Option<agy_store.StatsSummary> = try { s.stats("")? }
+                agy_store.Store.close(move s)
+                match stats_opt {
+                    .Some(st) => "ok (sources=${st.sources}, chunks=${st.chunks})",
+                    .None => "warning (stats failed)",
+                }
+            }
+            .None => "warning (unreadable)",
+        }
+    } else {
+        "not yet created (will initialize on first context call)"
+    }
+    let out = "agy-blood doctor v${agy_core.VERSION}\n- target: $dir\n- bin/agy-blood: $bin_ok\n- plugin.json: $plug_ok\n- mcp_config.json: $mcp_ok\n- hooks.json: $hooks_ok\n- db ($db_path): $db_status\n- readGuard: ${cfg.read_guard_mode.to_str()}\n- cliFilter: ${cfg.cli_filter}\n- secretRedaction: ${cfg.secret_redaction}\n"
+    let _ = try { std.sys.Stdio.write_out(out)? }
+    if bin_ok && plug_ok && mcp_ok && hooks_ok { 0u8 } else { 1u8 }
+}
+
+/// Removes installed plugin directory and optionally restores a backup.
+pub fn cmd_uninstall(target: str, restore_backup: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let dir = target.trim()
+    if dir.is_empty() {
+        std.sys.Stdio.eprintln("uninstall: target directory is required")
+        return 2u8
+    }
+    if (try { std.sys.Fs.exists(dir)? }) is .Ok(true) {
+        let _ = try { std.sys.Fs.remove_tree(dir)? }
+    }
+    if !restore_backup.trim().is_empty() {
+        let _ = try { std.sys.Fs.rename(restore_backup.trim(), dir)? }
+        let _ = try { std.sys.Stdio.write_out("Restored backup from $restore_backup to $dir\n")? }
+    } else {
+        let _ = try { std.sys.Stdio.write_out("Removed $dir\n")? }
+    }
+    0u8
+}
+
+pub fn render_plugin_json() -> str {
+    r#"{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "agy-dart",
+  "displayName": "agy-dart (agy-blood)",
+  "version": "0.1.0",
+  "description": "Native Blood runtime for agy-dart: batched code search/edits/checks, CLI output filtering, pure-Blood SQLite FTS5 + trigram context guard, and KV-cache diagnostics.",
+  "license": "MIT",
+  "keywords": ["antigravity", "prompt-caching", "kv-cache", "mcp", "fts5", "blood"],
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Search symbols across the codebase, outline large files, and apply multi-file edits with inline verification",
+    "Analyze a large build or server log locally and summarize only the root causes",
+    "Show agy-blood context savings report and verify plugin health"
+  ]
+}
+"#
+}
+
+pub fn render_mcp_config_json(tool_loading: str) -> str {
+    let mode = agy_core.ascii_lower(tool_loading.trim())
+    let fast_tools = if mode == "lazy" {
+        ""
+    } else {
+        ",\n      \"tools\": {\n        \"apply_edits\": { \"eager\": true },\n        \"batch_search\": { \"eager\": true },\n        \"read_slices\": { \"eager\": true },\n        \"run_checks\": { \"eager\": true }\n      }"
+    }
+    let ctx_tools = if mode == "eager" {
+        ",\n      \"tools\": {\n        \"ctx_batch\": { \"eager\": true },\n        \"ctx_doctor\": { \"eager\": true },\n        \"ctx_execute\": { \"eager\": true },\n        \"ctx_index\": { \"eager\": true },\n        \"ctx_purge\": { \"eager\": true },\n        \"ctx_resume\": { \"eager\": true },\n        \"ctx_search\": { \"eager\": true },\n        \"ctx_stats\": { \"eager\": true }\n      }"
+    } else {
+        ""
+    }
+    "{\n  \"mcpServers\": {\n    \"fast\": {\n      \"command\": \"$${PLUGIN_ROOT}/bin/agy-blood\",\n      \"args\": [\"mcp\", \"fast\"]$fast_tools\n    },\n    \"context\": {\n      \"command\": \"$${PLUGIN_ROOT}/bin/agy-blood\",\n      \"args\": [\"mcp\", \"context\"],\n      \"timeoutSeconds\": 310$ctx_tools\n    }\n  }\n}\n"
+}
+
+pub fn render_hooks_json() -> str {
+    let prefix = "sh -c 'exec \"$${PLUGIN_ROOT:-$$HOME/.gemini/config/plugins/agy-dart}/bin/agy-blood\" hook "
+    "{\n  \"agy-dart-lifecycle\": {\n    \"SessionStart\": [\n      { \"type\": \"command\", \"command\": \"${prefix}session-start'\", \"timeout\": 8 }\n    ],\n    \"PreToolUse\": [\n      { \"matcher\": \"run_command|read_file|view_file\", \"hooks\": [ { \"type\": \"command\", \"command\": \"${prefix}pre-tool-use'\", \"timeout\": 10 } ] }\n    ],\n    \"PostToolUse\": [\n      { \"matcher\": \"run_command|read_file|view_file|edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file|.*apply_edits|.*run_checks|.*ctx_resume|.*ctx_execute|.*ctx_index|.*ctx_batch|call_mcp_tool\", \"hooks\": [ { \"type\": \"command\", \"command\": \"${prefix}post-tool-use'\", \"timeout\": 5 } ] }\n    ],\n    \"PreInvocation\": [\n      { \"type\": \"command\", \"command\": \"${prefix}pre-invocation'\", \"timeout\": 5 }\n    ],\n    \"Stop\": [\n      { \"type\": \"command\", \"command\": \"${prefix}stop'\", \"timeout\": 5 }\n    ]\n  }\n}\n"
+}

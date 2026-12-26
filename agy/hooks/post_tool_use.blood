@@ -1,0 +1,136 @@
+/// PostToolUse hook: records reads/snapshots, invalidates edited files, clears session on ctx_resume.
+namespace agy_hooks
+
+/// Processes a PostToolUse JSON payload and always returns `"{}"` (fail-open).
+pub fn handle_post_tool_use(raw_stdin: str, cfg: agy_core.Config, db_path: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let trimmed = raw_stdin.trim()
+    if trimmed.is_empty() { return "{}" }
+    let doc_opt: Option<std.json.Doc> = try { std.json.Doc.parse(trimmed)? }
+    let .Some(doc) = doc_opt else { return "{}" }
+    let root = doc.root()
+    if !root.is_object() { return "{}" }
+
+    let (tool_name, args_json) = extract_post_tool(root)
+    let args_doc = match try { std.json.Doc.parse(args_json)? } {
+        .Ok(d) => d,
+        .Err(_) => return "{}",
+    }
+    let args = args_doc.root()
+    let env_root = std.sys.Env.var("ANTIGRAVITY_ROOT_CONVERSATION_ID") ?? ""
+    let env_parent = std.sys.Env.var("ANTIGRAVITY_PARENT_CONVERSATION_ID") ?? ""
+    let env_conv = std.sys.Env.var("ANTIGRAVITY_CONVERSATION_ID") ?? ""
+    let session_id = agy_core.resolve_session_id(root, env_root, env_parent, env_conv)
+    let cwd = agy_core.find_str_nested(root, "cwd") ?? "."
+
+    let store_opt: Option<agy_store.Store> = try { agy_store.Store.open(db_path, true)? }
+    let .Some(store) = move store_opt else { return "{}" }
+    defer agy_store.Store.close(move store)
+
+    if tool_name == "edit_file" || tool_name == "write_file" || tool_name == "replace_file_content" ||
+        tool_name == "multi_replace_file_content" || tool_name == "write_to_file" {
+        let p = post_str_arg(args, ["Path", "path", "file_path", "TargetFile", "filePath"])
+        if !p.is_empty() {
+            let abs = if p.starts_with("/") { p } else { std.path.join(cwd, p) }
+            let _ = try { store.invalidate_file_reads(session_id, abs)? }
+            record_modified_file(mut store, session_id, cwd, abs)
+        }
+        return "{}"
+    }
+    if tool_name.ends_with("ctx_resume") && !(args.get("seq") is .Some(_)) {
+        let _ = try { store.clear_session_reads(session_id, true)? }
+        return "{}"
+    }
+    if tool_name == "read_file" || tool_name == "view_file" {
+        let p = post_str_arg(args, ["Path", "path", "file_path", "filePath", "AbsolutePath"])
+        if !p.is_empty() && cfg.read_dedup {
+            let abs = if p.starts_with("/") { p } else { std.path.join(cwd, p) }
+            let st_opt: Option<std.sys.Stat> = try { std.sys.Fs.stat(abs)? }
+            if st_opt is .Some(st) && st.kind == std.sys.FileKind.File {
+                let s_line: i64 = if args.get("StartLine") is .Some(n) && n.as_i64() is .Some(v) { v } else { 1i64 }
+                let e_line: i64 = if args.get("EndLine") is .Some(n) && n.as_i64() is .Some(v) { v } else { 0i64 }
+                let _ = try {
+                    store.upsert_file_read(agy_store.FileReadRecord {
+                        session_id,
+                        file_path: abs,
+                        start_line: s_line,
+                        end_line: e_line,
+                        mtime_ns: st.modified.ns,
+                        file_size: st.len.to_i64(),
+                        ctime_ns: st.changed.ns,
+                        ino: st.inode.to_i64(),
+                        byte_est: st.len.to_i64(),
+                        read_ts: agy_store.now_ms(),
+                        bypass_armed: false,
+                        read_step: 0i64,
+                        read_turn_seq: 0i64,
+                        read_context_tokens: 0i64,
+                    })?
+                }
+            }
+        }
+    }
+    "{}"
+}
+
+priv fn extract_post_tool(root: std.json.DocNode) -> (str, str) {
+    if root.get("toolCall") is .Some(tc) && tc.is_object() {
+        let name = if tc.get("name") is .Some(n) && n.as_str() is .Some(s) { s } else { "" }
+        let args_json = match tc.get("args") { .Some(a) => a.encode(), .None => "{}" }
+        return (name, args_json)
+    }
+    let name = if root.get("tool_name") is .Some(n) && n.as_str() is .Some(s) { s } else { "" }
+    let args_json = match root.get("tool_input") { .Some(a) => a.encode(), .None => "{}" }
+    (name, args_json)
+}
+
+priv fn post_str_arg(args: std.json.DocNode, keys: [str]) -> str {
+    for k in keys {
+        if args.get(k) is .Some(n) && n.as_str() is .Some(s) && !s.trim().is_empty() {
+            return s.trim()
+        }
+    }
+    ""
+}
+
+priv fn record_modified_file(
+    mut store: agy_store.Store,
+    session_id: str,
+    cwd: str,
+    file_path: str,
+) needs { std.sys.Fs, std.sys.Clock } {
+    let cp_opt: Option<Option<agy_store.Checkpoint>> = try { store.get_checkpoint(session_id)? }
+    let files: Vec<str> = []
+    let last_test = ""
+    let last_build = ""
+    if cp_opt is .Some(.Some(cp)) {
+        last_test = cp.last_test_json
+        last_build = cp.last_build_json
+        let parsed: Option<std.json.Doc> = try { std.json.Doc.parse(cp.modified_files_json)? }
+        if parsed is .Some(doc) && doc.root().is_array() {
+            let arr = doc.root()
+            for i in 0..arr.len() {
+                if arr.at(i) is .Some(el) && el.as_str() is .Some(s) && s != file_path {
+                    files.push(s)
+                }
+            }
+        }
+    }
+    files.push(file_path.clone())
+    let enc = std.bytes.Bytes.new()
+    enc.push_byte('[')
+    let start = if files.len() > 20u64 { files.len() - 20u64 } else { 0u64 }
+    for i in start..files.len() {
+        if i > start { enc.push_byte(',') }
+        std.json.push_str(mut enc, files[i])
+    }
+    enc.push_byte(']')
+    let _ = try {
+        store.upsert_checkpoint(agy_store.Checkpoint {
+            session_id: session_id.clone(),
+            worktree: cwd.clone(),
+            modified_files_json: enc.into_str_lossy(),
+            last_test_json: last_test,
+            last_build_json: last_build,
+        })?
+    }
+}

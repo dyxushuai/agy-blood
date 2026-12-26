@@ -1,0 +1,251 @@
+/// `ctx_execute` and `ctx_batch` sandboxed local script runner with safe env filtering and auto-indexing.
+namespace agy_context
+
+pub struct ExecRequest {
+    pub intent: str = ""
+    pub language: str = "shell"
+    pub code: str = ""
+    pub file: str = ""
+    pub args: Vec<str> = []
+    pub cwd: str = ""
+    pub session_id: str = "default"
+    pub timeout_sec: u64 = 120u64
+    pub allowlist: Vec<str> = []
+    pub redact: bool = true
+}
+
+/// Returns true when `key` looks like a secret/credential environment variable.
+pub fn is_sensitive_env_key(key: str) -> bool {
+    let k = key
+    if k.contains("API_KEY") || k.contains("SECRET") || k.contains("TOKEN") ||
+        k.contains("PASSWORD") || k.contains("PASSWD") || k.contains("PRIVATE_KEY") ||
+        k.contains("CREDENTIAL") || k.contains("COOKIE") || k.contains("AUTH") {
+        return true
+    }
+    k.starts_with("AWS_") || k.starts_with("OPENAI_") || k.starts_with("ANTHROPIC_") ||
+        k.starts_with("GEMINI_") || k.starts_with("GH_") || k.starts_with("GITHUB_") ||
+        k.starts_with("STRIPE_") || k.starts_with("SLACK_")
+}
+
+/// Builds a filtered child environment stripping sensitive variables unless allowlisted.
+pub fn build_safe_child_env(allowlist: [str]) -> Vec<str> needs { std.sys.Env } {
+    let allowed: Set<str> = Set.new()
+    for a in allowlist {
+        let t = a.trim()
+        if !t.is_empty() { allowed.insert(t.clone()) }
+    }
+    let vars = std.sys.Env.vars()
+    let out: Vec<str> = []
+    for i in 0..vars.len() {
+        let (k, v) = vars[i]
+        if is_sensitive_env_key(k) && !allowed.contains(k) { continue }
+        out.push("$k=$v")
+    }
+    out
+}
+
+/// Executes code or a script file locally, redacts secrets, compacts/indexes output, and returns `<= 8800B`.
+pub fn execute_and_index(
+    mut store: agy_store.Store,
+    req: ExecRequest,
+) -> (str, bool) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    let has_code = !req.code.trim().is_empty()
+    let has_file = !req.file.trim().is_empty()
+    if !has_code && !has_file {
+        return ("error: specify either code or file for ctx_execute", false)
+    }
+    let lang = resolve_exec_language(req.language, req.file)
+    let to_sec = if req.timeout_sec < 1u64 { 120u64 } else if req.timeout_sec > 300u64 { 300u64 } else { req.timeout_sec }
+    let prog = match lang {
+        "python" => "python3",
+        "javascript" | "nodejs" => "node",
+        _ => "sh",
+    }
+    let cmd = std.sys.command(prog)
+    if !req.cwd.trim().is_empty() {
+        std.sys.in_dir(mut cmd, req.cwd.trim())
+    }
+    std.sys.timeout(mut cmd, to_sec * 1000000000u64)
+    cmd.env = .Some(build_safe_child_env(req.allowlist))
+    if has_file {
+        std.sys.arg(mut cmd, req.file.trim())
+        for a in req.args { std.sys.arg(mut cmd, a) }
+    } else if lang == "python" {
+        std.sys.arg(mut cmd, "-c")
+        std.sys.arg(mut cmd, req.code)
+        for a in req.args { std.sys.arg(mut cmd, a) }
+    } else if lang == "javascript" || lang == "nodejs" {
+        std.sys.arg(mut cmd, "-e")
+        std.sys.arg(mut cmd, req.code)
+        for a in req.args { std.sys.arg(mut cmd, a) }
+    } else {
+        std.sys.arg(mut cmd, "-c")
+        std.sys.arg(mut cmd, req.code)
+    }
+    let res = match try { std.sys.Process.run_status(cmd)? } {
+        .Ok(o) => o,
+        .Err(_) => return ("error: failed to spawn '$prog' or execution timed out", false),
+    }
+    let code = agy_fast.exit_code_i64(res.status)
+    let combined = if res.stderr.is_empty() {
+        res.stdout
+    } else if res.stdout.is_empty() {
+        res.stderr
+    } else {
+        "${res.stdout}\n${res.stderr}"
+    }
+    let clean = agy_core.strip_ansi_and_progress(combined)
+    let redacted = agy_core.redact_secrets(clean, req.redact).text
+    let sandbox_len = redacted.len()
+    let label = if !req.intent.trim().is_empty() { req.intent.trim() } else { "ctx_execute:$lang" }
+    let src_id = ""
+    if sandbox_len > 1024u64 {
+        let idx_opt: Option<agy_store.IndexResult> = try {
+            store.index_content(agy_store.IndexRequest {
+                session_id: req.session_id.clone(),
+                worktree: req.cwd.clone(),
+                agent: "antigravity",
+                kind: "exec",
+                label: label.clone(),
+                content: redacted.clone(),
+            })?
+        }
+        if idx_opt is .Some(ir) { src_id = ir.source_id }
+    }
+    let preview = if sandbox_len <= 7600u64 {
+        redacted.clone()
+    } else if agy_core.is_json_like(redacted) {
+        agy_core.smart_crush_json(redacted, 7600u64)
+    } else {
+        agy_core.filter_cli_output("cargo-test", redacted, code, 7600u64)
+    }
+    let out = std.bytes.Bytes.new()
+    if !req.intent.trim().is_empty() {
+        out.push_str("# ${req.intent.trim()} (exit=$code, ${sandbox_len}B)\n")
+    } else {
+        out.push_str("[exit=$code, ${sandbox_len}B]\n")
+    }
+    out.push_str(preview)
+    if !src_id.is_empty() {
+        out.push_str("\n\n... [indexed as $src_id; query via ctx_search(queries: [...], sourceId: \"$src_id\")]\n")
+    }
+    let final_txt = agy_core.truncate_utf8_bytes(out.into_str_lossy(), agy_core.MAX_INLINE_BYTES)
+    let _ = try {
+        store.record_event(agy_store.EventRecord {
+            session_id: req.session_id.clone(),
+            worktree: req.cwd.clone(),
+            kind: "exec",
+            tool: "ctx_execute",
+            key: lang,
+            ok: code == 0i64 && !res.timed_out,
+            exit_code: code,
+            bytes: sandbox_len.to_i64(),
+            body: agy_core.truncate_utf8_bytes(preview, 2000u64),
+            sandbox_bytes: sandbox_len.to_i64(),
+            returned_bytes: final_txt.len().to_i64(),
+            source_id: src_id,
+        })?
+    }
+    (final_txt, code == 0i64 && !res.timed_out)
+}
+
+/// Runs sequential shell commands, indexes combined output, and returns preview or query hits.
+pub fn execute_batch_and_index(
+    mut store: agy_store.Store,
+    commands: [str],
+    queries: [str],
+    cwd: str,
+    session_id: str,
+    allowlist: [str],
+    redact: bool,
+) -> (str, bool) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    if commands.is_empty() { return ("error: no commands provided", false) }
+    let cap = if commands.len() > 20u64 { 20u64 } else { commands.len() }
+    let env = build_safe_child_env(allowlist)
+    let joined = std.bytes.Bytes.new()
+    let all_ok = true
+    for i in 0..cap {
+        let c = std.sys.command("sh")
+        if !cwd.trim().is_empty() { std.sys.in_dir(mut c, cwd.trim()) }
+        std.sys.timeout(mut c, 60u64 * 1000000000u64)
+        c.env = .Some(env.clone())
+        std.sys.arg(mut c, "-c")
+        std.sys.arg(mut c, commands[i])
+        joined.push_str("=== Command ${i + 1u64}: ${commands[i]} ===\n")
+        match try { std.sys.Process.run_status(c)? } {
+            .Ok(o) => {
+                let code = agy_fast.exit_code_i64(o.status)
+                if code != 0i64 || o.timed_out { all_ok = false }
+                joined.push_str("[exit=$code]\n")
+                joined.push_str(o.stdout)
+                if !o.stderr.is_empty() {
+                    joined.push_str("\n[stderr]\n")
+                    joined.push_str(o.stderr)
+                }
+                joined.push_byte('\n')
+            }
+            .Err(_) => {
+                all_ok = false
+                joined.push_str("[spawn error or timeout]\n")
+            }
+        }
+    }
+    let redacted = agy_core.redact_secrets(agy_core.strip_ansi_and_progress(joined.into_str_lossy()), redact).text
+    let idx_opt: Option<agy_store.IndexResult> = try {
+        store.index_content(agy_store.IndexRequest {
+            session_id: session_id.clone(),
+            worktree: cwd.clone(),
+            agent: "antigravity",
+            kind: "batch",
+            label: "ctx_batch ($cap cmds)",
+            content: redacted.clone(),
+        })?
+    }
+    let src_id = match idx_opt { .Some(ir) => ir.source_id, .None => "" }
+    let out = std.bytes.Bytes.new()
+    if !queries.is_empty() && !src_id.is_empty() {
+        out.push_str("[ctx_batch indexed as $src_id]\n")
+        for q in queries {
+            out.push_str("## Query: $q\n")
+            let hits_opt: Option<Vec<agy_store.SearchHit>> = try {
+                store.search(q, "source", session_id, cwd, src_id, 5u64, 0u64)?
+            }
+            if hits_opt is .Some(hits) && !hits.is_empty() {
+                for h in hits {
+                    out.push_str("- (ord ${h.ord}) ${h.snippet}\n")
+                }
+            } else {
+                out.push_str("(no hits)\n")
+            }
+        }
+    } else {
+        out.push_str(agy_core.truncate_utf8_bytes(redacted, 8000u64))
+        if !src_id.is_empty() {
+            out.push_str("\n... [indexed as $src_id]\n")
+        }
+    }
+    let final_txt = agy_core.truncate_utf8_bytes(out.into_str_lossy(), agy_core.MAX_INLINE_BYTES)
+    let _ = try {
+        store.record_event(agy_store.EventRecord {
+            session_id: session_id.clone(),
+            worktree: cwd.clone(),
+            kind: "batch",
+            tool: "ctx_batch",
+            ok: all_ok,
+            bytes: redacted.len().to_i64(),
+            sandbox_bytes: redacted.len().to_i64(),
+            returned_bytes: final_txt.len().to_i64(),
+            source_id: src_id,
+        })?
+    }
+    (final_txt, all_ok)
+}
+
+priv fn resolve_exec_language(raw_lang: str, file_path: str) -> str {
+    let l = agy_core.ascii_lower(raw_lang.trim())
+    if !l.is_empty() { return l }
+    let ext = agy_core.ext_of_path(file_path)
+    if ext == ".py" { return "python" }
+    if ext == ".js" || ext == ".mjs" || ext == ".cjs" { return "javascript" }
+    "shell"
+}
