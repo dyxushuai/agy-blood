@@ -44,6 +44,16 @@ jobs:
             python:
               - 'scripts/**'
               - 'plugin-assets/**/*.py'
+              - 'README.md'
+              - 'CONTRIBUTING.md'
+              - 'SECURITY.md'
+              - 'CITATION.cff'
+              - 'codemeta.json'
+              - 'llms.txt'
+              - 'llms-full.txt'
+              - 'docs/**'
+              - 'site/**'
+              - 'assets/**'
               - '.github/workflows/ci.yml'
 
   blood-gates:
@@ -102,10 +112,10 @@ jobs:
 
       - name: Run portable E2E Suite C on staged plugin install
         run: |
-          TMP_PLUG="$(mktemp -d)"
-          trap 'rm -rf "$TMP_PLUG"' EXIT
-          ./target/agy-blood install --target "$TMP_PLUG" --repo-root "$PWD"
-          python3 scripts/dogfood-e2e.py --plugin-dir "$TMP_PLUG" --suite c
+          TMP_ROOT="$(mktemp -d)"
+          trap 'rm -rf "$TMP_ROOT"' EXIT
+          ./target/agy-blood install --target "$TMP_ROOT/plugin" --repo-root "$PWD"
+          python3 scripts/dogfood-e2e.py --plugin-dir "$TMP_ROOT/plugin" --suite c
 
   formal-everystate:
     needs: changes
@@ -152,10 +162,11 @@ jobs:
           python-version: '3.12'
       - uses: astral-sh/setup-uv@v5
 
-      - name: Compile-check and lint Python scripts
+      - name: Compile-check, lint Python scripts, and validate LLMEO artifacts
         run: |
           python3 -m py_compile scripts/*.py plugin-assets/skills/agy-dart/examples/ctx_trace_summary.py
           uvx ruff check --select E9,F,B scripts plugin-assets/skills/agy-dart/examples/ctx_trace_summary.py
+          python3 scripts/build_llms_txt.py --check
 
   ci-pass:
     if: always()
