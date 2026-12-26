@@ -1,0 +1,112 @@
+namespace agy_core
+
+test "truncate_utf8_bytes preserves scalar boundaries" {
+    let s = "hello你好世界"
+    assert truncate_utf8_bytes(s, 7u64) == "hello"
+    assert truncate_utf8_bytes(s, 8u64) == "hello你"
+    assert truncate_utf8_bytes(s, 100u64) == s
+    let ht = truncate_head_tail("abcdefghijklmnopqrstuvwxyz0123456789", 20u64, "...", 50u64)
+    assert ht.len() <= 20u64
+    assert ht.contains("...")
+}
+
+test "water_fill_budgets respects cap and redistributes surplus" {
+    let caps = water_fill_budgets([10u64, 200u64, 100u64], 100u64)
+    assert caps.len() == 3u64
+    assert caps[0] == 10u64
+    assert caps[1] + caps[2] == 90u64
+    assert caps[1] == 45u64
+    assert caps[2] == 45u64
+    let small = water_fill_budgets([5u64, 10u64], 100u64)
+    assert small[0] == 5u64
+    assert small[1] == 10u64
+}
+
+test "config parses json and env overrides" {
+    let cfg = Config.default()
+    cfg.apply_json(r#"{"readGuardMode":"strict","secretRedaction":false,"maxReadBytes":32768,"exemptExtensions":["pdf"]}"#)
+    assert cfg.parse_error is .None
+    assert cfg.read_guard_mode == .Strict
+    assert !cfg.secret_redaction
+    assert cfg.max_read_bytes == 32768u64
+    assert cfg.exempt_extensions.len() == 1u64
+    assert cfg.exempt_extensions[0] == ".pdf"
+    cfg.apply_env_pair("AGY_DART_READ_GUARD_MODE", "off")
+    cfg.apply_env_pair("AGY_BLOOD_DB_PATH", "/tmp/custom.db")
+    assert cfg.read_guard_mode == .Off
+    assert cfg.effective_db_path("/home/u") == "/tmp/custom.db"
+}
+
+test "security redacts secrets and blocks private ssrf targets" {
+    let r = redact_secrets("token=sk-proj-1234567890abcdefghijklmnop and gh=ghp_1234567890abcdefghij1234", true)
+    assert r.count >= 2u64
+    assert !r.text.contains("sk-proj-1234567890")
+    assert !r.text.contains("ghp_1234567890")
+    assert detect_sensitive_file("/repo/.env").matched
+    assert !detect_sensitive_file("/repo/.env.example").matched
+    assert detect_sensitive_file("/home/u/.ssh/id_ed25519").matched
+    assert is_private_or_reserved_ip("127.0.0.1")
+    assert is_private_or_reserved_ip("10.0.0.1")
+    assert is_private_or_reserved_ip("169.254.169.254")
+    assert is_private_or_reserved_ip("192.168.1.1")
+    assert is_private_or_reserved_ip("::1")
+    assert is_private_or_reserved_ip("::ffff:127.0.0.1")
+    assert !is_private_or_reserved_ip("8.8.8.8")
+    assert validate_url_syntax("http://127.0.0.1/admin", false) is .Err
+    assert validate_url_syntax("file:///etc/passwd", false) is .Err
+    assert validate_url_syntax("https://example.com/docs", false) is .Ok
+    assert validate_url_syntax("http://127.0.0.1:8080/ok", true) is .Ok
+}
+
+test "ignore glob and outline extraction" {
+    let ig = IgnoreSet.parse("node_modules/\n*.log\n!keep.log\n")
+    assert ig.is_ignored("node_modules", true)
+    assert ig.is_ignored("app.log", false)
+    assert !ig.is_ignored("keep.log", false)
+    assert glob_match("src/**/*.blood", "src/a/b/main.blood")
+    assert glob_match("src/**/*.blood", "src/main.blood")
+    assert !glob_match("src/*.blood", "src/a/b/main.blood")
+    let syms = extract_outline_symbols("foo.blood", "namespace x\npub fn hello() -> u64 {\n  1\n}\npub struct Foo { a: u64 }\n")
+    assert syms.len() == 2u64
+    let rendered = render_outline("foo.blood", 5u64, syms.view_of(), 500u64)
+    assert rendered.contains("L2: pub fn hello()")
+}
+
+test "filter_rules match, unwrap, and preserve failure anchors" {
+    assert match_filter_rule("git status") is .Some
+    assert match_filter_rule("cd /tmp && cargo test 2>&1") is .Some
+    assert match_filter_rule("cat a | grep b") is .None
+    let u = unwrap_safe_compound_command("cd /tmp && git diff 2>&1")
+    assert u.cd_path == .Some("/tmp")
+    assert u.inner_command == "git diff"
+    assert u.merge_stderr
+    let big = std.bytes.Bytes.new()
+    for i in 0..300 { big.push_str("ok line $i padding padding padding padding\n") }
+    big.push_str("ERROR: boom at line 301\n")
+    let compacted = filter_cli_output("cargo-test", big.into_str_lossy(), 1i64, 1200u64)
+    assert compacted.len() <= 1200u64
+    assert compacted.contains("ERROR: boom at line 301")
+}
+
+test "json_crusher, text_diff, hook_proto, cache_model" {
+    let big_json = std.bytes.Bytes.new()
+    big_json.push_str("{\"items\":[")
+    for i in 0..100 {
+        if i > 0 { big_json.push_byte(',') }
+        big_json.push_str("{\"id\":$i,\"name\":\"item_$i\"}")
+    }
+    big_json.push_str("]}")
+    let crushed = smart_crush_json(big_json.into_str_lossy(), 500u64)
+    assert crushed.len() <= 500u64
+    assert crushed.contains("100 items")
+    let d = unified_diff("a\nb\nc\n", "a\nB\nc\n", "old", "new", 1u64, 1000u64)
+    assert d.changed
+    assert d.added == 1u64 && d.removed == 1u64
+    let anchor = encode_pre_invocation_anchor(build_post_compact_anchor("conv-1", ["src/a.blood"], "1 failed", "", 1500u64))
+    assert anchor.contains("systemMessage")
+    assert !anchor.contains("\"metadata\"")
+    let m = analyze_transcript_jsonl("{\"type\":\"CHECKPOINT\",\"stepIndex\":5}\n{\"usage\":{\"inputTokens\":1000,\"cacheReadInputTokens\":800,\"outputTokens\":50}}\n")
+    assert m.compactions == 1u64
+    assert m.hit_rate_pct() == 80u64
+    assert parse_glog_tod_ms("I1226 01:02:03.456 msg") == .Some(3723000u64)
+}

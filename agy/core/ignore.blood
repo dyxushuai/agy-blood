@@ -1,0 +1,200 @@
+/// Ignore rules, default directory skips, and binary/exempt file extension categories.
+namespace agy_core
+
+pub struct IgnoreRule {
+    pub negated: bool
+    pub dir_only: bool
+    pub anchored: bool
+    pub pattern: str
+}
+
+pub struct IgnoreSet {
+    pub rules: Vec<IgnoreRule>
+}
+
+pub fn IgnoreSet.empty() -> IgnoreSet {
+    IgnoreSet { rules: [] }
+}
+
+/// Parses `.antigravityignore` text into ordered glob rules.
+pub fn IgnoreSet.parse(text: str) -> IgnoreSet {
+    let rules: Vec<IgnoreRule> = []
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        let negated = false
+        if line.starts_with("!") {
+            negated = true
+            let rest: view str = line[1..line.len()]
+            line = rest.trim()
+            if line.is_empty() { continue }
+        }
+        let dir_only = line.ends_with("/")
+        if dir_only {
+            let rest: view str = line[0..(line.len() - 1u64)]
+            line = rest.to_owned()
+        }
+        let anchored = line.starts_with("/")
+        if anchored {
+            let rest: view str = line[1..line.len()]
+            line = rest.to_owned()
+        }
+        if !line.is_empty() {
+            rules.push(IgnoreRule { negated, dir_only, anchored, pattern: line })
+        }
+    }
+    IgnoreSet { rules }
+}
+
+/// Evaluates whether `rel_path` (POSIX `/` separators) is ignored by this rule set.
+pub fn IgnoreSet.is_ignored(s: IgnoreSet, rel_path: str, is_dir: bool) -> bool {
+    let clean = rel_path.replace("\\", "/")
+    while clean.starts_with("./") {
+        let rest: view str = clean[2..clean.len()]
+        clean = rest.to_owned()
+    }
+    let ignored = false
+    for r in s.rules {
+        if r.dir_only && !is_dir { continue }
+        let matched = if r.anchored || r.pattern.contains("/") {
+            glob_match(r.pattern, clean)
+        } else {
+            let segs = clean.split("/")
+            let hit = for seg in segs {
+                if glob_match(r.pattern, seg) { break true }
+            } else { false }
+            hit || glob_match(r.pattern, clean)
+        }
+        if matched {
+            ignored = !r.negated
+        }
+    }
+    ignored
+}
+
+/// Non-backtracking glob matcher supporting `*` (single segment), `**` (multi-segment), and `?`.
+pub fn glob_match(pattern: str, text: str) -> bool {
+    glob_match_rec(pattern, text, 0u64, 0u64)
+}
+
+priv fn glob_match_rec(pattern: str, text: str, pi0: u64, ti0: u64) -> bool {
+    let plen = pattern.len()
+    let tlen = text.len()
+    let pi = pi0
+    let ti = ti0
+    let star_pi: Option<u64> = .None
+    let star_ti = 0u64
+    let star_cross = false
+    let dstar_pi: Option<u64> = .None
+    let dstar_ti = 0u64
+    loop {
+        if ti >= tlen { break }
+        if pi + 1u64 < plen && pattern.byte(pi) == '*' && pattern.byte(pi + 1u64) == '*' {
+            pi += 2u64
+            if pi < plen && pattern.byte(pi) == '/' { pi += 1u64 }
+            dstar_pi = .Some(pi); dstar_ti = ti
+            star_pi = .Some(pi); star_ti = ti; star_cross = true
+            continue
+        }
+        if pi < plen && pattern.byte(pi) == '*' {
+            pi += 1u64
+            star_pi = .Some(pi); star_ti = ti; star_cross = false
+            continue
+        }
+        if pi < plen && ((pattern.byte(pi) == '?' && text.byte(ti) != '/') || pattern.byte(pi) == text.byte(ti)) {
+            pi += 1u64; ti += 1u64
+            continue
+        }
+        if star_pi is .Some(sp) && (star_cross || text.byte(star_ti) != '/') {
+            star_ti += 1u64
+            pi = sp
+            ti = star_ti
+            continue
+        }
+        if dstar_pi is .Some(dsp) {
+            dstar_ti += 1u64
+            pi = dsp
+            ti = dstar_ti
+            star_pi = .Some(dsp)
+            star_ti = dstar_ti
+            star_cross = true
+            continue
+        }
+        return false
+    }
+    while pi < plen {
+        if pattern.byte(pi) == '*' { pi += 1u64 }
+        else if pattern.byte(pi) == '/' && pi > 0u64 && pattern.byte(pi - 1u64) == '*' { pi += 1u64 }
+        else { break }
+    }
+    pi == plen
+}
+
+pub fn is_default_ignored_dir(name: str) -> bool {
+    name == ".git" || name == ".hg" || name == ".svn" || name == "node_modules" ||
+        name == "dist" || name == "build" || name == "out" || name == "target" ||
+        name == ".next" || name == ".nuxt" || name == ".svelte-kit" || name == ".cache" ||
+        name == ".turbo" || name == "coverage" || name == "__pycache__" || name == ".venv" ||
+        name == "venv" || name == ".tox" || name == ".pytest_cache" || name == ".mypy_cache" ||
+        name == ".ruff_cache" || name == ".gradle" || name == ".idea" || name == "vendor"
+}
+
+pub fn is_binary_or_exempt_ext(ext: str) -> bool {
+    let e = ascii_lower(ext)
+    e == ".png" || e == ".jpg" || e == ".jpeg" || e == ".gif" || e == ".webp" || e == ".heic" ||
+        e == ".avif" || e == ".svg" || e == ".bmp" || e == ".ico" || e == ".tiff" || e == ".psd" ||
+        e == ".pdf" || e == ".docx" || e == ".doc" || e == ".xlsx" || e == ".xls" || e == ".pptx" ||
+        e == ".ppt" || e == ".odt" || e == ".rtf" || e == ".mp3" || e == ".wav" || e == ".ogg" ||
+        e == ".flac" || e == ".aac" || e == ".m4a" || e == ".mp4" || e == ".mov" || e == ".avi" ||
+        e == ".mkv" || e == ".webm" || e == ".zip" || e == ".tar" || e == ".gz" || e == ".7z" ||
+        e == ".rar" || e == ".wasm" || e == ".blend" || e == ".fbx" || e == ".obj" || e == ".glb" ||
+        e == ".gltf" || e == ".stl"
+}
+
+pub fn is_high_noise_file(file_path: str) -> bool {
+    let p = ascii_lower(file_path.replace("\\", "/"))
+    p.ends_with(".log") || p.ends_with(".lock") || p.ends_with("package-lock.json") ||
+        p.ends_with("yarn.lock") || p.ends_with("pnpm-lock.yaml") || p.ends_with("cargo.lock") ||
+        p.ends_with(".min.js") || p.ends_with(".min.css") || p.ends_with(".map") ||
+        p.ends_with(".jsonl") || p.ends_with(".ndjson")
+}
+
+pub fn is_review_patch_file(file_path: str) -> bool {
+    let p = ascii_lower(file_path)
+    p.ends_with(".patch") || p.ends_with(".diff")
+}
+
+pub fn ext_of_path(file_path: str) -> str {
+    let last_dot: Option<u64> = .None
+    let last_sep = 0u64
+    let n = file_path.len()
+    for i in 0..n {
+        let ch = file_path.byte(i)
+        if ch == '/' || ch == '\\' { last_sep = i + 1u64; last_dot = .None }
+        else if ch == '.' { last_dot = .Some(i) }
+    }
+    let .Some(dot) = last_dot else { return "" }
+    if dot <= last_sep { return "" }
+    let slice: view str = file_path[dot..n]
+    ascii_lower(slice.to_owned())
+}
+
+pub fn file_type_matches(file_path: str, file_type: str) -> bool {
+    let ft = ascii_lower(file_type.trim())
+    if ft.is_empty() { return true }
+    let ext = ext_of_path(file_path)
+    if ft == "js" { return ext == ".js" || ext == ".mjs" || ext == ".cjs" || ext == ".jsx" }
+    if ft == "ts" { return ext == ".ts" || ext == ".tsx" || ext == ".mts" || ext == ".cts" }
+    if ft == "py" { return ext == ".py" || ext == ".pyi" }
+    if ft == "rs" || ft == "rust" { return ext == ".rs" }
+    if ft == "blood" { return ext == ".blood" }
+    if ft == "go" { return ext == ".go" }
+    if ft == "md" || ft == "markdown" { return ext == ".md" || ext == ".mdx" }
+    if ft == "json" { return ext == ".json" || ext == ".jsonc" }
+    if ft == "yaml" || ft == "yml" { return ext == ".yaml" || ext == ".yml" }
+    if ft == "toml" { return ext == ".toml" }
+    if ft == "sh" || ft == "shell" { return ext == ".sh" || ext == ".bash" || ext == ".zsh" }
+    if ft == "c" { return ext == ".c" || ext == ".h" }
+    if ft == "cpp" { return ext == ".cpp" || ext == ".cc" || ext == ".cxx" || ext == ".hpp" || ext == ".hh" }
+    ext == ".$ft" || ext == ft
+}

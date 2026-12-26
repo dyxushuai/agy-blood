@@ -1,0 +1,271 @@
+/// Secret redaction, sensitive file path detection, and fail-closed SSRF validation.
+namespace agy_core
+
+pub struct RedactResult {
+    pub text: str
+    pub count: u64
+}
+
+pub struct SensitiveMatch {
+    pub matched: bool
+    pub reason: str
+}
+
+/// Redacts common credential/token patterns from `text` using linear-time `pkg/regex` matchers.
+pub fn redact_secrets(text: str, enabled: bool) -> RedactResult {
+    if !enabled || text.is_empty() {
+        return RedactResult { text: text.clone(), count: 0u64 }
+    }
+    let patterns: [(str, str); 13] = [
+        ("-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----", "[REDACTED:PRIVATE_KEY]"),
+        ("sk-ant-[A-Za-z0-9_-]{20,}", "[REDACTED:ANTHROPIC_KEY]"),
+        ("sk-proj-[A-Za-z0-9_-]{20,}", "[REDACTED:OPENAI_KEY]"),
+        ("sk-[A-Za-z0-9]{24,}", "[REDACTED:API_KEY]"),
+        ("(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}", "[REDACTED:GITHUB_TOKEN]"),
+        ("github_pat_[A-Za-z0-9_]{30,}", "[REDACTED:GITHUB_PAT]"),
+        ("xox[baprs]-[A-Za-z0-9-]{20,}", "[REDACTED:SLACK_TOKEN]"),
+        ("AKIA[0-9A-Z]{16}", "[REDACTED:AWS_ACCESS_KEY]"),
+        ("AIza[0-9A-Za-z_-]{35}", "[REDACTED:GOOGLE_API_KEY]"),
+        ("(sk|rk|pk)_live_[0-9a-zA-Z]{16,}", "[REDACTED:STRIPE_KEY]"),
+        ("eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}", "[REDACTED:JWT]"),
+        ("Bearer\\s+[A-Za-z0-9._~+/-]{20,}=*", "Bearer [REDACTED:TOKEN]"),
+        ("(postgres|postgresql|mysql|mongodb|redis)://[^\\s:@/]+:[^\\s@/]+@", "[REDACTED:DB_URI]@"),
+    ]
+    let cur = text.clone()
+    let total = 0u64
+    for i in 0..patterns.len() {
+        let (pat, repl) = patterns[i]
+        let (next, hits) = replace_regex_all(cur, pat, repl)
+        if hits > 0u64 {
+            cur = next
+            total += hits
+        }
+    }
+    RedactResult { text: cur, count: total }
+}
+
+priv fn replace_regex_all(input: str, pat: str, repl: str) -> (str, u64) {
+    let compiled = try { regex.Matcher.compile(pat, regex.CompileOptions {})? } catch {
+        regex.Refused { .. } => return (input.clone(), 0u64),
+    }
+    let spans = regex.find_all(compiled, input)
+    if spans.len() == 0u64 { return (input.clone(), 0u64) }
+    let out = std.bytes.Bytes.with_capacity(input.len())
+    let cursor = 0u64
+    let raw: [u8] = input
+    for i in 0..spans.len() {
+        let sp = spans[i]
+        if sp.lo < cursor || sp.hi > raw.len() { continue }
+        out.push_bytes(raw[cursor..sp.lo])
+        out.push_str(repl)
+        cursor = sp.hi
+    }
+    if cursor < raw.len() {
+        out.push_bytes(raw[cursor..raw.len()])
+    }
+    (out.into_str_lossy(), spans.len())
+}
+
+/// Detects paths that commonly hold credentials, private keys, or secrets.
+pub fn detect_sensitive_file(file_path: str) -> SensitiveMatch {
+    let p = ascii_lower(file_path.replace("\\", "/"))
+    let base = path_basename(p)
+    if base == ".env" || (base.starts_with(".env.") && !base.ends_with(".example") && !base.ends_with(".sample") && !base.ends_with(".template")) {
+        return SensitiveMatch { matched: true, reason: "dotenv secret file" }
+    }
+    if base == "id_rsa" || base == "id_dsa" || base == "id_ecdsa" || base == "id_ed25519" {
+        return SensitiveMatch { matched: true, reason: "SSH private key" }
+    }
+    if base.ends_with(".pem") || base.ends_with(".key") || base.ends_with(".p12") || base.ends_with(".pfx") || base.ends_with(".keystore") {
+        return SensitiveMatch { matched: true, reason: "key or certificate material" }
+    }
+    if base == "credentials.json" || base == "credentials" || base == ".netrc" || base == ".npmrc" || base == ".pypirc" || base == ".pgpass" || base == "secrets.yaml" || base == "secrets.yml" || base == "secrets.json" || base == "kubeconfig" || base == "ddns.env" {
+        return SensitiveMatch { matched: true, reason: "credentials store" }
+    }
+    if p.contains("/.ssh/") || p.contains("/.aws/credentials") || p.contains("/.gnupg/") || p.contains("/.kube/config") {
+        return SensitiveMatch { matched: true, reason: "sensitive user config path" }
+    }
+    SensitiveMatch { matched: false, reason: "" }
+}
+
+priv fn path_basename(p: str) -> str {
+    let parts = p.split("/")
+    if parts.is_empty() { return p.clone() }
+    parts[parts.len() - 1u64].clone()
+}
+
+/// Returns true if a hostname is unconditionally blocked for SSRF protection.
+pub fn is_blocked_hostname(hostname: str) -> bool {
+    let h = ascii_lower(hostname.trim())
+    while h.ends_with(".") {
+        let trimmed: view str = h[0..(h.len() - 1u64)]
+        h = trimmed.to_owned()
+    }
+    if h.is_empty() { return true }
+    if h == "localhost" || h == "localhost.localdomain" || h == "ip6-localhost" || h == "ip6-loopback" || h == "metadata.google.internal" || h == "metadata.goog" || h == "metadata" {
+        return true
+    }
+    h.ends_with(".localhost") || h.ends_with(".local") || h.ends_with(".localdomain") || h.ends_with(".internal")
+}
+
+/// Strict dotted-quad IPv4 parser rejecting leading zeros and out-of-range octets.
+pub fn parse_ipv4(ip: str) -> Option<[u8; 4]> {
+    let parts = ip.trim().split(".")
+    if parts.len() != 4u64 { return .None }
+    let out: [u8; 4] = [0u8; 4]
+    for i in 0..4u64 {
+        let seg = parts[i]
+        if seg.is_empty() || seg.len() > 3u64 { return .None }
+        if seg.len() > 1u64 && seg.starts_with("0") { return .None }
+        let val = try { std.num.parse_u64(seg)? } catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+        if val > 255u64 { return .None }
+        out[i] = val.to_u8()
+    }
+    .Some(out)
+}
+
+pub fn is_private_ipv4_bytes(b: [u8; 4]) -> bool {
+    let a = b[0].to_u64()
+    let c = b[1].to_u64()
+    let d = b[2].to_u64()
+    if a == 0u64 || a == 10u64 || a == 127u64 { return true }
+    if a == 100u64 && c >= 64u64 && c <= 127u64 { return true }
+    if a == 169u64 && c == 254u64 { return true }
+    if a == 172u64 && c >= 16u64 && c <= 31u64 { return true }
+    if a == 192u64 && c == 0u64 && (d == 0u64 || d == 2u64) { return true }
+    if a == 192u64 && c == 88u64 && d == 99u64 { return true }
+    if a == 192u64 && c == 168u64 { return true }
+    if a == 198u64 && (c == 18u64 || c == 19u64) { return true }
+    if a == 198u64 && c == 51u64 && d == 100u64 { return true }
+    if a == 203u64 && c == 0u64 && d == 113u64 { return true }
+    a >= 224u64
+}
+
+/// Parses an IPv6 literal (with optional brackets, `%zone`, `::`, and embedded IPv4) into 16 bytes.
+pub fn parse_ipv6(raw_ip: str) -> Option<[u8; 16]> {
+    let ip = raw_ip.trim()
+    if ip.starts_with("[") && ip.ends_with("]") && ip.len() >= 2u64 {
+        let inner: view str = ip[1..(ip.len() - 1u64)]
+        ip = inner.to_owned()
+    }
+    if (try { ip.find("%")? }) is .Ok(z) {
+        let pre: view str = ip[0..z]
+        ip = pre.to_owned()
+    }
+    if !ip.contains(":") { return .None }
+    let last_colon = 0u64
+    let found_colon = false
+    for i in 0..ip.len() {
+        if ip.byte(i) == ':' { last_colon = i; found_colon = true }
+    }
+    if !found_colon { return .None }
+    let tail_v: view str = ip[(last_colon + 1u64)..ip.len()]
+    if tail_v.contains(".") {
+        let .Some(v4) = parse_ipv4(tail_v.to_owned()) else { return .None }
+        let hi = ((v4[0].to_u64() << 8u64) | v4[1].to_u64())
+        let lo = ((v4[2].to_u64() << 8u64) | v4[3].to_u64())
+        let prefix: view str = ip[0..(last_colon + 1u64)]
+        ip = "${prefix}${hex_u16(hi)}:${hex_u16(lo)}"
+    }
+    let dbl = ip.split("::")
+    if dbl.len() > 2u64 { return .None }
+    let groups: Vec<u64> = []
+    if dbl.len() == 2u64 {
+        let .Some(left) = parse_ipv6_side(dbl[0]) else { return .None }
+        let .Some(right) = parse_ipv6_side(dbl[1]) else { return .None }
+        if left.len() + right.len() >= 8u64 { return .None }
+        let missing = 8u64 - (left.len() + right.len())
+        for g in left { groups.push(g) }
+        for _ in 0..missing { groups.push(0u64) }
+        for g in right { groups.push(g) }
+    } else {
+        let .Some(all) = parse_ipv6_side(dbl[0]) else { return .None }
+        if all.len() != 8u64 { return .None }
+        groups = all
+    }
+    let out: [u8; 16] = [0u8; 16]
+    for i in 0..8u64 {
+        out[(i * 2u64)] = ((groups[i] >> 8u64) & 0xffu64).to_u8()
+        out[(i * 2u64) + 1u64] = (groups[i] & 0xffu64).to_u8()
+    }
+    .Some(out)
+}
+
+priv fn hex_u16(v: u64) -> str {
+    let digits = "0123456789abcdef"
+    let b = std.bytes.Bytes.with_capacity(4u64)
+    b.push_byte(digits.byte((v >> 12u64) & 0xfu64))
+    b.push_byte(digits.byte((v >> 8u64) & 0xfu64))
+    b.push_byte(digits.byte((v >> 4u64) & 0xfu64))
+    b.push_byte(digits.byte(v & 0xfu64))
+    b.into_str_lossy()
+}
+
+priv fn parse_ipv6_side(side: str) -> Option<Vec<u64>> {
+    if side.is_empty() { return .Some([]) }
+    let segs = side.split(":")
+    let out: Vec<u64> = []
+    for seg in segs {
+        if seg.is_empty() || seg.len() > 4u64 { return .None }
+        let acc = 0u64
+        for i in 0..seg.len() {
+            let .Some(n) = std.enc.hex_nibble(seg.byte(i)) else { return .None }
+            acc = (acc << 4u64) | n.to_u64()
+        }
+        out.push(acc)
+    }
+    .Some(out)
+}
+
+/// Fail-closed check: returns true for private, loopback, link-local, metadata, multicast, reserved, or invalid IPs.
+pub fn is_private_or_reserved_ip(raw_ip: str) -> bool {
+    let cleaned = raw_ip.trim()
+    if cleaned.is_empty() { return true }
+    if parse_ipv4(cleaned) is .Some(v4) { return is_private_ipv4_bytes(v4) }
+    let .Some(v6) = parse_ipv6(cleaned) else { return true }
+    let first15_zero = true
+    for i in 0..15u64 { if v6[i] != 0u8 { first15_zero = false } }
+    if first15_zero && (v6[15] == 0u8 || v6[15] == 1u8) { return true }
+    let first10_zero = true
+    for i in 0..10u64 { if v6[i] != 0u8 { first10_zero = false } }
+    if first10_zero && v6[10] == 0xffu8 && v6[11] == 0xffu8 {
+        return is_private_ipv4_bytes([v6[12], v6[13], v6[14], v6[15]])
+    }
+    let first12_zero = true
+    for i in 0..12u64 { if v6[i] != 0u8 { first12_zero = false } }
+    if first12_zero { return true }
+    if v6[0] == 0x00u8 && v6[1] == 0x64u8 && v6[2] == 0xffu8 && v6[3] == 0x9bu8 {
+        if v6[4] == 0u8 && v6[5] == 1u8 { return true }
+        return is_private_ipv4_bytes([v6[12], v6[13], v6[14], v6[15]])
+    }
+    if v6[0] == 0x00u8 { return true }
+    if v6[0] == 0x20u8 && v6[1] == 0x02u8 {
+        return is_private_ipv4_bytes([v6[2], v6[3], v6[4], v6[5]])
+    }
+    if (v6[0] & 0xfeu8) == 0xfcu8 || v6[0] == 0xfeu8 || v6[0] == 0xffu8 { return true }
+    if v6[0] == 0x20u8 && v6[1] == 0x01u8 && v6[2] == 0x00u8 && v6[3] == 0x00u8 { return true }
+    if v6[0] == 0x20u8 && v6[1] == 0x01u8 && v6[2] == 0x0du8 && v6[3] == 0xb8u8 { return true }
+    false
+}
+
+/// Validates a URL syntax & hostname against SSRF policy (before DNS resolution).
+pub fn validate_url_syntax(raw_url: str, allow_private: bool) -> Result<str, str> {
+    let parsed = try { std.url.parse(raw_url.trim())? } catch { _ => return .Err("Invalid URL: $raw_url") }
+    let scheme = ascii_lower(parsed.scheme)
+    if scheme != "http" && scheme != "https" {
+        return .Err("Blocked URL protocol '$scheme': only http and https are allowed")
+    }
+    let host = parsed.host
+    if host.is_empty() { return .Err("URL missing host: $raw_url") }
+    if !allow_private {
+        if is_blocked_hostname(host) {
+            return .Err("Blocked private/internal hostname: $host")
+        }
+        if parse_ipv4(host) is .Some(_) || parse_ipv6(host) is .Some(_) {
+            if is_private_or_reserved_ip(host) {
+                return .Err("Blocked private/reserved IP: $host")
+            }
+        }
+    }
+    .Ok(host)
+}

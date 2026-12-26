@@ -1,0 +1,232 @@
+/// Antigravity and Claude Code bridge hook payload parsing, ID resolution, and output encoding.
+namespace agy_core
+
+@derive(Copy, Eq, Show)
+pub enum HookProtocol {
+    Antigravity
+    ClaudeBridge
+}
+
+pub struct HookPayloadMeta {
+    pub protocol: HookProtocol
+    pub event_name: str
+    pub session_id: str
+    pub direct_conv_id: str
+    pub cwd: str
+    pub is_subagent: bool
+    pub tool_name: str
+    pub transcript_path: str
+    pub raw_json: str
+}
+
+/// Resolves the canonical session ID from a hook JSON object and environment fallback.
+pub fn resolve_session_id(root: std.json.DocNode, env_root: str, env_parent: str, env_conv: str) -> str {
+    let keys: [str; 8] = [
+        "rootConversationId",
+        "root_conversation_id",
+        "parentConversationId",
+        "parent_conversation_id",
+        "conversationId",
+        "conversation_id",
+        "sessionId",
+        "session_id",
+    ]
+    for i in 0..keys.len() {
+        if find_str_nested(root, keys[i]) is .Some(v) && !v.is_empty() { return v }
+    }
+    if !env_root.trim().is_empty() { return env_root.trim() }
+    if !env_parent.trim().is_empty() { return env_parent.trim() }
+    if !env_conv.trim().is_empty() { return env_conv.trim() }
+    "default"
+}
+
+/// Resolves the direct conversation ID (preferring conversationId over rootConversationId).
+pub fn resolve_direct_conv_id(root: std.json.DocNode, env_conv: str) -> str {
+    let keys: [str; 4] = ["conversationId", "conversation_id", "sessionId", "session_id"]
+    for i in 0..keys.len() {
+        if find_str_nested(root, keys[i]) is .Some(v) && !v.is_empty() { return v }
+    }
+    if !env_conv.trim().is_empty() { return env_conv.trim() }
+    "default"
+}
+
+/// Looks up a trimmed string field at top level or inside `common`/`metadata`.
+pub fn find_str_nested(root: std.json.DocNode, key: str) -> Option<str> {
+    if root.get(key) is .Some(n) && n.as_str() is .Some(s) {
+        let t = s.trim()
+        if !t.is_empty() { return .Some(t) }
+    }
+    if root.get("common") is .Some(c) && c.is_object() {
+        if c.get(key) is .Some(n) && n.as_str() is .Some(s) {
+            let t = s.trim()
+            if !t.is_empty() { return .Some(t) }
+        }
+    }
+    if root.get("metadata") is .Some(m) && m.is_object() {
+        if m.get(key) is .Some(n) && n.as_str() is .Some(s) {
+            let t = s.trim()
+            if !t.is_empty() { return .Some(t) }
+        }
+    }
+    .None
+}
+
+/// Detects whether a hook payload or environment represents a subagent or swarm worker.
+pub fn is_subagent_payload(root: std.json.DocNode, env_parent: str, env_subagent: str, env_swarm: str) -> bool {
+    if !env_parent.trim().is_empty() { return true }
+    let es = ascii_lower(env_subagent.trim())
+    if es == "1" || es == "true" { return true }
+    let ew = ascii_lower(env_swarm.trim())
+    if ew == "1" || ew == "true" { return true }
+    let bags: [Option<std.json.DocNode>; 3] = [.Some(root), root.get("common"), root.get("metadata")]
+    for i in 0..bags.len() {
+        let .Some(bag) = bags[i] else { continue }
+        if !bag.is_object() { continue }
+        if is_true_field(bag, "subagent") || is_true_field(bag, "isSubagent") || is_true_field(bag, "is_subagent") ||
+            is_true_field(bag, "swarmWorker") || is_true_field(bag, "isSwarmWorker") || is_true_field(bag, "is_swarm_worker") {
+            return true
+        }
+        if bag.get("subagentId") is .Some(n) && n.as_str() is .Some(s) && !s.trim().is_empty() { return true }
+        if bag.get("parentConversationId") is .Some(n) && n.as_str() is .Some(s) && !s.trim().is_empty() { return true }
+        if bag.get("parent_conversation_id") is .Some(n) && n.as_str() is .Some(s) && !s.trim().is_empty() { return true }
+        if bag.get("nestingDepth") is .Some(n) && n.as_u64() is .Some(d) && d > 0u64 { return true }
+    }
+    false
+}
+
+priv fn is_true_field(obj: std.json.DocNode, key: str) -> bool {
+    obj.get(key) is .Some(n) && n.as_bool() is .Some(b) && b
+}
+
+/// Detects Claude Code bridge protocol payload shape.
+pub fn detect_hook_protocol(root: std.json.DocNode, env_proto: str) -> HookProtocol {
+    if ascii_lower(env_proto.trim()) == "claude-code" { return .ClaudeBridge }
+    if root.get("hook_event_name") is .Some(n) && n.as_str() is .Some(s) && !s.is_empty() {
+        return .ClaudeBridge
+    }
+    .Antigravity
+}
+
+/// Encodes a SessionStart inject message matching Antigravity or Claude Code bridge schema.
+pub fn encode_session_start_output(proto: HookProtocol, text: str) -> str {
+    if text.trim().is_empty() { return "{}" }
+    let out = std.bytes.Bytes.new()
+    match proto {
+        .ClaudeBridge => {
+            out.push_str("{\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":")
+            std.json.push_str(mut out, text)
+            out.push_str("}}")
+        }
+        .Antigravity => {
+            out.push_str("{\"injectSteps\":[{\"systemMessage\":{\"systemMessage\":")
+            std.json.push_str(mut out, text)
+            out.push_str("}}]}")
+        }
+    }
+    out.into_str_lossy()
+}
+
+/// Encodes a PreToolUse allow verdict.
+pub fn encode_pre_tool_allow(proto: HookProtocol) -> str {
+    match proto {
+        .ClaudeBridge => "{}",
+        .Antigravity => "{\"decision\":\"allow\"}",
+    }
+}
+
+/// Encodes a PreToolUse deny verdict with reason.
+pub fn encode_pre_tool_deny(proto: HookProtocol, reason: str) -> str {
+    let out = std.bytes.Bytes.new()
+    match proto {
+        .ClaudeBridge => {
+            out.push_str("{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":")
+            std.json.push_str(mut out, reason)
+            out.push_str("}}")
+        }
+        .Antigravity => {
+            out.push_str("{\"decision\":\"deny\",\"reason\":")
+            std.json.push_str(mut out, reason)
+            out.push_str("}")
+        }
+    }
+    out.into_str_lossy()
+}
+
+/// Encodes a PreToolUse command overwrite verdict (`CommandLine`).
+pub fn encode_pre_tool_overwrite_cmd(proto: HookProtocol, new_cmd: str) -> str {
+    let out = std.bytes.Bytes.new()
+    match proto {
+        .ClaudeBridge => {
+            out.push_str("{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"updatedInput\":{\"command\":")
+            std.json.push_str(mut out, new_cmd)
+            out.push_str("}}}")
+        }
+        .Antigravity => {
+            out.push_str("{\"decision\":\"allow\",\"overwrite\":{\"CommandLine\":")
+            std.json.push_str(mut out, new_cmd)
+            out.push_str("}}")
+        }
+    }
+    out.into_str_lossy()
+}
+
+/// Encodes the one-shot post-compact anchor step (strictly omitting `metadata` to avoid
+/// Antigravity host #1394/#1845 map<string, string> panics).
+pub fn encode_pre_invocation_anchor(anchor_text: str) -> str {
+    if anchor_text.trim().is_empty() { return "{}" }
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"injectSteps\":[{\"systemMessage\":{\"systemMessage\":")
+    std.json.push_str(mut out, anchor_text)
+    out.push_str("}}]}")
+    out.into_str_lossy()
+}
+
+/// Builds the bounded `[agy-dart post-compact anchor]` text (`<= max_bytes`).
+pub fn build_post_compact_anchor(
+    session_id: str,
+    modified_files: [str],
+    last_test_summary: str,
+    last_build_summary: str,
+    max_bytes: u64,
+) -> str {
+    let safe_max = if max_bytes < 400u64 { 400u64 } else if max_bytes > 3000u64 { 3000u64 } else { max_bytes }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[agy-dart post-compact anchor]\n")
+    if !modified_files.is_empty() {
+        out.push_str("- Modified files: ")
+        let limit = if modified_files.len() > 8u64 { 8u64 } else { modified_files.len() }
+        for i in 0..limit {
+            if i > 0u64 { out.push_str(", ") }
+            out.push_str(truncate_utf8_bytes(modified_files[i], 96u64))
+        }
+        if modified_files.len() > limit {
+            out.push_str(" (+${modified_files.len() - limit} more)")
+        }
+        out.push_byte('\n')
+    }
+    if !last_test_summary.trim().is_empty() {
+        out.push_str("- Last test: ${truncate_utf8_bytes(last_test_summary.trim(), 160u64)}\n")
+    }
+    if !last_build_summary.trim().is_empty() {
+        out.push_str("- Last build: ${truncate_utf8_bytes(last_build_summary.trim(), 160u64)}\n")
+    }
+    let safe_sid = sanitize_anchor_session_id(session_id)
+    if !safe_sid.is_empty() {
+        out.push_str("Call ctx_resume({ sessionId: \"${safe_sid}\" }) if full checkpoint/FTS5 handles are needed.")
+    } else {
+        out.push_str("Call ctx_resume({}) if full checkpoint/FTS5 handles are needed.")
+    }
+    truncate_utf8_bytes(out.into_str_lossy(), safe_max)
+}
+
+priv fn sanitize_anchor_session_id(sid: str) -> str {
+    let t = sid.trim()
+    if t.is_empty() || t.len() > 128u64 || t == "default" || t == "all" || t.contains("..") { return "" }
+    for i in 0..t.len() {
+        let b = t.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') ||
+            b == '.' || b == '_' || b == '-'
+        if !ok { return "" }
+    }
+    t
+}

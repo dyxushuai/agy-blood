@@ -1,0 +1,99 @@
+namespace agy_store
+
+test "store index, dedup, hybrid FTS5 + trigram + CJK search, expand" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("agy-store-fts")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let db_path = std.path.join(td.path(), "ctx.db")
+        let s = Store.open(db_path, false)?
+        defer Store.close(move s)
+        let r1 = s.index_content(IndexRequest {
+            session_id: "sess-1",
+            worktree: "/repo",
+            agent: "agy",
+            kind: "doc",
+            label: "guide.md",
+            content: "Rust async executor optimization with work stealing scheduler.\n\n配置路由器防火墙转发规则使用 HAProxy 替代 DNAT。\n",
+        })?
+        assert !r1.deduped
+        assert r1.chunk_count >= 1u64
+
+        // Duplicate content in same session deduplicates by SHA-256
+        let r2 = s.index_content(IndexRequest {
+            session_id: "sess-1",
+            worktree: "/repo",
+            agent: "agy",
+            kind: "doc",
+            label: "guide-copy.md",
+            content: "Rust async executor optimization with work stealing scheduler.\n\n配置路由器防火墙转发规则使用 HAProxy 替代 DNAT。\n",
+        })?
+        assert r2.deduped
+        assert r2.source_id == r1.source_id
+
+        let h_fts = s.search("executor", "session", "sess-1", "/repo", "", 5u64, 0u64)?
+        assert !h_fts.is_empty()
+        assert h_fts[0].source_id == r1.source_id
+
+        // Pure-Blood trigram substring hit
+        let h_tri = s.search("aproxy", "session", "sess-1", "/repo", "", 5u64, 0u64)?
+        assert !h_tri.is_empty()
+
+        // 2-char CJK fallback hit
+        let h_cjk = s.search("路由", "session", "sess-1", "/repo", "", 5u64, 0u64)?
+        assert !h_cjk.is_empty()
+
+        let (expanded, next_off) = s.expand_chunk(r1.source_id, 0i64, 1i64, 0u64, 32u64)?
+        assert !expanded.is_empty()
+        assert next_off is .Some
+    }
+}
+
+test "store reads, gzip snapshot roundtrip, checkpoints, stats, purge" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("agy-store-reads")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let db_path = std.path.join(td.path(), "ctx.db")
+        let s = Store.open(db_path, false)?
+        defer Store.close(move s)
+        s.upsert_file_read(FileReadRecord {
+            session_id: "s1",
+            file_path: "/repo/a.blood",
+            start_line: 1i64,
+            end_line: 100i64,
+            mtime_ns: 12345i64,
+            file_size: 9000i64,
+            ctime_ns: 12345i64,
+            ino: 77i64,
+            byte_est: 9000i64,
+            read_ts: now_ms(),
+            bypass_armed: false,
+            read_step: 1i64,
+            read_turn_seq: 1i64,
+            read_context_tokens: 1000i64,
+        })?
+        let got = s.find_file_read("s1", "/repo/a.blood", 1i64, 100i64)?
+        assert got is .Some
+        s.save_snapshot("s1", "/repo/a.blood", 1i64, 100i64, "hello snapshot world\nline 2\n", 12345i64, 77i64)?
+        let snap = s.load_snapshot("s1", "/repo/a.blood", 1i64, 100i64)?
+        assert snap == .Some("hello snapshot world\nline 2\n")
+        s.invalidate_file_reads("s1", "/repo/a.blood")?
+        assert s.find_file_read("s1", "/repo/a.blood", 1i64, 100i64)? is .None
+
+        let seq = s.record_event(EventRecord {
+            session_id: "s1",
+            worktree: "/repo",
+            kind: "exec",
+            tool: "ctx_execute",
+            body: "summary",
+            sandbox_bytes: 50000i64,
+            returned_bytes: 1000i64,
+        })?
+        assert seq > 0i64
+        let st = s.stats("s1")?
+        assert st.saved_bytes == 49000i64
+        let purged = s.purge("session", "s1", "/repo", 14i64, false)?
+        assert purged >= 1i64
+        let st2 = s.stats("s1")?
+        assert st2.events == 0i64
+    }
+}

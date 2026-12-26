@@ -1,0 +1,113 @@
+/// Large JSON structural summarizer and array crusher for >16 KB tool outputs.
+namespace agy_core
+
+pub fn is_json_like(text: str) -> bool {
+    let t = text.trim()
+    if t.len() < 2u64 { return false }
+    let first = t.byte(0u64)
+    let last = t.byte(t.len() - 1u64)
+    (first == '{' && last == '}') || (first == '[' && last == ']')
+}
+
+/// Summarizes large JSON payloads by collapsing repeated array items and long strings while
+/// preserving schema shape, keys, counts, and error/status fields within `max_bytes`.
+pub fn smart_crush_json(raw: str, max_bytes: u64) -> str {
+    let t = raw.trim()
+    if t.len() <= max_bytes { return t }
+    let parsed = try { std.json.Doc.parse(t)? } catch {
+        std.json.Bad { .. } => return truncate_utf8_bytes(t, max_bytes),
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[json summary: ${t.len()} bytes]\n")
+    crush_node(parsed.root(), 0u64, 4u64, mut out, max_bytes)
+    truncate_utf8_bytes(out.into_str_lossy(), max_bytes)
+}
+
+priv fn indent_into(depth: u64, mut out: std.bytes.Bytes) {
+    let cap = if depth > 6u64 { 6u64 } else { depth }
+    for _ in 0..cap { out.push_str("  ") }
+}
+
+priv fn crush_node(
+    node: std.json.DocNode,
+    depth: u64,
+    max_depth: u64,
+    mut out: std.bytes.Bytes,
+    max_bytes: u64,
+) {
+    if out.len() + 64u64 >= max_bytes { return }
+    if node.is_object() {
+        let total_keys = node.len()
+        if depth >= max_depth {
+            out.push_str("{... ${total_keys} keys}")
+            return
+        }
+        out.push_str("{\n")
+        let it = node.fields()
+        let shown = 0u64
+        loop {
+            let .Some(field) = it.next(node) else { break }
+            let k = field.key_str()
+            if out.len() + 80u64 >= max_bytes || shown >= 24u64 {
+                indent_into(depth + 1u64, mut out)
+                out.push_str("... (+${total_keys - shown} keys)\n")
+                break
+            }
+            indent_into(depth + 1u64, mut out)
+            out.push_str("\"$k\": ")
+            if node.get(k) is .Some(child) {
+                crush_node(child, depth + 1u64, max_depth, mut out, max_bytes)
+            } else {
+                out.push_str("null")
+            }
+            out.push_byte('\n')
+            shown += 1u64
+        }
+        indent_into(depth, mut out)
+        out.push_byte('}')
+        return
+    }
+    if node.is_array() {
+        let n = node.len()
+        if n == 0u64 { out.push_str("[]"); return }
+        if depth >= max_depth {
+            out.push_str("[... ${n} items]")
+            return
+        }
+        out.push_str("[ // ${n} items\n")
+        let limit = if n > 3u64 { 3u64 } else { n }
+        for i in 0..limit {
+            if out.len() + 80u64 >= max_bytes { break }
+            indent_into(depth + 1u64, mut out)
+            if node.at(i) is .Some(el) {
+                crush_node(el, depth + 1u64, max_depth, mut out, max_bytes)
+            }
+            out.push_byte('\n')
+        }
+        if n > limit {
+            indent_into(depth + 1u64, mut out)
+            out.push_str("... (+${n - limit} more items)\n")
+        }
+        indent_into(depth, mut out)
+        out.push_byte(']')
+        return
+    }
+    if node.as_str() is .Some(s) {
+        let preview = truncate_with_suffix(s, 120u64, "...")
+        std.json.push_str(mut out, preview)
+        return
+    }
+    if node.as_bool() is .Some(b) {
+        out.push_str(if b { "true" } else { "false" })
+        return
+    }
+    if node.as_i64() is .Some(v) {
+        out.push_i64(v)
+        return
+    }
+    if node.as_f64() is .Some(v) {
+        out.push_str(std.text.show(v))
+        return
+    }
+    out.push_str("null")
+}

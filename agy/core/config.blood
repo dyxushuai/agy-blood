@@ -1,0 +1,278 @@
+/// Unified configuration model for agy-blood (`~/.agy-blood/config.json` + env overrides).
+namespace agy_core
+
+@derive(Copy, Eq, Show)
+pub enum ConfigSource {
+    Default
+    File
+    Env
+}
+
+@derive(Copy, Eq, Show)
+pub enum ReadGuardMode {
+    Soft
+    Strict
+    Off
+}
+
+@derive(Copy, Eq, Show)
+pub enum SensitiveGuardMode {
+    Off
+    Warn
+    Deny
+}
+
+@derive(Copy, Eq, Show)
+pub enum ToolLoadingMode {
+    FastEager
+    Lazy
+    Eager
+}
+
+pub struct Config {
+    pub db_path: str = ""
+    pub default_cwd: str = ""
+    pub stable_prefix_only: bool = false
+    pub subagent_include_git: bool = false
+    pub repo_hubs: bool = true
+    pub read_hook: bool = true
+    pub read_guard_mode: ReadGuardMode = .Soft
+    pub read_guard_head_overwrite: bool = false
+    pub read_dedup: bool = true
+    pub read_dedup_max_steps: u64 = 40u64
+    pub read_dedup_max_turns: u64 = 12u64
+    pub read_dedup_max_delta_tokens: u64 = 50000u64
+    pub read_dedup_min_bytes: u64 = 4096u64
+    pub diff_read: bool = false
+    pub diff_read_max_turns: u64 = 12u64
+    pub diff_read_max_age_ms: u64 = 900000u64
+    pub max_read_bytes: u64 = 46080u64
+    pub inline_outline_max_bytes: u64 = 524288u64
+    pub noise_max_read_bytes: u64 = 16384u64
+    pub review_max_read_bytes: u64 = 131072u64
+    pub shell_dump_max_bytes: u64 = 16384u64
+    pub max_line_range: u64 = 800u64
+    pub max_output_bytes: u64 = 8100u64
+    pub exec_timeout_ms: u64 = 120000u64
+    pub exec_env_allowlist: Vec<str> = []
+    pub exempt_extensions: Vec<str> = []
+    pub exempt_paths: Vec<str> = []
+    pub cli_filter: bool = true
+    pub cli_filter_async_bypass_ms: u64 = 2000u64
+    pub outline_db: bool = true
+    pub cache_watch: bool = true
+    pub post_compact_auto_inject: bool = true
+    pub post_compact_anchor_max_bytes: u64 = 1500u64
+    pub high_reasoning_soft_compact_ratio: f64 = 0.50
+    pub window_tokens: u64 = 200000u64
+    pub warn_tokens: u64 = 130000u64
+    pub critical_tokens: u64 = 160000u64
+    pub secret_redaction: bool = true
+    pub sensitive_file_guard: SensitiveGuardMode = .Off
+    pub allow_private_urls: bool = false
+    pub safety_audit: bool = true
+    pub safety_window_hours: u64 = 5u64
+    pub safety_precheck_warn_count: u64 = 3500u64
+    pub safety_precheck_limit: u64 = 4400u64
+    pub safety_log_paths: Vec<str> = []
+    pub tool_loading: ToolLoadingMode = .FastEager
+    pub parse_error: Option<str> = .None
+}
+
+pub fn Config.default() -> Config {
+    Config {}
+}
+
+pub fn parse_bool_flag(raw: str) -> Option<bool> {
+    let s = ascii_lower(raw.trim())
+    if s == "1" || s == "true" || s == "yes" || s == "on" { return .Some(true) }
+    if s == "0" || s == "false" || s == "no" || s == "off" { return .Some(false) }
+    .None
+}
+
+pub fn parse_read_guard_mode(raw: str) -> Option<ReadGuardMode> {
+    let s = ascii_lower(raw.trim())
+    if s == "soft" || s == "2-strike" || s == "warn" || s == "balanced" { return .Some(.Soft) }
+    if s == "strict" || s == "hard" || s == "deny" || s == "block" { return .Some(.Strict) }
+    if s == "off" || s == "disabled" || s == "none" || s == "0" || s == "false" { return .Some(.Off) }
+    .None
+}
+
+pub fn parse_sensitive_guard_mode(raw: str) -> Option<SensitiveGuardMode> {
+    let s = ascii_lower(raw.trim())
+    if s == "deny" || s == "block" || s == "strict" { return .Some(.Deny) }
+    if s == "warn" || s == "1" || s == "true" || s == "remind" { return .Some(.Warn) }
+    if s == "off" || s == "0" || s == "false" || s == "none" { return .Some(.Off) }
+    .None
+}
+
+pub fn parse_tool_loading_mode(raw: str) -> Option<ToolLoadingMode> {
+    let s = ascii_lower(raw.trim())
+    if s == "fast-eager" || s == "fast_eager" || s == "fasteager" || s == "hybrid" || s == "default" {
+        return .Some(.FastEager)
+    }
+    if s == "lazy" || s == "on-demand" || s == "ondemand" { return .Some(.Lazy) }
+    if s == "eager" || s == "all-eager" || s == "alleager" || s == "all" { return .Some(.Eager) }
+    .None
+}
+
+pub fn ReadGuardMode.to_str(m: ReadGuardMode) -> str {
+    match m { .Soft => "soft", .Strict => "strict", .Off => "off" }
+}
+
+pub fn SensitiveGuardMode.to_str(m: SensitiveGuardMode) -> str {
+    match m { .Off => "off", .Warn => "warn", .Deny => "deny" }
+}
+
+pub fn ToolLoadingMode.to_str(m: ToolLoadingMode) -> str {
+    match m { .FastEager => "fast-eager", .Lazy => "lazy", .Eager => "eager" }
+}
+
+/// Applies JSON config text over `cfg`. Malformed JSON records `parse_error` and fails open.
+pub fn Config.apply_json(mut cfg: Config, json_text: str) {
+    let clean = if json_text.starts_with("\u{FEFF}") {
+        let tail: view str = json_text[3..json_text.len()]
+        tail.to_owned()
+    } else {
+        json_text.clone()
+    }
+    let parsed = try { std.json.Doc.parse(clean.trim())? } catch {
+        std.json.Bad { .. } => {
+            cfg.parse_error = .Some("malformed config.json")
+            return
+        }
+    }
+    let root = parsed.root()
+    if !root.is_object() {
+        cfg.parse_error = .Some("config.json root must be an object")
+        return
+    }
+    if root.get("dbPath") is .Some(n) && n.as_str() is .Some(v) && !v.trim().is_empty() { cfg.db_path = v.trim() }
+    if root.get("defaultCwd") is .Some(n) && n.as_str() is .Some(v) && !v.trim().is_empty() { cfg.default_cwd = v.trim() }
+    if root.get("stablePrefixOnly") is .Some(n) && n.as_bool() is .Some(v) { cfg.stable_prefix_only = v }
+    if root.get("subagentIncludeGit") is .Some(n) && n.as_bool() is .Some(v) { cfg.subagent_include_git = v }
+    if root.get("repoHubs") is .Some(n) && n.as_bool() is .Some(v) { cfg.repo_hubs = v }
+    if root.get("readHook") is .Some(n) && n.as_bool() is .Some(v) { cfg.read_hook = v }
+    if root.get("readGuardMode") is .Some(n) && n.as_str() is .Some(v) && parse_read_guard_mode(v) is .Some(m) { cfg.read_guard_mode = m }
+    if root.get("readGuardHeadOverwrite") is .Some(n) && n.as_bool() is .Some(v) { cfg.read_guard_head_overwrite = v }
+    if root.get("readDedup") is .Some(n) && n.as_bool() is .Some(v) { cfg.read_dedup = v }
+    if root.get("readDedupMaxSteps") is .Some(n) && n.as_u64() is .Some(v) && v > 0u64 { cfg.read_dedup_max_steps = v }
+    if root.get("readDedupMaxTurns") is .Some(n) && n.as_u64() is .Some(v) && v > 0u64 { cfg.read_dedup_max_turns = v }
+    if root.get("readDedupMaxDeltaTokens") is .Some(n) && n.as_u64() is .Some(v) && v > 0u64 { cfg.read_dedup_max_delta_tokens = v }
+    if root.get("readDedupMinBytes") is .Some(n) && n.as_u64() is .Some(v) { cfg.read_dedup_min_bytes = v }
+    if root.get("diffRead") is .Some(n) && n.as_bool() is .Some(v) { cfg.diff_read = v }
+    if root.get("maxReadBytes") is .Some(n) && n.as_u64() is .Some(v) && v >= 1024u64 { cfg.max_read_bytes = v }
+    if root.get("noiseMaxReadBytes") is .Some(n) && n.as_u64() is .Some(v) && v >= 1024u64 { cfg.noise_max_read_bytes = v }
+    if root.get("reviewMaxReadBytes") is .Some(n) && n.as_u64() is .Some(v) && v >= 1024u64 { cfg.review_max_read_bytes = v }
+    if root.get("shellDumpMaxBytes") is .Some(n) && n.as_u64() is .Some(v) && v >= 1024u64 { cfg.shell_dump_max_bytes = v }
+    if root.get("maxLineRange") is .Some(n) && n.as_u64() is .Some(v) && v >= 10u64 { cfg.max_line_range = v }
+    if root.get("maxOutputBytes") is .Some(n) && n.as_u64() is .Some(v) && v >= 512u64 { cfg.max_output_bytes = v }
+    if root.get("execTimeoutMs") is .Some(n) && n.as_u64() is .Some(v) && v >= 1000u64 { cfg.exec_timeout_ms = v }
+    if root.get("cliFilter") is .Some(n) && n.as_bool() is .Some(v) { cfg.cli_filter = v }
+    if root.get("cliFilterAsyncBypassMs") is .Some(n) && n.as_u64() is .Some(v) { cfg.cli_filter_async_bypass_ms = v }
+    if root.get("outlineDb") is .Some(n) && n.as_bool() is .Some(v) { cfg.outline_db = v }
+    if root.get("cacheWatch") is .Some(n) && n.as_bool() is .Some(v) { cfg.cache_watch = v }
+    if root.get("postCompactAutoInject") is .Some(n) && n.as_bool() is .Some(v) { cfg.post_compact_auto_inject = v }
+    if root.get("postCompactAnchorMaxBytes") is .Some(n) && n.as_u64() is .Some(v) && v >= 400u64 { cfg.post_compact_anchor_max_bytes = if v > 3000u64 { 3000u64 } else { v } }
+    if root.get("windowTokens") is .Some(n) && n.as_u64() is .Some(v) && v > 0u64 { cfg.window_tokens = v }
+    if root.get("warnTokens") is .Some(n) && n.as_u64() is .Some(v) && v > 0u64 { cfg.warn_tokens = v }
+    if root.get("criticalTokens") is .Some(n) && n.as_u64() is .Some(v) && v > 0u64 { cfg.critical_tokens = v }
+    if root.get("secretRedaction") is .Some(n) && n.as_bool() is .Some(v) { cfg.secret_redaction = v }
+    if root.get("sensitiveFileGuard") is .Some(n) && n.as_str() is .Some(v) && parse_sensitive_guard_mode(v) is .Some(m) { cfg.sensitive_file_guard = m }
+    if root.get("allowPrivateUrls") is .Some(n) && n.as_bool() is .Some(v) { cfg.allow_private_urls = v }
+    if root.get("safetyAudit") is .Some(n) && n.as_bool() is .Some(v) { cfg.safety_audit = v }
+    if root.get("safetyWindowHours") is .Some(n) && n.as_u64() is .Some(v) && v > 0u64 { cfg.safety_window_hours = v }
+    if root.get("safetyPrecheckWarnCount") is .Some(n) && n.as_u64() is .Some(v) { cfg.safety_precheck_warn_count = v }
+    if root.get("safetyPrecheckLimit") is .Some(n) && n.as_u64() is .Some(v) { cfg.safety_precheck_limit = v }
+    if root.get("toolLoading") is .Some(n) && n.as_str() is .Some(v) && parse_tool_loading_mode(v) is .Some(m) { cfg.tool_loading = m }
+    apply_json_str_lists(mut cfg, root)
+}
+
+priv fn apply_json_str_lists(mut cfg: Config, root: std.json.DocNode) {
+    if root.get("exemptExtensions") is .Some(arr) && arr.is_array() {
+        let out: Vec<str> = []
+        for i in 0..arr.len() {
+            if arr.at(i) is .Some(el) && el.as_str() is .Some(s) {
+                let clean = ascii_lower(s.trim())
+                if !clean.is_empty() {
+                    out.push(if clean.starts_with(".") { clean } else { ".$clean" })
+                }
+            }
+        }
+        cfg.exempt_extensions = out
+    }
+    if root.get("exemptPaths") is .Some(arr) && arr.is_array() {
+        let out: Vec<str> = []
+        for i in 0..arr.len() {
+            if arr.at(i) is .Some(el) && el.as_str() is .Some(s) {
+                let clean = s.trim()
+                if !clean.is_empty() { out.push(clean) }
+            }
+        }
+        cfg.exempt_paths = out
+    }
+    if root.get("execEnvAllowlist") is .Some(arr) && arr.is_array() {
+        let out: Vec<str> = []
+        for i in 0..arr.len() {
+            if arr.at(i) is .Some(el) && el.as_str() is .Some(s) {
+                let clean = s.trim()
+                if !clean.is_empty() { out.push(clean) }
+            }
+        }
+        cfg.exec_env_allowlist = out
+    }
+    if root.get("safetyLogPaths") is .Some(arr) && arr.is_array() {
+        let out: Vec<str> = []
+        for i in 0..arr.len() {
+            if arr.at(i) is .Some(el) && el.as_str() is .Some(s) {
+                let clean = s.trim()
+                if !clean.is_empty() { out.push(clean) }
+            }
+        }
+        cfg.safety_log_paths = out
+    }
+}
+
+/// Applies environment overrides (`AGY_BLOOD_*` and `AGY_DART_*`) over `cfg`.
+pub fn Config.apply_env_pair(mut cfg: Config, key: str, value: str) {
+    let v = value.trim()
+    if key == "AGY_BLOOD_DB_PATH" || key == "AGY_DART_DB_PATH" {
+        if !v.is_empty() { cfg.db_path = v.clone() }
+    } else if key == "AGY_DART_DEFAULT_CWD" || key == "AGY_BLOOD_DEFAULT_CWD" {
+        if !v.is_empty() { cfg.default_cwd = v.clone() }
+    } else if key == "AGY_DART_READ_HOOK" {
+        if parse_bool_flag(v) is .Some(b) { cfg.read_hook = b }
+    } else if key == "AGY_DART_READ_GUARD_MODE" {
+        if parse_read_guard_mode(v) is .Some(m) { cfg.read_guard_mode = m }
+    } else if key == "AGY_DART_READ_DEDUP" {
+        if parse_bool_flag(v) is .Some(b) { cfg.read_dedup = b }
+    } else if key == "AGY_DART_DIFF_READ" {
+        if parse_bool_flag(v) is .Some(b) { cfg.diff_read = b }
+    } else if key == "AGY_DART_CLI_FILTER" {
+        if parse_bool_flag(v) is .Some(b) { cfg.cli_filter = b }
+    } else if key == "AGY_DART_NO_CLI_FILTER" || key == "AGY_DART_DISABLE_CLI_FILTER" {
+        if parse_bool_flag(v) is .Some(b) { cfg.cli_filter = !b }
+    } else if key == "AGY_DART_SECRET_REDACTION" {
+        if parse_bool_flag(v) is .Some(b) { cfg.secret_redaction = b }
+    } else if key == "AGY_DART_SENSITIVE_FILE_GUARD" {
+        if parse_sensitive_guard_mode(v) is .Some(m) { cfg.sensitive_file_guard = m }
+    } else if key == "AGY_DART_ALLOW_PRIVATE_URLS" {
+        if parse_bool_flag(v) is .Some(b) { cfg.allow_private_urls = b }
+    } else if key == "AGY_DART_MAX_READ_BYTES" {
+        let parsed: Option<u64> = try { std.num.parse_u64(v)? }
+        if parsed is .Some(n) && n >= 1024u64 { cfg.max_read_bytes = n }
+    } else if key == "AGY_DART_EXEC_TIMEOUT_MS" {
+        let parsed: Option<u64> = try { std.num.parse_u64(v)? }
+        if parsed is .Some(n) && n >= 1000u64 { cfg.exec_timeout_ms = n }
+    } else if key == "AGY_DART_POST_COMPACT_AUTO_INJECT" {
+        if parse_bool_flag(v) is .Some(b) { cfg.post_compact_auto_inject = b }
+    } else if key == "AGY_DART_TOOL_LOADING" {
+        if parse_tool_loading_mode(v) is .Some(m) { cfg.tool_loading = m }
+    }
+}
+
+/// Resolves the effective DB path given an optional `home` directory.
+pub fn Config.effective_db_path(cfg: Config, home: str) -> str {
+    if !cfg.db_path.is_empty() { return cfg.db_path.clone() }
+    std.path.join(std.path.join(home, ".agy-blood"), "context.db")
+}

@@ -1,0 +1,239 @@
+/// Pure-Blood SQLite 3 schema, WAL connection management, and busy-retry helpers via `pkg/bsqlite`.
+namespace agy_store
+
+pub const SCHEMA_VERSION: str = "blood-1"
+
+pub linear struct Store {
+    pub db: bsqlite.Database
+    pub path: str
+}
+
+/// Opens (creating parent dirs if needed) a read-write `Store` and ensures schema + WAL mode.
+pub fn Store.open(path: str, hook_mode: bool) -> Store needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error, std.sys.IoError } {
+    if path != ":memory:" {
+        if (try { std.path.parent(path)? }) is .Ok(parent) && !parent.is_empty() {
+            if !std.sys.Fs.exists(parent)? {
+                std.sys.Fs.make_dir_all(parent)?
+            }
+        }
+    }
+    let db = bsqlite.Database.open_rw(path)?
+    errdefer bsqlite.Database.close(move db)
+    let timeout_ms: i64 = if hook_mode { 800i64 } else { 5000i64 }
+    db.set_busy_timeout(std.time.millis(timeout_ms))
+    db.set_clock_wall_ns(std.sys.Clock.wall().ns)
+    if path != ":memory:" {
+        let _ = db.exec("PRAGMA journal_mode = WAL;")?
+        let _ = db.exec("PRAGMA synchronous = NORMAL;")?
+    }
+    init_schema(mut db)?
+    Store { db, path: path.clone() }
+}
+
+/// Opens an existing read-only `Store` without creating files.
+pub fn Store.open_ro(path: str) -> Store needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open(path)?
+    db.set_clock_wall_ns(std.sys.Clock.wall().ns)
+    Store { db, path: path.clone() }
+}
+
+/// Closes the linear `Store` and its underlying SQLite handle.
+pub fn Store.close(move s: Store) needs { std.sys.Fs } {
+    let Store { db, path: _ } = move s
+    bsqlite.Database.close(move db)
+}
+
+/// Refreshes SQL date/time clock to current wall time before timestamp SQL.
+pub fn Store.touch_clock(mut s: Store) needs { std.sys.Clock } {
+    s.db.set_clock_wall_ns(std.sys.Clock.wall().ns)
+}
+
+/// Returns current Unix timestamp in milliseconds.
+pub fn now_ms() -> i64 needs { std.sys.Clock } {
+    std.sys.Clock.wall().ns / 1000000i64
+}
+
+/// Initializes all core tables, FTS5 `chunks` table, and pure-Blood `chunk_trigrams`/`chunk_bodies`.
+/// Note: `pkg/bsqlite` FTS5 supports `porter unicode61 remove_diacritics 2` (NOT `trigram`), so
+/// substring/trigram search uses the indexed `chunk_trigrams` SQL table.
+pub fn init_schema(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec(r#"
+CREATE TABLE IF NOT EXISTS meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sources (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  worktree TEXT NOT NULL,
+  agent TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  label TEXT NOT NULL,
+  bytes_total INTEGER NOT NULL DEFAULT 0,
+  chunk_count INTEGER NOT NULL DEFAULT 0,
+  created_ts INTEGER NOT NULL,
+  created_at TEXT NOT NULL,
+  accessed_ts INTEGER NOT NULL,
+  content_hash TEXT,
+  origin_session_id TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_sources_session ON sources(session_id);
+CREATE INDEX IF NOT EXISTS idx_sources_worktree ON sources(worktree);
+CREATE INDEX IF NOT EXISTS idx_sources_hash ON sources(session_id, content_hash);
+CREATE TABLE IF NOT EXISTS events (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id TEXT NOT NULL,
+  worktree TEXT NOT NULL,
+  agent TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  tool TEXT,
+  key TEXT,
+  path TEXT,
+  ok INTEGER NOT NULL DEFAULT 1,
+  exit_code INTEGER,
+  bytes INTEGER NOT NULL DEFAULT 0,
+  body TEXT,
+  turn INTEGER NOT NULL DEFAULT 0,
+  sandbox_bytes INTEGER NOT NULL DEFAULT 0,
+  returned_bytes INTEGER NOT NULL DEFAULT 0,
+  output_bytes INTEGER,
+  execution_receipt TEXT,
+  source_id TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_events_session ON events(session_id);
+CREATE TABLE IF NOT EXISTS file_reads (
+  session_id TEXT NOT NULL,
+  file_path TEXT NOT NULL,
+  start_line INTEGER NOT NULL,
+  end_line INTEGER NOT NULL,
+  mtime_ns INTEGER NOT NULL,
+  file_size INTEGER NOT NULL,
+  ctime_ns INTEGER NOT NULL,
+  ino INTEGER NOT NULL,
+  byte_est INTEGER NOT NULL DEFAULT 0,
+  read_ts INTEGER NOT NULL,
+  bypass_armed INTEGER NOT NULL DEFAULT 0,
+  read_step INTEGER NOT NULL DEFAULT 0,
+  read_turn_seq INTEGER NOT NULL DEFAULT 0,
+  read_context_tokens INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (session_id, file_path, start_line, end_line)
+);
+CREATE TABLE IF NOT EXISTS file_snapshots (
+  session_id TEXT NOT NULL,
+  file_path TEXT NOT NULL,
+  start_line INTEGER NOT NULL,
+  end_line INTEGER NOT NULL,
+  sha256 TEXT NOT NULL,
+  mtime_ns INTEGER NOT NULL,
+  file_size INTEGER NOT NULL,
+  ino INTEGER NOT NULL,
+  raw_bytes INTEGER NOT NULL DEFAULT 0,
+  content_gz BLOB NOT NULL,
+  updated_ts INTEGER NOT NULL,
+  bypass_armed INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (session_id, file_path, start_line, end_line)
+);
+CREATE TABLE IF NOT EXISTS repo_cache (
+  workspace_dir TEXT NOT NULL,
+  head_sha TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  updated_ts INTEGER NOT NULL,
+  PRIMARY KEY (workspace_dir, head_sha, kind)
+);
+CREATE TABLE IF NOT EXISTS ghost_interceptions (
+  session_id TEXT NOT NULL,
+  file_path TEXT NOT NULL,
+  file_size INTEGER NOT NULL DEFAULT 0,
+  cutoff_bytes INTEGER NOT NULL DEFAULT 46080,
+  blocked_ts INTEGER NOT NULL,
+  recall_reads INTEGER NOT NULL DEFAULT 0,
+  recall_bytes INTEGER NOT NULL DEFAULT 0,
+  recall_closed INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (session_id, file_path)
+);
+CREATE TABLE IF NOT EXISTS session_checkpoints (
+  session_id TEXT PRIMARY KEY,
+  worktree TEXT NOT NULL DEFAULT '',
+  modified_files_json TEXT NOT NULL DEFAULT '[]',
+  last_test_json TEXT,
+  last_build_json TEXT,
+  updated_ts INTEGER NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS outline_cache (
+  file_path TEXT PRIMARY KEY,
+  mtime_ns INTEGER NOT NULL,
+  file_size INTEGER NOT NULL,
+  line_count INTEGER NOT NULL,
+  symbols_json TEXT NOT NULL,
+  updated_ts INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS chunk_bodies (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source_id TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  ord INTEGER NOT NULL,
+  worktree TEXT NOT NULL,
+  agent TEXT NOT NULL,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL,
+  UNIQUE(source_id, session_id, ord)
+);
+CREATE TABLE IF NOT EXISTS chunk_trigrams (
+  tri TEXT NOT NULL,
+  source_id TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  ord INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_chunk_trigrams_tri ON chunk_trigrams(tri);
+CREATE INDEX IF NOT EXISTS idx_chunk_trigrams_src ON chunk_trigrams(source_id, session_id);
+CREATE VIRTUAL TABLE IF NOT EXISTS chunks USING fts5(
+  body,
+  title,
+  content='chunk_bodies',
+  content_rowid='id',
+  tokenize='porter unicode61 remove_diacritics 2'
+);
+CREATE TRIGGER IF NOT EXISTS chunks_ai AFTER INSERT ON chunk_bodies BEGIN
+  INSERT INTO chunks(rowid, body, title) VALUES (new.id, new.body, new.title);
+END;
+CREATE TRIGGER IF NOT EXISTS chunks_ad AFTER DELETE ON chunk_bodies BEGIN
+  INSERT INTO chunks(chunks, rowid, body, title) VALUES('delete', old.id, old.body, old.title);
+END;
+CREATE TRIGGER IF NOT EXISTS chunks_au AFTER UPDATE ON chunk_bodies BEGIN
+  INSERT INTO chunks(chunks, rowid, body, title) VALUES('delete', old.id, old.body, old.title);
+  INSERT INTO chunks(rowid, body, title) VALUES (new.id, new.body, new.title);
+END;
+INSERT INTO meta(key, value) VALUES ('schema_version', 'blood-1')
+  ON CONFLICT(key) DO UPDATE SET value = excluded.value;
+"#)?
+    ()
+}
+
+/// Helper reading a text cell from a `RowSet` with empty fallback.
+pub fn cell_str(rows: bsqlite.RowSet, row: u64, col: u64) -> str {
+    if rows.cell(row, col) is .Some(v) && v.as_str() is .Some(s) {
+        return s.clone()
+    }
+    ""
+}
+
+/// Helper reading an `i64` cell from a `RowSet` with `0` fallback.
+pub fn cell_i64(rows: bsqlite.RowSet, row: u64, col: u64) -> i64 {
+    if rows.cell(row, col) is .Some(v) && v.as_i64() is .Some(n) {
+        return n
+    }
+    0i64
+}
+
+/// Helper reading a blob cell from a `RowSet`.
+pub fn cell_blob(rows: bsqlite.RowSet, row: u64, col: u64) -> Vec<u8> {
+    if rows.cell(row, col) is .Some(v) && v.as_blob() is .Some(bs) {
+        let out: Vec<u8> = Vec.with_capacity(bs.len())
+        for b in bs { out.push(b) }
+        return out
+    }
+    []
+}
