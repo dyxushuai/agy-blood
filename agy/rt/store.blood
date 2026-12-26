@@ -32,6 +32,7 @@ pub fn Store.open(path: str, hook_mode: bool) -> Store needs { std.sys.Fs, std.s
     if path != ":memory:" {
         let _ = db.exec("PRAGMA journal_mode = WAL;")?
         let _ = db.exec("PRAGMA synchronous = NORMAL;")?
+        let _ = db.exec("PRAGMA wal_autocheckpoint = 200;")?
     }
     init_schema(mut db)?
     Store { db, path: path.clone() }
@@ -49,6 +50,7 @@ pub fn Store.close(move s: Store) needs { std.sys.Fs } {
 }
 
 pub fn Store.touch_clock(mut s: Store) needs { std.sys.Clock } { s.db.set_clock_wall_ns(std.sys.Clock.wall().ns) }
+pub fn Store.checkpoint_wal(mut s: Store) needs { std.sys.Fs } { if s.path != ":memory:" { let _ = try { s.db.exec("PRAGMA wal_checkpoint(PASSIVE);")? } } }
 
 pub fn init_schema(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
     let _ = db.exec(r#"
@@ -620,5 +622,6 @@ pub fn Store.purge(mut s: Store, scope: str, session_id: str, worktree: str, old
         d
     })?
     if vacuum { let _ = s.db.exec("VACUUM;")? }
+    s.checkpoint_wal()
     deleted
 }

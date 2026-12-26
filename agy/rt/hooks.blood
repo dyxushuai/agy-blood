@@ -47,6 +47,7 @@ pub fn handle_session_start(raw_stdin: str, cfg: agy_core.Config, db_path: str) 
         }
         if today.to_u64() > last_day {
             let _ = try { store.purge("stale", "", "", 14i64, false)? }
+            store.checkpoint_wal()
             let _ = try { store.set_meta("last_daily_ttl_day", std.text.show(today))? }
         }
         Store.close(move store)
@@ -54,9 +55,9 @@ pub fn handle_session_start(raw_stdin: str, cfg: agy_core.Config, db_path: str) 
     let include_git = !cfg.stable_prefix_only && (!is_sub || cfg.subagent_include_git)
     let snap = ""
     if !ws_dir.is_empty() {
-        let sha = if !include_git { workspace_head_sha(ws_dir) } else { "" }
+        let sha = workspace_head_sha(ws_dir)
         let kind = if cfg.repo_hubs { "snap_hubs" } else { "snap_basic" }
-        if db_ok && !include_git && !sha.is_empty() && move open_store_opt(db_path) is .Some(store) {
+        if db_ok && !sha.is_empty() && move open_store_opt(db_path) is .Some(store) {
             if (try { store.get_repo_cache(ws_dir, sha, kind)? }) is .Ok(.Some(c)) && !c.is_empty() { snap = c }
             else {
                 snap = build_workspace_snapshot(ws_dir, false, cfg.repo_hubs)
@@ -64,7 +65,15 @@ pub fn handle_session_start(raw_stdin: str, cfg: agy_core.Config, db_path: str) 
             }
             Store.close(move store)
         }
-        if snap.is_empty() { snap = build_workspace_snapshot(ws_dir, include_git, cfg.repo_hubs) }
+        if snap.is_empty() { snap = build_workspace_snapshot(ws_dir, false, cfg.repo_hubs) }
+        if include_git {
+            let repo_opt: Option<git.Repo> = try { git.open(ws_dir)? }
+            if repo_opt is .Some(repo) {
+                let items_opt: Option<Vec<git.status.Entry>> = try { git.status.status(repo, git.status.Options.default())? }
+                let cnt = match items_opt { .Some(items) => items.len(), .None => 0u64 }
+                snap = agy_core.truncate_utf8_bytes("${snap}Git status: $cnt changed path(s)\n", 800u64)
+            }
+        }
     }
     agy_core.encode_session_start_output(proto, if snap.is_empty() { "agy-dart active: workspace context" } else { "agy-dart active: workspace context\n$snap" })
 }
@@ -313,14 +322,15 @@ pub fn handle_post_tool_use(raw_stdin: str, cfg: agy_core.Config, db_path: str) 
 }
 
 priv fn update_cmd_cp(mut store: Store, session_id: str, cwd: str, cmd_label: str, result_text: str) needs { std.sys.Fs, std.sys.Clock } {
-    let low = agy_core.ascii_lower(cmd_label)
-    let is_test = low.contains("test") || low.contains("pytest") || low.contains("jest") || low.contains("vitest") || low.contains("unittest")
-    let is_build = low.contains("build") || low.contains("check") || low.contains("clippy") || low.contains("lint") || low.contains("tsc") || low.contains("make")
+    let flat = cmd_label.replace("\r", " ").replace("\n", " ").replace("\t", " ").trim()
+    let low = agy_core.ascii_lower(flat)
+    let is_test = low.contains("cargo test") || low.contains("blood test") || low.contains("go test") || low.contains("npm test") || low.contains("pnpm test") || low.contains("yarn test") || low.contains("bun test") || low.contains("pytest") || low.contains("jest") || low.contains("vitest") || low.contains("unittest") || low.contains("diff-parity") || low.contains("stress-test") || low.contains("dogfood-e2e")
+    let is_build = low.contains("cargo build") || low.contains("cargo check") || low.contains("cargo clippy") || low.contains("blood build") || low.contains("blood check") || low.contains("blood lint") || low.contains("go build") || low.contains("npm run build") || low.contains("pnpm build") || low.contains("check-gates") || low.contains("tsc") || low.contains("cmake") || low.contains("ninja") || low.starts_with("make ") || low == "make"
     if !is_test && !is_build { return }
     let rlow = agy_core.ascii_lower(result_text)
     let failed = rlow.contains("fail") || rlow.contains("error") || (rlow.contains("exit=") && !rlow.contains("exit=0")) || (rlow.contains("exited with code ") && !rlow.contains("exited with code 0"))
     let tag = if failed { "FAIL" } else { "PASS" }
-    let sc = agy_core.truncate_utf8_bytes(cmd_label.trim(), 80u64)
+    let sc = agy_core.truncate_utf8_bytes(flat, 80u64)
     let ex = if failed && !result_text.is_empty() { agy_core.extract_failure_excerpt(result_text, 1u64, 96u64) } else { "" }
     let sum = agy_core.truncate_utf8_bytes(if ex.is_empty() { "$tag: $sc" } else { "$tag: $sc — $ex" }, 200u64)
     let mod_json = "[]"; let lt = ""; let lb = ""; let wt = cwd.clone()

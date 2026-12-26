@@ -24,7 +24,7 @@ pub fn main() -> u8 fails { std.sys.IoError } {
         }
         if args[0] == "audit" && args.len() >= 2u64 {
             if args[1] == "cache" { std.sys.Stdio.write_out(agy_rt.audit_cache(home, if args.len() >= 3u64 { args[2] } else { "" }, cfg))?; return 0u8 }
-            if args[1] == "safety" { std.sys.Stdio.write_out(agy_rt.audit_safety(cfg))?; return 0u8 }
+            if args[1] == "safety" { std.sys.Stdio.write_out(agy_rt.audit_safety(home, cfg))?; return 0u8 }
         }
         if args[0] == "hook" && args.len() >= 2u64 {
             let db_path = cfg.effective_db_path(home)

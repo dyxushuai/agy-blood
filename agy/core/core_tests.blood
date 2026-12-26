@@ -107,7 +107,9 @@ test "json_crusher, text_diff, hook_proto, cache_model" {
     assert !anchor.contains("\"metadata\"")
     let m = analyze_transcript_jsonl("{\"type\":\"CHECKPOINT\",\"stepIndex\":5}\n{\"usage\":{\"inputTokens\":1000,\"cacheReadInputTokens\":800,\"outputTokens\":50}}\n")
     assert m.compactions == 1u64
-    assert m.hit_rate_pct() == 80u64
+    assert m.total_input_tokens == 1800u64 && m.hit_rate_pct() == 44u64
+    let g = analyze_transcript_jsonl("{\"usageMetadata\":{\"promptTokenCount\":1000,\"cachedContentTokenCount\":800,\"candidatesTokenCount\":20}}\n")
+    assert g.total_input_tokens == 1000u64 && g.hit_rate_pct() == 80u64
 }
 
 test "html_strip cleans scripts, styles, tags, and entities; redact covers all classes" {

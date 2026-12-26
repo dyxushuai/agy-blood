@@ -250,10 +250,11 @@ pub fn run_ctx_stats(mut store: Store, session_id: str, reset: bool) -> str need
     "## agy-blood Context Stats (session=$session_id)\n- Sources: ${st.sources}\n- Chunks: ${st.chunks}\n- Events: ${st.events}\n- Sandbox bytes: ${st.sandbox_bytes}\n- Returned bytes: ${st.returned_bytes}\n- Saved bytes: ${st.saved_bytes} ($ratio%)\n"
 }
 
-pub fn run_ctx_doctor(mut store: Store, cfg: agy_core.Config, cwd: str) -> str needs { std.sys.Fs } {
+pub fn run_ctx_doctor(mut store: Store, cfg: agy_core.Config, cwd: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let db_s = match try { store.stats("")? } { .Ok(st) => "ok (sources=${st.sources}, chunks=${st.chunks}, events=${st.events})", .Err(_) => "error" }
     let cfg_s = match cfg.parse_error { .Some(e) => "warning ($e)", .None => "ok" }
-    let safety = if cfg.safety_audit { audit_safety_compact(cfg) } else { "disabled" }
+    let home = std.sys.Env.var("HOME") ?? "."
+    let safety = if cfg.safety_audit { audit_safety_compact(home, cfg) } else { "disabled" }
     "## agy-blood Doctor\n- Version: ${agy_core.VERSION}\n- Runtime: native Blood (zero Node.js)\n- Workspace: $cwd\n- DB path: ${store.path}\n- DB status: $db_s\n- Config: $cfg_s (readGuard=${cfg.read_guard_mode.to_str()}, cliFilter=${cfg.cli_filter}, redaction=${cfg.secret_redaction})\n- Safety audit: $safety\n"
 }
 
@@ -285,18 +286,54 @@ pub fn audit_cache(home: str, explicit_path: str, cfg: agy_core.Config) -> str n
     "Source: $tx\n${agy_core.format_cache_summary_md(m)}- Window budget: ${m.last_context_tokens}/${cfg.window_tokens} tokens (status=$p, warn=${cfg.warn_tokens}, critical=${cfg.critical_tokens})\n"
 }
 
-pub fn audit_safety(cfg: agy_core.Config) -> str needs { std.sys.Fs } {
+priv fn read_tail_256k(path: str) -> Option<str> needs { std.sys.Fs } {
+    let st_opt: Option<std.sys.Stat> = try { std.sys.Fs.stat(path)? }
+    let .Some(st) = st_opt else { return .None }
+    let cap = 262144u64
+    if st.len <= cap { return read_text_opt(path) }
+    let fd_opt: Option<std.os.Fd> = try { std.sys.Fs.open(path, .Read)? }
+    let .Some(fd) = move fd_opt else { return .None }
+    let buf = std.bytes.Bytes.with_capacity(cap)
+    let _ = try { std.sys.Fs.read_at(fd, st.len - cap, cap, mut buf)? }
+    std.sys.Fs.close_quiet(move fd)
+    if buf.is_empty() { return .None }
+    let s = buf.into_str_lossy()
+    let cut = agy_core.ceil_char_boundary(s, 0u64)
+    if cut == 0u64 { .Some(s) } else { let v: view str = s[cut..s.len()]; .Some(v.to_owned()) }
+}
+priv fn discover_safety_logs(home: str, cfg: agy_core.Config) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } {
+    if !cfg.safety_log_paths.is_empty() { return cfg.safety_log_paths.clone() }
+    let dir = std.path.join(std.path.join(home, ".gemini"), "antigravity-cli/log")
+    let min_ns = (now_ms() - (if cfg.safety_window_hours > 0u64 { cfg.safety_window_hours } else { 5u64 }).to_i64() * 3600000i64) * 1000000i64
+    let items: Vec<(i64, str)> = []
+    if (try { std.sys.Fs.list(dir)? }) is .Ok(entries) {
+        for e in entries {
+            if e.kind == std.sys.FileKind.File && e.name.starts_with("cli-") && e.name.ends_with(".log") {
+                let p = std.path.join(dir, e.name)
+                if (try { std.sys.Fs.stat(p)? }) is .Ok(st) { items.push((st.modified.ns, p)) }
+            }
+        }
+    }
+    items.sort_by { a, b => let (am, _) = a; let (bm, _) = b; if am > bm { .Less } else if am < bm { .Greater } else { .Equal } }
+    let out: Vec<str> = []
+    for i in 0..items.len() { let (mt, p) = items[i]; if mt >= min_ns || out.is_empty() { out.push(p.clone()) }; if out.len() >= 6u64 { break } }
+    if out.is_empty() {
+        let fb = std.path.join(std.path.join(home, ".gemini"), "antigravity-cli/cli.log")
+        if (try { std.sys.Fs.exists(fb)? }) is .Ok(true) { out.push(fb) }
+    }
+    out
+}
+priv fn scan_safety(home: str, cfg: agy_core.Config) -> (u64, agy_core.SafetySummary) needs { std.sys.Fs, std.sys.Clock } {
     let comb = std.bytes.Bytes.new(); let scanned = 0u64
-    for p in cfg.safety_log_paths { if read_text_opt(p) is .Some(t) { comb.push_str(t); comb.push_byte('\n'); scanned += 1u64 } }
-    if scanned == 0u64 { return "## Safety Monitor Audit\n- Status: ok (no safety log paths configured or readable)\n" }
-    let s = agy_core.analyze_safety_logs(comb.into_str_lossy(), cfg.safety_precheck_warn_count, cfg.safety_precheck_limit)
+    for p in discover_safety_logs(home, cfg) { if read_tail_256k(p) is .Some(t) { comb.push_str(t); comb.push_byte('\n'); scanned += 1u64 } }
+    (scanned, agy_core.analyze_safety_logs(comb.into_str_lossy(), cfg.safety_precheck_warn_count, cfg.safety_precheck_limit))
+}
+pub fn audit_safety(home: str, cfg: agy_core.Config) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let (scanned, s) = scan_safety(home, cfg)
+    if scanned == 0u64 { return "## Safety Monitor Audit\n- Status: ok (no safety log paths found)\n" }
     "## Safety Monitor Audit\n- Status: ${s.status}\n- Window: ${cfg.safety_window_hours}h\n- Files scanned: $scanned\n- Lines: ${s.total_lines}\n- Precheck hits: ${s.precheck_hits}\n- Escalation hits: ${s.escalation_hits}\n- Sticky hits: ${s.sticky_hits}\n"
 }
-
-priv fn audit_safety_compact(cfg: agy_core.Config) -> str needs { std.sys.Fs } {
-    if cfg.safety_log_paths.is_empty() { return "ok (0 log sources)" }
-    let comb = std.bytes.Bytes.new()
-    for p in cfg.safety_log_paths { if read_text_opt(p) is .Some(t) { comb.push_str(t); comb.push_byte('\n') } }
-    let s = agy_core.analyze_safety_logs(comb.into_str_lossy(), cfg.safety_precheck_warn_count, cfg.safety_precheck_limit)
-    "${s.status} (precheck=${s.precheck_hits}, escalation=${s.escalation_hits})"
+priv fn audit_safety_compact(home: str, cfg: agy_core.Config) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let (scanned, s) = scan_safety(home, cfg)
+    if scanned == 0u64 { "ok (0 log sources)" } else { "${s.status} (files=$scanned, precheck=${s.precheck_hits}, escalation=${s.escalation_hits})" }
 }

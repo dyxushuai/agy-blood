@@ -4,14 +4,14 @@ Native [Blood](https://github.com/anomalyco/blood) (`0.0.23`) rewrite of the cor
 
 ## Scope & Architecture
 
-Consolidated 3-package DAG (**`3,664` non-test LOC**, down `-50.1%` from `7,346`):
+Consolidated 3-package DAG (**`3,662` non-test LOC**, down `-50.1%` from `7,346`):
 
 - **`agy.core`** (`caps: []`, pure domain logic): budgets, UTF-8 truncation, glob/`.antigravityignore`, unified diff, JSON crusher, pure-Blood HTML-to-text, secret redaction (`hint` fast-path), SSRF validation (`std.sys.IpAddr.parse` + obfuscated IP rejection), CLI output filters, config, outline extraction, hook protocol encoders, tail-preserving compaction anchors, KV-cache & safety metrics.
 - **`agy.rt`** (runtime, zero `provide {`):
-  - `store.blood`: pure-Blood `pkg/bsqlite` WAL storage (FTS5 `porter unicode61 remove_diacritics 2` + pure-Blood Okapi BM25 + rarest-probe `chunk_trigrams` + 2-char CJK fallback + RRF, session-hashed collision-free `source_id`, atomic `cas_meta`, prepared `chunk_bodies` + 16-row batched prepared `chunk_trigrams` inserts).
+  - `store.blood`: pure-Blood `pkg/bsqlite` WAL storage (`wal_autocheckpoint = 200` + passive checkpoint on purge/daily TTL, FTS5 `porter unicode61 remove_diacritics 2` + pure-Blood Okapi BM25 + rarest-probe `chunk_trigrams` + 2-char CJK fallback + RRF, session-hashed collision-free `source_id`, atomic `cas_meta`, prepared `chunk_bodies` + 16-row batched prepared `chunk_trigrams` inserts).
   - `fast_search.blood`: workspace containment, `batch_search` (reusable `Bytes` via `Fs.read_into` + whole-file SIMD `regex.Matcher` + `Scratch` + `buf<Span>`), `read_slices`, read-only git allowlist, startup snapshots.
   - `fast_edit.blood`: atomic multi-file `apply_edits` with rollback and inline `verify`, concurrent `run_checks`.
-  - `context.blood`: `ctx_execute`, `ctx_index`, `ctx_search`, `ctx_batch`, `ctx_resume`, `ctx_stats`, `ctx_doctor`, `ctx_purge`, plus `audit cache|safety`.
+  - `context.blood`: `ctx_execute`, `ctx_index`, `ctx_search`, `ctx_batch`, `ctx_resume`, `ctx_stats`, `ctx_doctor`, `ctx_purge`, plus Antigravity `1.6.4` `audit cache` (disjoint/inclusive token schemas + stable `step_index` compaction IDs) and auto-discovered `audit safety` (bounded 256 KiB tails across recent `cli-*.log` files).
   - `hooks.blood`: 5 native lifecycle hooks (2-strike soft read guard without 3-strike lockout, atomic concurrent `PreInvocation` anchor & cache-watch CAS) + `cli-filter`.
   - `mcp_host.blood`: stdio MCP servers (`fast`: 4 tools, `context`: 8 tools, `unified`: 12 tools).
 - **`app`** (`agy-blood` CLI, sole production `provide { std.sys.Host, ... }`): multicall router + crash-safe staged `install|doctor|uninstall`.
@@ -23,11 +23,12 @@ Out of scope: Sidecar web dashboard GUI, macOS/Windows Dynamic Island popouts, S
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
 blood pkg fetch
-bash scripts/check-gates.sh              # line cap, 0 .unwrap, 0 Unsafe, caps=[], lint, 27/27 tests
+bash scripts/check-gates.sh              # line cap, 0 .unwrap, 0 Unsafe, caps=[], lint, 29/29 tests
 blood test -k 'seeded' --seeds 0:64      # 16 seeded property suites x 64 seeds (1,024 cases)
 blood build --release --lto full agy_cli.main -o target/agy-blood
 python3 scripts/diff-parity.py --suite all
 python3 scripts/stress-test.py           # 8-way concurrent SQLite WAL stress test
+python3 scripts/dogfood-e2e.py --suite all # plugin validate, 1.6.4 audits, 12 tools + 5 hooks, live agy D1/D2
 python3 scripts/bench-vs-node.py
 # Formal TLA+ verification (everystate 0.4.13; 4 specs EXIT=0, 5 mutants EXIT=12)
 for s in formal/*.tla; do everystate -deadlock "$s"; done

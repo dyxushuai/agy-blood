@@ -120,9 +120,14 @@ pub fn cmd_doctor(home: str, cfg: agy_core.Config, target: str) -> u8 needs { st
     let db_path = cfg.effective_db_path(home)
     let mres = validate_manifest_dir(dir)
     let mstat = match mres { .Ok(_) => "ok (binary + plugin.json + mcp_config.json + hooks.json parsed)", .Err(m) => "ERROR ($m)" }
+    let wal_info = match try { std.sys.Fs.stat("${db_path}-wal")? } { .Ok(ws) => ", wal=${ws.len / 1024u64}KiB", .Err(_) => "" }
     let dstat = if (try { std.sys.Fs.exists(db_path)? }) is .Ok(true) {
         match try { agy_rt.Store.open_ro(db_path)? } {
-            .Ok(s) => { let st = match try { s.stats("")? } { .Ok(x) => "ok (sources=${x.sources}, chunks=${x.chunks})", .Err(_) => "warning (stats failed)" }; agy_rt.Store.close(move s); st }
+            .Ok(s) => {
+                let ic = match try { s.db.query("PRAGMA integrity_check")? } { .Ok(r) => if agy_rt.cell_str(r, 0u64, 0u64) == "ok" { "ok" } else { "corrupt" }, .Err(_) => "unknown" }
+                let st = match try { s.stats("")? } { .Ok(x) => "$ic (sources=${x.sources}, chunks=${x.chunks}$wal_info)", .Err(_) => "warning (stats failed)" }
+                agy_rt.Store.close(move s); st
+            }
             .Err(_) => "warning (unreadable)",
         }
     } else { "not yet created" }

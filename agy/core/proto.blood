@@ -4,24 +4,8 @@ namespace agy_core
 @derive(Copy, Eq, Show)
 pub enum HookProtocol { Antigravity, ClaudeBridge }
 
-pub struct CacheMetrics {
-    pub steps: u64 = 0u64
-    pub total_input_tokens: u64 = 0u64
-    pub cached_input_tokens: u64 = 0u64
-    pub output_tokens: u64 = 0u64
-    pub thinking_tokens: u64 = 0u64
-    pub last_context_tokens: u64 = 0u64
-    pub compactions: u64 = 0u64
-    pub last_compaction_id: str = ""
-}
-
-pub struct SafetySummary {
-    pub total_lines: u64 = 0u64
-    pub precheck_hits: u64 = 0u64
-    pub escalation_hits: u64 = 0u64
-    pub sticky_hits: u64 = 0u64
-    pub status: str = "ok"
-}
+pub struct CacheMetrics { pub steps: u64 = 0u64, pub total_input_tokens: u64 = 0u64, pub cached_input_tokens: u64 = 0u64, pub output_tokens: u64 = 0u64, pub thinking_tokens: u64 = 0u64, pub last_context_tokens: u64 = 0u64, pub compactions: u64 = 0u64, pub last_compaction_id: str = "" }
+pub struct SafetySummary { pub total_lines: u64 = 0u64, pub precheck_hits: u64 = 0u64, pub escalation_hits: u64 = 0u64, pub sticky_hits: u64 = 0u64, pub status: str = "ok" }
 
 pub fn find_str_nested(root: std.json.DocNode, key: str) -> Option<str> {
     let bags: [Option<std.json.DocNode>; 3] = [.Some(root), root.get("common"), root.get("metadata")]
@@ -191,17 +175,35 @@ pub fn analyze_transcript_jsonl(content: str) -> CacheMetrics {
         let root = parsed.root()
         if root.get("type") is .Some(tn) && tn.as_str() is .Some(t) && (t == "CHECKPOINT" || t == "COMPACTION" || t == "compaction" || t.contains("COMPACT")) {
             m.compactions += 1u64
-            m.last_compaction_id = if root.get("stepIndex") is .Some(sn) && sn.as_u64() is .Some(si) { "step:$si" } else { "line:$idx" }
+            let cid = if root.get("step_index") is .Some(sn) && sn.as_u64() is .Some(si) { "step:$si" }
+                else if root.get("stepIndex") is .Some(sn) && sn.as_u64() is .Some(si) { "step:$si" }
+                else if root.get("created_at") is .Some(cn) && cn.as_str() is .Some(cs) && !cs.is_empty() { "ts:$cs" }
+                else { "line:$idx" }
+            m.last_compaction_id = cid
         }
-        let u_opt: Option<std.json.DocNode> = if root.get("usage") is .Some(u) && u.is_object() { .Some(u) } else if root.get("tokenUsage") is .Some(u) && u.is_object() { .Some(u) } else { .None }
+        let u_opt: Option<std.json.DocNode> = if root.get("usage") is .Some(u) && u.is_object() { .Some(u) }
+            else if root.get("tokenUsage") is .Some(u) && u.is_object() { .Some(u) }
+            else if root.get("usageMetadata") is .Some(u) && u.is_object() { .Some(u) }
+            else if root.get("usage_metadata") is .Some(u) && u.is_object() { .Some(u) }
+            else { .None }
+        let top_in = j_u64(root, "input_tokens"); let top_out = j_u64(root, "output_tokens")
+        let top_cr = j_u64(root, "cache_read_tokens") + j_u64(root, "cache_read_input_tokens")
+        let top_cc = j_u64(root, "cache_creation_tokens") + j_u64(root, "cache_creation_input_tokens")
+        let uncached = top_in; let cached = top_cr; let create = top_cc; let inc_in = 0u64; let outp = top_out
+        let think = j_u64(root, "thinking_tokens") + j_u64(root, "reasoning_tokens")
+        let has_disjoint = top_cr > 0u64 || top_cc > 0u64 || root.get("cache_read_tokens") is .Some(_) || root.get("cache_read_input_tokens") is .Some(_)
         if u_opt is .Some(u) {
-            let inp = j_u64(u, "inputTokens") + j_u64(u, "input_tokens") + j_u64(u, "promptTokenCount")
-            m.total_input_tokens += inp
-            m.cached_input_tokens += j_u64(u, "cacheReadInputTokens") + j_u64(u, "cached_tokens") + j_u64(u, "cachedContentTokenCount")
-            m.output_tokens += j_u64(u, "outputTokens") + j_u64(u, "output_tokens") + j_u64(u, "candidatesTokenCount")
-            m.thinking_tokens += j_u64(u, "thinkingTokens") + j_u64(u, "thoughtsTokenCount")
-            if inp > 0u64 { m.last_context_tokens = inp }
+            let u_in = j_u64(u, "inputTokens") + j_u64(u, "input_tokens")
+            let u_cr = j_u64(u, "cacheReadInputTokens") + j_u64(u, "cached_tokens") + j_u64(u, "cachedContentTokenCount")
+            let u_cc = j_u64(u, "cache_creation_input_tokens")
+            cached += u_cr; create += u_cc
+            if u.get("cacheReadInputTokens") is .Some(_) || u_cc > 0u64 { has_disjoint = true; uncached += u_in } else { inc_in += u_in + j_u64(u, "promptTokenCount") }
+            outp += j_u64(u, "outputTokens") + j_u64(u, "output_tokens") + j_u64(u, "candidatesTokenCount")
+            think += j_u64(u, "thinkingTokens") + j_u64(u, "thoughtsTokenCount")
         }
+        let turn_prompt = if has_disjoint { uncached + cached + create } else if inc_in >= cached { inc_in } else { uncached + cached }
+        m.total_input_tokens += turn_prompt; m.cached_input_tokens += cached; m.output_tokens += outp; m.thinking_tokens += think
+        if turn_prompt > 0u64 { m.last_context_tokens = turn_prompt }
     }
     m
 }
@@ -212,8 +214,8 @@ pub fn analyze_safety_logs(text: str, warn_count: u64, limit_count: u64) -> Safe
         let l = ascii_lower(raw)
         if l.is_empty() { continue }
         s.total_lines += 1u64
-        if l.contains("safety") || l.contains("precheck") || l.contains("issue #1886") || l.contains("rate limit") { s.precheck_hits += 1u64 }
-        if l.contains("escalat") || l.contains("blocked by safety") || l.contains("quota exhausted") { s.escalation_hits += 1u64 }
+        if l.contains("agy_tool_safety") || l.contains("sir_flash_lite") || l.contains("severe_internal_risks_agy") || l.contains("model_tier_flash_lite") || l.contains("safety") || l.contains("precheck") || l.contains("issue #1886") || l.contains("rate limit") { s.precheck_hits += 1u64 }
+        if l.contains("hydrogen-sonar") || l.contains("escalat") || l.contains("blocked by safety") || l.contains("quota exhausted") { s.escalation_hits += 1u64 }
         if l.contains("sticky") || l.contains("threshold exceeded") { s.sticky_hits += 1u64 }
     }
     s.status = if s.escalation_hits > 0u64 || s.precheck_hits >= limit_count { "alert" } else if s.precheck_hits >= warn_count || s.sticky_hits > 0u64 { "warn" } else { "ok" }

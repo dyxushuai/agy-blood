@@ -207,3 +207,56 @@ test "seeded pre_tool_use never three-strikes and pre_invocation fires once" (se
         assert r2 == "{}"
     }
 }
+
+// 15b. Real-world dogfood regressions: sliding-tail PreInvocation, PostToolUse classifier, repo_cache, WAL checkpoint, safety discovery
+test "dogfood regressions: sliding tail, checkpoint classifier, repo_cache, wal, safety discovery" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("agy-dogfood-reg")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = td.path()
+        let db_path = std.path.join(root, "df.db")
+        let cfg = agy_core.Config.default()
+
+        // 1. Sliding-tail compaction ID stability (step_index stays identical as lines shift)
+        let tx = std.path.join(root, "tx.jsonl")
+        let pi_req = "{\"conversationId\":\"df1\",\"cwd\":\"$root\",\"transcriptPath\":\"$tx\"}"
+        std.sys.write_text(tx, "{\"step_index\":10,\"type\":\"CHECKPOINT\"}\n{\"step_index\":11,\"type\":\"PLANNER_RESPONSE\",\"input_tokens\":1000,\"cache_read_tokens\":140000}\n")?
+        assert handle_pre_invocation(pi_req, cfg, db_path).contains("post-compact anchor")
+        std.sys.write_text(tx, "{\"step_index\":9,\"type\":\"GENERIC\"}\n{\"step_index\":10,\"type\":\"CHECKPOINT\"}\n{\"step_index\":12,\"type\":\"PLANNER_RESPONSE\",\"input_tokens\":1000,\"cache_read_tokens\":140000}\n")?
+        assert handle_pre_invocation(pi_req, cfg, db_path) == "{}"
+
+        // 2. cache_watch fires once when last_context_tokens >= warn_tokens (no compaction)
+        let tx_cw = std.path.join(root, "cw.jsonl")
+        let cw_req = "{\"conversationId\":\"df-cw\",\"cwd\":\"$root\",\"transcriptPath\":\"$tx_cw\"}"
+        std.sys.write_text(tx_cw, "{\"step_index\":20,\"type\":\"PLANNER_RESPONSE\",\"input_tokens\":2000,\"cache_read_tokens\":135000}\n")?
+        assert handle_pre_invocation(cw_req, cfg, db_path).contains("cache-watch")
+        assert handle_pre_invocation(cw_req, cfg, db_path) == "{}"
+
+        // 3. PostToolUse newline stripping + avoiding false positives on echo "CHECK" / ls
+        assert handle_post_tool_use("{\"conversationId\":\"df1\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"echo hi\\nblood test --trials 1\"}},\"toolResult\":\"ok exit=0\"}", cfg, db_path) == "{}"
+        assert handle_post_tool_use("{\"conversationId\":\"df1\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"echo === EMBED CHECK === && ls -la\"}},\"toolResult\":\"FAIL\"}", cfg, db_path) == "{}"
+        let store = Store.open(db_path, false)?
+        defer Store.close(move store)
+        let cp = store.get_checkpoint("df1")?
+        assert cp is .Some(c) && c.last_test_json.contains("PASS:") && !c.last_test_json.contains("\n") && c.last_build_json.is_empty()
+
+        // 4. WAL checkpoint + integrity check
+        store.checkpoint_wal()
+        let ic = store.db.query("PRAGMA integrity_check")?
+        assert cell_str(ic, 0u64, 0u64) == "ok"
+
+        // 5. SessionStart repo_cache populated even when include_git=true
+        let git_dir = std.path.join(root, ".git")
+        std.sys.Fs.make_dir_all(git_dir)?
+        std.sys.write_text(std.path.join(git_dir, "HEAD"), "0123456789abcdef0123456789abcdef01234567\n")?
+        assert handle_session_start("{\"conversationId\":\"df1\",\"cwd\":\"$root\"}", cfg, db_path).contains("startup snapshot")
+        assert store.get_repo_cache(root, "0123456789ab", "snap_hubs")? is .Some
+
+        // 6. Auto-discover cli-*.log tail for audit_safety
+        let log_dir = std.path.join(root, ".gemini/antigravity-cli/log")
+        std.sys.Fs.make_dir_all(log_dir)?
+        std.sys.write_text(std.path.join(log_dir, "cli-20261226.log"), "I1226 agy_tool_safety allowed\nE1226 hydrogen-sonar escalated\n")?
+        let saf = audit_safety(root, cfg)
+        assert saf.contains("Files scanned: 1") && saf.contains("Precheck hits: 1") && saf.contains("Escalation hits: 1")
+    }
+}

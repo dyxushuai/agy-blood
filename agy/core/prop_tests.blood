@@ -162,3 +162,21 @@ test "seeded unsafe shell syntax never rewritten by cli_filter" (seed: u64) {
     assert match_filter_rule("git status") == .Some("git-status")
     assert match_filter_rule("cd /tmp && cargo test 2>&1") == .Some("cargo-test")
 }
+
+// Antigravity 1.6.4 transcript schema (snake_case step_index + top-level disjoint tokens) & safety keywords
+test "antigravity 1.6.4 transcript tokens, stable compaction id, and safety tokens" {
+    let tx = "{\"step_index\":3,\"type\":\"PLANNER_RESPONSE\",\"input_tokens\":8100,\"cache_read_tokens\":25256,\"output_tokens\":1027}\n{\"step_index\":490,\"type\":\"CHECKPOINT\",\"created_at\":\"2026-12-26T13:51:02Z\",\"input_tokens\":4459,\"cache_read_tokens\":517140,\"output_tokens\":7146}\n"
+    let m = analyze_transcript_jsonl(tx)
+    assert m.steps == 2u64
+    assert m.compactions == 1u64
+    assert m.last_compaction_id == "step:490"
+    assert m.total_input_tokens == (8100u64 + 25256u64 + 4459u64 + 517140u64)
+    assert m.cached_input_tokens == (25256u64 + 517140u64)
+    assert m.output_tokens == (1027u64 + 7146u64)
+    assert m.last_context_tokens == (4459u64 + 517140u64)
+    assert m.hit_rate_pct() >= 90u64
+    let m_ts = analyze_transcript_jsonl("{\"type\":\"CHECKPOINT\",\"created_at\":\"2026-12-26T15:08:46Z\"}\n")
+    assert m_ts.last_compaction_id == "ts:2026-12-26T15:08:46Z"
+    let s = analyze_safety_logs("I1226 agy_tool_safety allowed\nW1226 sir_flash_lite\nE1226 hydrogen-sonar escalated\n", 10u64, 20u64)
+    assert s.precheck_hits >= 2u64 && s.escalation_hits == 1u64 && s.status == "alert"
+}

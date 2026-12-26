@@ -9,46 +9,18 @@ pub enum SensitiveGuardMode { Off, Warn, Deny }
 pub enum ToolLoadingMode { FastEager, Lazy, Eager }
 
 pub struct Config {
-    pub db_path: str = ""
-    pub default_cwd: str = ""
-    pub stable_prefix_only: bool = false
-    pub subagent_include_git: bool = false
-    pub repo_hubs: bool = true
-    pub read_hook: bool = true
-    pub read_guard_mode: ReadGuardMode = .Soft
-    pub read_dedup: bool = true
-    pub read_dedup_min_bytes: u64 = 4096u64
-    pub diff_read: bool = false
-    pub diff_read_max_age_ms: u64 = 900000u64
-    pub max_read_bytes: u64 = 46080u64
-    pub inline_outline_max_bytes: u64 = 524288u64
-    pub noise_max_read_bytes: u64 = 16384u64
-    pub review_max_read_bytes: u64 = 131072u64
-    pub shell_dump_max_bytes: u64 = 16384u64
-    pub max_line_range: u64 = 800u64
-    pub exec_timeout_ms: u64 = 120000u64
-    pub exec_env_allowlist: Vec<str> = []
-    pub exempt_extensions: Vec<str> = []
-    pub exempt_paths: Vec<str> = []
-    pub cli_filter: bool = true
-    pub cli_filter_async_bypass_ms: u64 = 2000u64
-    pub outline_db: bool = true
-    pub cache_watch: bool = true
-    pub post_compact_auto_inject: bool = true
-    pub post_compact_anchor_max_bytes: u64 = 1500u64
-    pub window_tokens: u64 = 200000u64
-    pub warn_tokens: u64 = 130000u64
-    pub critical_tokens: u64 = 160000u64
-    pub secret_redaction: bool = true
-    pub sensitive_file_guard: SensitiveGuardMode = .Off
-    pub allow_private_urls: bool = false
-    pub safety_audit: bool = true
-    pub safety_window_hours: u64 = 5u64
-    pub safety_precheck_warn_count: u64 = 3500u64
-    pub safety_precheck_limit: u64 = 4400u64
-    pub safety_log_paths: Vec<str> = []
-    pub tool_loading: ToolLoadingMode = .FastEager
-    pub parse_error: Option<str> = .None
+    pub db_path: str = "", pub default_cwd: str = "", pub stable_prefix_only: bool = false, pub subagent_include_git: bool = false,
+    pub repo_hubs: bool = true, pub read_hook: bool = true, pub read_guard_mode: ReadGuardMode = .Soft, pub read_dedup: bool = true,
+    pub read_dedup_min_bytes: u64 = 4096u64, pub diff_read: bool = false, pub diff_read_max_age_ms: u64 = 900000u64,
+    pub max_read_bytes: u64 = 46080u64, pub inline_outline_max_bytes: u64 = 524288u64, pub noise_max_read_bytes: u64 = 16384u64,
+    pub review_max_read_bytes: u64 = 131072u64, pub shell_dump_max_bytes: u64 = 16384u64, pub max_line_range: u64 = 800u64,
+    pub exec_timeout_ms: u64 = 120000u64, pub exec_env_allowlist: Vec<str> = [], pub exempt_extensions: Vec<str> = [], pub exempt_paths: Vec<str> = [],
+    pub cli_filter: bool = true, pub cli_filter_async_bypass_ms: u64 = 2000u64, pub outline_db: bool = true, pub cache_watch: bool = true,
+    pub post_compact_auto_inject: bool = true, pub post_compact_anchor_max_bytes: u64 = 1500u64, pub window_tokens: u64 = 200000u64,
+    pub warn_tokens: u64 = 130000u64, pub critical_tokens: u64 = 160000u64, pub secret_redaction: bool = true,
+    pub sensitive_file_guard: SensitiveGuardMode = .Off, pub allow_private_urls: bool = false, pub safety_audit: bool = true,
+    pub safety_window_hours: u64 = 5u64, pub safety_precheck_warn_count: u64 = 3500u64, pub safety_precheck_limit: u64 = 4400u64,
+    pub safety_log_paths: Vec<str> = [], pub tool_loading: ToolLoadingMode = .FastEager, pub parse_error: Option<str> = .None,
 }
 
 pub fn Config.default() -> Config { Config {} }
@@ -110,43 +82,26 @@ pub fn Config.apply_json(mut cfg: Config, json_text: str) {
     let parsed = try { std.json.Doc.parse(clean.trim())? } catch { std.json.Bad { .. } => { cfg.parse_error = .Some("malformed config.json"); return } }
     let r = parsed.root()
     if !r.is_object() { cfg.parse_error = .Some("config.json root must be an object"); return }
-    if jstr(r, "dbPath") is .Some(v) { cfg.db_path = v }
-    if jstr(r, "defaultCwd") is .Some(v) { cfg.default_cwd = v }
-    if jbool(r, "stablePrefixOnly") is .Some(v) { cfg.stable_prefix_only = v }
-    if jbool(r, "subagentIncludeGit") is .Some(v) { cfg.subagent_include_git = v }
-    if jbool(r, "repoHubs") is .Some(v) { cfg.repo_hubs = v }
-    if jbool(r, "readHook") is .Some(v) { cfg.read_hook = v }
+    if jstr(r, "dbPath") is .Some(v) { cfg.db_path = v }; if jstr(r, "defaultCwd") is .Some(v) { cfg.default_cwd = v }
+    if jbool(r, "stablePrefixOnly") is .Some(v) { cfg.stable_prefix_only = v }; if jbool(r, "subagentIncludeGit") is .Some(v) { cfg.subagent_include_git = v }
+    if jbool(r, "repoHubs") is .Some(v) { cfg.repo_hubs = v }; if jbool(r, "readHook") is .Some(v) { cfg.read_hook = v }
     if jstr(r, "readGuardMode") is .Some(v) && parse_read_guard_mode(v) is .Some(m) { cfg.read_guard_mode = m }
-    if jbool(r, "readDedup") is .Some(v) { cfg.read_dedup = v }
-    if ju64(r, "readDedupMinBytes") is .Some(v) { cfg.read_dedup_min_bytes = v }
-    if jbool(r, "diffRead") is .Some(v) { cfg.diff_read = v }
-    if ju64(r, "maxReadBytes") is .Some(v) && v >= 1024u64 { cfg.max_read_bytes = v }
-    if ju64(r, "noiseMaxReadBytes") is .Some(v) && v >= 1024u64 { cfg.noise_max_read_bytes = v }
-    if ju64(r, "reviewMaxReadBytes") is .Some(v) && v >= 1024u64 { cfg.review_max_read_bytes = v }
-    if ju64(r, "shellDumpMaxBytes") is .Some(v) && v >= 1024u64 { cfg.shell_dump_max_bytes = v }
-    if ju64(r, "maxLineRange") is .Some(v) && v >= 10u64 { cfg.max_line_range = v }
-    if ju64(r, "execTimeoutMs") is .Some(v) && v >= 1000u64 { cfg.exec_timeout_ms = v }
-    if jbool(r, "cliFilter") is .Some(v) { cfg.cli_filter = v }
-    if ju64(r, "cliFilterAsyncBypassMs") is .Some(v) { cfg.cli_filter_async_bypass_ms = v }
-    if jbool(r, "outlineDb") is .Some(v) { cfg.outline_db = v }
-    if jbool(r, "cacheWatch") is .Some(v) { cfg.cache_watch = v }
-    if jbool(r, "postCompactAutoInject") is .Some(v) { cfg.post_compact_auto_inject = v }
+    if jbool(r, "readDedup") is .Some(v) { cfg.read_dedup = v }; if ju64(r, "readDedupMinBytes") is .Some(v) { cfg.read_dedup_min_bytes = v }
+    if jbool(r, "diffRead") is .Some(v) { cfg.diff_read = v }; if ju64(r, "maxReadBytes") is .Some(v) && v >= 1024u64 { cfg.max_read_bytes = v }
+    if ju64(r, "noiseMaxReadBytes") is .Some(v) && v >= 1024u64 { cfg.noise_max_read_bytes = v }; if ju64(r, "reviewMaxReadBytes") is .Some(v) && v >= 1024u64 { cfg.review_max_read_bytes = v }
+    if ju64(r, "shellDumpMaxBytes") is .Some(v) && v >= 1024u64 { cfg.shell_dump_max_bytes = v }; if ju64(r, "maxLineRange") is .Some(v) && v >= 10u64 { cfg.max_line_range = v }
+    if ju64(r, "execTimeoutMs") is .Some(v) && v >= 1000u64 { cfg.exec_timeout_ms = v }; if jbool(r, "cliFilter") is .Some(v) { cfg.cli_filter = v }
+    if ju64(r, "cliFilterAsyncBypassMs") is .Some(v) { cfg.cli_filter_async_bypass_ms = v }; if jbool(r, "outlineDb") is .Some(v) { cfg.outline_db = v }
+    if jbool(r, "cacheWatch") is .Some(v) { cfg.cache_watch = v }; if jbool(r, "postCompactAutoInject") is .Some(v) { cfg.post_compact_auto_inject = v }
     if ju64(r, "postCompactAnchorMaxBytes") is .Some(v) && v >= 400u64 { cfg.post_compact_anchor_max_bytes = if v > 3000u64 { 3000u64 } else { v } }
-    if ju64(r, "windowTokens") is .Some(v) && v > 0u64 { cfg.window_tokens = v }
-    if ju64(r, "warnTokens") is .Some(v) && v > 0u64 { cfg.warn_tokens = v }
-    if ju64(r, "criticalTokens") is .Some(v) && v > 0u64 { cfg.critical_tokens = v }
-    if jbool(r, "secretRedaction") is .Some(v) { cfg.secret_redaction = v }
+    if ju64(r, "windowTokens") is .Some(v) && v > 0u64 { cfg.window_tokens = v }; if ju64(r, "warnTokens") is .Some(v) && v > 0u64 { cfg.warn_tokens = v }
+    if ju64(r, "criticalTokens") is .Some(v) && v > 0u64 { cfg.critical_tokens = v }; if jbool(r, "secretRedaction") is .Some(v) { cfg.secret_redaction = v }
     if jstr(r, "sensitiveFileGuard") is .Some(v) && parse_sensitive_guard_mode(v) is .Some(m) { cfg.sensitive_file_guard = m }
-    if jbool(r, "allowPrivateUrls") is .Some(v) { cfg.allow_private_urls = v }
-    if jbool(r, "safetyAudit") is .Some(v) { cfg.safety_audit = v }
-    if ju64(r, "safetyWindowHours") is .Some(v) && v > 0u64 { cfg.safety_window_hours = v }
-    if ju64(r, "safetyPrecheckWarnCount") is .Some(v) { cfg.safety_precheck_warn_count = v }
-    if ju64(r, "safetyPrecheckLimit") is .Some(v) { cfg.safety_precheck_limit = v }
-    if jstr(r, "toolLoading") is .Some(v) && parse_tool_loading_mode(v) is .Some(m) { cfg.tool_loading = m }
-    if opt_str_list(r, "exemptExtensions", true) is .Some(l) { cfg.exempt_extensions = l }
-    if opt_str_list(r, "exemptPaths", false) is .Some(l) { cfg.exempt_paths = l }
-    if opt_str_list(r, "execEnvAllowlist", false) is .Some(l) { cfg.exec_env_allowlist = l }
-    if opt_str_list(r, "safetyLogPaths", false) is .Some(l) { cfg.safety_log_paths = l }
+    if jbool(r, "allowPrivateUrls") is .Some(v) { cfg.allow_private_urls = v }; if jbool(r, "safetyAudit") is .Some(v) { cfg.safety_audit = v }
+    if ju64(r, "safetyWindowHours") is .Some(v) && v > 0u64 { cfg.safety_window_hours = v }; if ju64(r, "safetyPrecheckWarnCount") is .Some(v) { cfg.safety_precheck_warn_count = v }
+    if ju64(r, "safetyPrecheckLimit") is .Some(v) { cfg.safety_precheck_limit = v }; if jstr(r, "toolLoading") is .Some(v) && parse_tool_loading_mode(v) is .Some(m) { cfg.tool_loading = m }
+    if opt_str_list(r, "exemptExtensions", true) is .Some(l) { cfg.exempt_extensions = l }; if opt_str_list(r, "exemptPaths", false) is .Some(l) { cfg.exempt_paths = l }
+    if opt_str_list(r, "execEnvAllowlist", false) is .Some(l) { cfg.exec_env_allowlist = l }; if opt_str_list(r, "safetyLogPaths", false) is .Some(l) { cfg.safety_log_paths = l }
 }
 
 pub fn Config.apply_env_pair(mut cfg: Config, key: str, value: str) {
@@ -167,32 +122,18 @@ pub fn Config.apply_env_pair(mut cfg: Config, key: str, value: str) {
     else if key == "AGY_DART_POST_COMPACT_AUTO_INJECT" && parse_bool_flag(v) is .Some(b) { cfg.post_compact_auto_inject = b }
     else if key == "AGY_DART_TOOL_LOADING" && parse_tool_loading_mode(v) is .Some(m) { cfg.tool_loading = m }
 }
-
 pub fn Config.effective_db_path(cfg: Config, home: str) -> str {
     if !cfg.db_path.is_empty() { cfg.db_path.clone() } else { std.path.join(std.path.join(home, ".agy-blood"), "context.db") }
 }
-
 pub struct OutlineSymbol { pub line: u64, pub kind: str, pub signature: str }
-
 pub fn extract_outline_symbols(file_path: str, content: str) -> Vec<OutlineSymbol> {
-    let ext = ext_of_path(file_path)
-    let lines = content.lines(); let out: Vec<OutlineSymbol> = []
+    let ext = ext_of_path(file_path); let lines = content.lines(); let out: Vec<OutlineSymbol> = []
     if ext == ".patch" || ext == ".diff" {
-        for i in 0..lines.len() {
-            let l = lines[i]
-            if l.starts_with("diff --git ") || l.starts_with("+++ ") || l.starts_with("@@ ") {
-                out.push(OutlineSymbol { line: i + 1u64, kind: "hunk", signature: truncate_utf8_bytes(l.trim(), 140u64) })
-            }
-        }
+        for i in 0..lines.len() { let l = lines[i]; if l.starts_with("diff --git ") || l.starts_with("+++ ") || l.starts_with("@@ ") { out.push(OutlineSymbol { line: i + 1u64, kind: "hunk", signature: truncate_utf8_bytes(l.trim(), 140u64) }) } }
         return out
     }
     if ext == ".md" || ext == ".mdx" {
-        for i in 0..lines.len() {
-            let l = lines[i].trim()
-            if l.starts_with("# ") || l.starts_with("## ") || l.starts_with("### ") {
-                out.push(OutlineSymbol { line: i + 1u64, kind: "heading", signature: truncate_utf8_bytes(l, 140u64) })
-            }
-        }
+        for i in 0..lines.len() { let l = lines[i].trim(); if l.starts_with("# ") || l.starts_with("## ") || l.starts_with("### ") { out.push(OutlineSymbol { line: i + 1u64, kind: "heading", signature: truncate_utf8_bytes(l, 140u64) }) } }
         return out
     }
     for i in 0..lines.len() {
