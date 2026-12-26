@@ -4,10 +4,10 @@ import concurrent.futures
 import json
 import os
 import subprocess
-import sys
 import tempfile
 
-BLOOD_BIN = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "target", "agy-blood"))
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+BLOOD_BIN = os.path.abspath(os.path.join(REPO_ROOT, "target", "agy-blood"))
 WORKERS = 8
 ROUNDS = 5
 
@@ -80,8 +80,17 @@ def main():
             for f in concurrent.futures.as_completed(futs):
                 f.result()
 
-        # Verify integrity via doctor (and sqlite3 if available)
-        doc = subprocess.run([BLOOD_BIN, "doctor", "--target", "/home/xus/.gemini/config/plugins/agy-dart"], text=True, capture_output=True, env=init_env, timeout=10)
+        # Verify integrity via doctor against a temporary staged plugin install
+        plugin_dir = os.path.join(tmp, "plugin")
+        subprocess.run(
+            [BLOOD_BIN, "install", "--target", plugin_dir, "--repo-root", REPO_ROOT],
+            text=True,
+            check=True,
+            capture_output=True,
+            env=init_env,
+            timeout=15,
+        )
+        doc = subprocess.run([BLOOD_BIN, "doctor", "--target", plugin_dir], text=True, capture_output=True, env=init_env, timeout=10)
         assert doc.returncode == 0, f"doctor failed: {doc.stdout} {doc.stderr}"
         assert "sources=40" in doc.stdout, f"expected 40 indexed sources in shared WAL DB, got: {doc.stdout}"
         if subprocess.run(["which", "sqlite3"], capture_output=True).returncode == 0:

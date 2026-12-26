@@ -3,12 +3,13 @@
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
 
-DEFAULT_NODE_PLUGIN = "/home/xus/.gemini/config/plugins/agy-dart"
+DEFAULT_NODE_PLUGIN = os.path.expanduser("~/.gemini/config/plugins/agy-dart")
 BLOOD_BIN = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "target", "agy-blood"))
 
 
@@ -28,7 +29,7 @@ def mcp_roundtrip(cmd, requests, cwd=None, env=None, timeout=20):
     except subprocess.TimeoutExpired:
         proc.kill()
         out, err = proc.communicate()
-        raise RuntimeError(f"MCP command timed out: {cmd}\nstderr={err}")
+        raise RuntimeError(f"MCP command timed out: {cmd}\nstderr={err}") from None
     replies = []
     for line in out.splitlines():
         line = line.strip()
@@ -475,7 +476,7 @@ def check_install_suite():
             by_id = {r["id"]: r for r in reps if "id" in r}
             if len(by_id.get(2, {}).get("result", {}).get("tools", [])) != expected_cnt:
                 failures.append(f"installed mcp {sname} tool count mismatch")
-        agy_bin = "/home/xus/.local/bin/agy"
+        agy_bin = shutil.which("agy") or os.path.expanduser("~/.local/bin/agy")
         if os.path.exists(agy_bin):
             vp = subprocess.run([agy_bin, "plugin", "validate", target, "--strict", "--json"], capture_output=True, text=True, timeout=15)
             if vp.returncode != 0:

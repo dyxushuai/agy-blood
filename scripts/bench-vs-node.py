@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import time
 
-DEFAULT_NODE_PLUGIN = "/home/xus/.gemini/config/plugins/agy-dart"
+DEFAULT_NODE_PLUGIN = os.path.expanduser("~/.gemini/config/plugins/agy-dart")
 BLOOD_BIN = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "target", "agy-blood"))
 COLD_RUNS = 11
 STEADY_RUNS = 20

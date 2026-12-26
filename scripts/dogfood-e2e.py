@@ -5,19 +5,16 @@ import http.server
 import json
 import os
 import re
+import shutil
 import sqlite3
 import subprocess
-import sys
 import tempfile
 import threading
 import time
 
-DEFAULT_PLUGIN_DIR = "/home/xus/.gemini/config/plugins/agy-dart"
-DEFAULT_AGY_BIN = "/home/xus/.local/bin/agy"
-DEFAULT_TRANSCRIPT = (
-    "/home/xus/.gemini/antigravity-cli/brain/"
-    "e1c4d553-e13f-4cff-bd5f-10c11a418c15/.system_generated/logs/transcript.jsonl"
-)
+DEFAULT_PLUGIN_DIR = os.path.expanduser("~/.gemini/config/plugins/agy-dart")
+DEFAULT_AGY_BIN = shutil.which("agy") or os.path.expanduser("~/.local/bin/agy")
+DEFAULT_TRANSCRIPT = ""
 
 
 def run_cmd(cmd, *, input_text=None, cwd=None, env=None, timeout=60):
@@ -107,7 +104,8 @@ def suite_a(plugin_dir, agy_bin):
 
 def suite_b(plugin_dir, transcript_path):
     bin_path = os.path.join(plugin_dir, "bin", "agy-blood")
-    p, dt_cache = run_cmd([bin_path, "audit", "cache", transcript_path])
+    cache_cmd = [bin_path, "audit", "cache", transcript_path] if transcript_path else [bin_path, "audit", "cache"]
+    p, dt_cache = run_cmd(cache_cmd)
     assert p.returncode == 0, f"audit cache failed: {p.stdout} {p.stderr}"
     m_in = re.search(r"Input tokens:\s*(\d+)", p.stdout)
     m_hr = re.search(r"hit rate:\s*(\d+)%", p.stdout)
@@ -116,7 +114,7 @@ def suite_b(plugin_dir, transcript_path):
     assert m_in and int(m_in.group(1)) > 0, f"audit cache Input tokens==0: {p.stdout}"
     assert m_hr and int(m_hr.group(1)) > 0, f"audit cache hit rate==0: {p.stdout}"
     assert m_last and int(m_last.group(1)) > 0, f"audit cache Last context==0: {p.stdout}"
-    assert m_cmp and int(m_cmp.group(1)) >= 2, f"audit cache Compactions<2: {p.stdout}"
+    assert m_cmp and (int(m_cmp.group(1)) >= 2 if transcript_path else int(m_cmp.group(1)) >= 0), f"audit cache Compactions unexpected: {p.stdout}"
 
     p, dt_safe = run_cmd([bin_path, "audit", "safety"])
     assert p.returncode == 0, f"audit safety failed: {p.stdout} {p.stderr}"
