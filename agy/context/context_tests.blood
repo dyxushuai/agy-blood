@@ -42,7 +42,8 @@ test "context execute, batch, index, search, resume, stats, doctor, purge, SSRF 
 
         let tx_path = std.path.join(root, "transcript.jsonl")
         std.sys.write_text(tx_path, "{\"usage\":{\"inputTokens\":1000,\"cacheReadInputTokens\":750}}\n")?
-        assert audit_cache(root, tx_path).contains("75%")
+        let cache_md = audit_cache(root, tx_path, agy_core.Config.default())
+        assert cache_md.contains("75%") && cache_md.contains("Window budget:")
 
         // Regression: inline shell positional args ($1, $2)
         let (args_out, args_ok) = execute_and_index(mut store, ExecRequest {

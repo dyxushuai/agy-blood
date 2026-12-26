@@ -84,3 +84,69 @@ test "hooks regression: soft read guard on fresh DB, quoted self_bin, cat guard,
         assert agy_core.match_filter_rule("FOO=bar git status") is .None
     }
 }
+
+test "hooks wired config: exempt lists, outline cache, diff_read, repo_cache, cache_watch" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("agy-hooks-wired")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = td.path()
+        let db = std.path.join(root, "ctx.db")
+
+        // 1. exempt_extensions & exempt_paths allow oversized files
+        let big_log = std.path.join(root, "big.blood")
+        let buf = std.bytes.Bytes.new()
+        buf.push_str("namespace bigdemo\npub fn important_symbol() -> str {\n  \"ok\"\n}\n")
+        for _i in 0..2000 { buf.push_str("let pad_line = \"01234567890123456789\"\n") }
+        let big_txt = buf.into_str_lossy()
+        std.sys.write_text(big_log, big_txt)?
+        let ex_cfg = agy_core.Config { exempt_extensions: [".blood"], ..agy_core.Config.default() }
+        let ex_res = handle_pre_tool_use("{\"conversationId\":\"w1\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"read_file\",\"args\":{\"Path\":\"$big_log\"}}}", ex_cfg, db, "/bin/agy-blood")
+        assert ex_res == "{\"decision\":\"allow\"}"
+
+        let ep_cfg = agy_core.Config { exempt_paths: ["**/big.blood"], ..agy_core.Config.default() }
+        let ep_res = handle_pre_tool_use("{\"conversationId\":\"w1\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"read_file\",\"args\":{\"Path\":\"$big_log\"}}}", ep_cfg, db, "/bin/agy-blood")
+        assert ep_res == "{\"decision\":\"allow\"}"
+
+        // 2. Read guard denial includes inline outline and populates outline_cache
+        let og_cfg = agy_core.Config { outline_db: true, ..agy_core.Config.default() }
+        let og_res = handle_pre_tool_use("{\"conversationId\":\"w2\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"read_file\",\"args\":{\"Path\":\"$big_log\"}}}", og_cfg, db, "/bin/agy-blood")
+        assert og_res.contains("\"deny\"") && og_res.contains("important_symbol")
+
+        // 3. diff_read saves snapshot on PostToolUse and returns compact diff when file changes
+        let src = std.path.join(root, "diffme.txt")
+        let body_buf = std.bytes.Bytes.new()
+        for i in 0..220 { body_buf.push_str("line number $i unchanged content payload\n") }
+        let v1 = body_buf.into_str_lossy()
+        std.sys.write_text(src, v1)?
+        let dr_cfg = agy_core.Config { diff_read: true, read_dedup: true, ..agy_core.Config.default() }
+        let _ = handle_post_tool_use("{\"conversationId\":\"w3\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"read_file\",\"args\":{\"Path\":\"$src\"}}}", dr_cfg, db)
+        let v2 = "${v1}ADDED_LINE_999\n"
+        std.sys.write_text(src, v2)?
+        let dr_deny = handle_pre_tool_use("{\"conversationId\":\"w3\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"read_file\",\"args\":{\"Path\":\"$src\"}}}", dr_cfg, db, "/bin/agy-blood")
+        assert dr_deny.contains("compact diff below") && dr_deny.contains("ADDED_LINE_999")
+        let dr_retry = handle_pre_tool_use("{\"conversationId\":\"w3\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"read_file\",\"args\":{\"Path\":\"$src\"}}}", dr_cfg, db, "/bin/agy-blood")
+        assert dr_retry == "{\"decision\":\"allow\"}"
+
+        // 4. repo_hubs + repo_cache in SessionStart
+        std.sys.write_text(std.path.join(root, "README.md"), "# demo\n")?
+        let init_cmd = std.sys.command("sh")
+        std.sys.in_dir(mut init_cmd, root)
+        std.sys.arg(mut init_cmd, "-c")
+        std.sys.arg(mut init_cmd, "git init -q && git config user.email t@t && git config user.name t && git add README.md && git commit -qm init")
+        let _ = std.sys.Process.run_status(init_cmd)?
+        let ss_cfg = agy_core.Config { stable_prefix_only: true, repo_hubs: true, ..agy_core.Config.default() }
+        let ss1 = handle_session_start("{\"conversationId\":\"w4\",\"cwd\":\"$root\"}", ss_cfg, db)
+        assert ss1.contains("Hubs: README.md")
+        let ss2 = handle_session_start("{\"conversationId\":\"w4\",\"cwd\":\"$root\"}", ss_cfg, db)
+        assert ss2.contains("Hubs: README.md")
+
+        // 5. cache_watch one-shot advisory in PreInvocation without metadata
+        let tx = std.path.join(root, "cw.jsonl")
+        std.sys.write_text(tx, "{\"usage\":{\"inputTokens\":140000}}\n")?
+        let cw_cfg = agy_core.Config { cache_watch: true, warn_tokens: 130000u64, critical_tokens: 160000u64, window_tokens: 200000u64, ..agy_core.Config.default() }
+        let cw1 = handle_pre_invocation("{\"conversationId\":\"w5\",\"transcriptPath\":\"$tx\"}", cw_cfg, db)
+        assert cw1.contains("cache-watch") && cw1.contains("warn") && !cw1.contains("\"metadata\"")
+        let cw2 = handle_pre_invocation("{\"conversationId\":\"w5\",\"transcriptPath\":\"$tx\"}", cw_cfg, db)
+        assert cw2 == "{}"
+    }
+}

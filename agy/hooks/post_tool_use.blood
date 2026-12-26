@@ -50,8 +50,8 @@ pub fn handle_post_tool_use(raw_stdin: str, cfg: agy_core.Config, db_path: str) 
                 let e_line: i64 = if args.get("EndLine") is .Some(n) && n.as_i64() is .Some(v) { v } else { 0i64 }
                 let _ = try {
                     store.upsert_file_read(agy_store.FileReadRecord {
-                        session_id,
-                        file_path: abs,
+                        session_id: session_id.clone(),
+                        file_path: abs.clone(),
                         start_line: s_line,
                         end_line: e_line,
                         mtime_ns: st.modified.ns,
@@ -66,10 +66,34 @@ pub fn handle_post_tool_use(raw_stdin: str, cfg: agy_core.Config, db_path: str) 
                         read_context_tokens: 0i64,
                     })?
                 }
+                if cfg.diff_read && st.len <= cfg.inline_outline_max_bytes {
+                    let txt_opt: Option<str> = try { std.sys.Fs.read_text(abs)? }
+                    if txt_opt is .Some(full_txt) {
+                        let snap_txt = if e_line > 0i64 && e_line >= s_line {
+                            slice_lines_raw(full_txt, s_line.to_u64(), e_line.to_u64())
+                        } else {
+                            full_txt
+                        }
+                        let _ = try { store.save_snapshot(session_id, abs, s_line, e_line, snap_txt, st.modified.ns, st.inode.to_i64())? }
+                    }
+                }
             }
         }
     }
     "{}"
+}
+
+pub fn slice_lines_raw(content: str, start_line: u64, end_line: u64) -> str {
+    let lines = content.lines()
+    let lo = if start_line < 1u64 { 0u64 } else { start_line - 1u64 }
+    if lo >= lines.len() { return "" }
+    let hi = if end_line == 0u64 || end_line > lines.len() { lines.len() } else { end_line }
+    let out = std.bytes.Bytes.new()
+    for i in lo..hi {
+        out.push_str(lines[i])
+        out.push_byte('\n')
+    }
+    out.into_str_lossy()
 }
 
 priv fn extract_post_tool(root: std.json.DocNode) -> (str, str) {

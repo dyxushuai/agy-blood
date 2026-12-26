@@ -162,9 +162,9 @@ priv fn evaluate_read_tool(
         }
     }
 
-    // Tier-0 exempt paths: instruction files, binaries/media/docs, page-ranged view_file
+    // Tier-0 exempt paths: instruction files, binaries/media/docs, user exemptions, page-ranged view_file
     let ext = agy_core.ext_of_path(abs)
-    if agy_core.is_binary_or_exempt_ext(ext) || is_instruction_file(abs) {
+    if agy_core.is_binary_or_exempt_ext(ext) || is_instruction_file(abs) || is_user_exempt(abs, ext, cfg) {
         return agy_core.encode_pre_tool_allow(proto)
     }
     if tool_name == "view_file" && (has_field(args, "StartPage") || has_field(args, "EndPage")) {
@@ -189,8 +189,10 @@ priv fn evaluate_read_tool(
                     store.find_file_read(session_id, abs, start_line, end_line)?
                 }
                 if prev_opt is .Some(.Some(prev)) {
+                    let age_ok = cfg.diff_read_max_age_ms == 0u64 ||
+                        (agy_store.now_ms() - prev.read_ts) <= cfg.diff_read_max_age_ms.to_i64()
                     let unchanged = prev.mtime_ns == st.modified.ns && prev.file_size == st.len.to_i64() && prev.ino == st.inode.to_i64()
-                    if unchanged && !prev.bypass_armed {
+                    if age_ok && unchanged && !prev.bypass_armed {
                         let _ = try {
                             store.upsert_file_read(agy_store.FileReadRecord { bypass_armed: true, ..prev })?
                         }
@@ -199,6 +201,30 @@ priv fn evaluate_read_tool(
                             proto,
                             "Unchanged file already read in this session (${raw_path}, L${start_line}-${end_line}). Reuse cached context or retry read_file once to bypass.",
                         )
+                    }
+                    if age_ok && cfg.diff_read && !unchanged && !prev.bypass_armed && st.len <= cfg.inline_outline_max_bytes {
+                        let snap_opt: Option<Option<str>> = try { store.load_snapshot(session_id, abs, start_line, end_line)? }
+                        if snap_opt is .Some(.Some(old_snap)) {
+                            let cur_opt: Option<str> = try { std.sys.Fs.read_text(abs)? }
+                            if cur_opt is .Some(full_cur) {
+                                let cur_slice = if end_line > 0i64 && end_line >= start_line {
+                                    slice_lines_raw(full_cur, start_line.to_u64(), end_line.to_u64())
+                                } else {
+                                    full_cur
+                                }
+                                let d = agy_core.unified_diff(old_snap, cur_slice, "a/$raw_path", "b/$raw_path", 2u64, 2400u64)
+                                if !d.patch.is_empty() && d.patch.len() < cur_slice.len() / 2u64 {
+                                    let _ = try {
+                                        store.upsert_file_read(agy_store.FileReadRecord { bypass_armed: true, ..prev })?
+                                    }
+                                    agy_store.Store.close(move store)
+                                    return agy_core.encode_pre_tool_deny(
+                                        proto,
+                                        "File changed since last read (compact diff below; retry read_file once for full file):\n${d.patch}",
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
                 agy_store.Store.close(move store)
@@ -265,10 +291,14 @@ priv fn evaluate_read_tool(
                     agy_store.Store.close(move store)
                 }
             }
-            return agy_core.encode_pre_tool_deny(
-                proto,
-                "File exceeds read guard (${st.len}B > ${cutoff}B): ${raw_path}. Use ranged read_file (<=800 lines) or read_slices({ outlines: [...] }), or retry once in soft mode.",
-            )
+            let outline_block = if st.len <= cfg.inline_outline_max_bytes {
+                build_or_cache_outline(db_path, abs, raw_path, st, cfg.outline_db)
+            } else {
+                ""
+            }
+            let base_msg = "File exceeds read guard (${st.len}B > ${cutoff}B): ${raw_path}. Use ranged read_file (<=800 lines) or read_slices({ outlines: [...] }), or retry once in soft mode."
+            let full_msg = if outline_block.is_empty() { base_msg } else { "${base_msg}\n${outline_block}" }
+            return agy_core.encode_pre_tool_deny(proto, full_msg)
         }
     }
     agy_core.encode_pre_tool_allow(proto)
@@ -296,6 +326,53 @@ priv fn check_sensitive_warn_block(db_path: str, session_id: str, abs: str) -> b
             false
         }
     }
+}
+
+priv fn build_or_cache_outline(
+    db_path: str,
+    abs: str,
+    rel: str,
+    st: std.sys.Stat,
+    use_cache: bool,
+) -> str needs { std.sys.Fs, std.sys.Clock } {
+    if use_cache && (try { std.sys.Fs.exists(db_path)? }) is .Ok(true) {
+        let store_opt: Option<agy_store.Store> = try { agy_store.Store.open(db_path, true)? }
+        if move store_opt is .Some(store) {
+            let cached_opt: Option<Option<str>> = try { store.get_outline_cache(abs, st.modified.ns, st.len.to_i64())? }
+            if cached_opt is .Some(.Some(cached)) && !cached.is_empty() {
+                agy_store.Store.close(move store)
+                return cached
+            }
+            agy_store.Store.close(move store)
+        }
+    }
+    let txt_opt: Option<str> = try { std.sys.Fs.read_text(abs)? }
+    let .Some(txt) = txt_opt else { return "" }
+    let lines = agy_core.count_lines(txt)
+    let syms = agy_core.extract_outline_symbols(rel, txt)
+    let rendered = agy_core.render_outline(rel, lines, syms, 2000u64)
+    if use_cache && !rendered.is_empty() && (try { std.sys.Fs.exists(db_path)? }) is .Ok(true) {
+        let store_opt: Option<agy_store.Store> = try { agy_store.Store.open(db_path, true)? }
+        if move store_opt is .Some(store) {
+            let _ = try { store.put_outline_cache(abs, st.modified.ns, st.len.to_i64(), lines.to_i64(), rendered)? }
+            agy_store.Store.close(move store)
+        }
+    }
+    rendered
+}
+
+priv fn is_user_exempt(abs: str, ext: str, cfg: agy_core.Config) -> bool {
+    let low_ext = agy_core.ascii_lower(ext)
+    for i in 0..cfg.exempt_extensions.len() {
+        if low_ext == agy_core.ascii_lower(cfg.exempt_extensions[i]) { return true }
+    }
+    let segs = abs.split("/")
+    let leaf = if !segs.is_empty() { segs[segs.len() - 1u64].clone() } else { abs.clone() }
+    for i in 0..cfg.exempt_paths.len() {
+        let pat = cfg.exempt_paths[i]
+        if agy_core.glob_match(pat, abs) || agy_core.glob_match(pat, leaf) { return true }
+    }
+    false
 }
 
 priv fn is_instruction_file(abs: str) -> bool {

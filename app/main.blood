@@ -36,7 +36,7 @@ pub fn main() -> u8 fails { std.sys.IoError } {
         if args[0] == "audit" && args.len() >= 2u64 {
             if args[1] == "cache" {
                 let explicit = if args.len() >= 3u64 { args[2] } else { "" }
-                std.sys.Stdio.write_out(agy_context.audit_cache(home, explicit))?
+                std.sys.Stdio.write_out(agy_context.audit_cache(home, explicit, cfg))?
                 return 0u8
             }
             if args[1] == "safety" {

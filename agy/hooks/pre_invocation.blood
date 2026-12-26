@@ -32,13 +32,33 @@ pub fn handle_pre_invocation(raw_stdin: str, cfg: agy_core.Config, db_path: str)
         tx_text
     }
     let metrics = agy_core.analyze_transcript_jsonl(tail)
-    if metrics.compactions == 0u64 || metrics.last_compaction_id.is_empty() {
+    let has_compact = metrics.compactions > 0u64 && !metrics.last_compaction_id.is_empty()
+    let watch_level = if cfg.cache_watch && metrics.last_context_tokens >= cfg.critical_tokens {
+        "critical"
+    } else if cfg.cache_watch && metrics.last_context_tokens >= cfg.warn_tokens {
+        "warn"
+    } else {
+        ""
+    }
+    if !has_compact && watch_level.is_empty() {
         return "{}"
     }
 
     let store_opt: Option<agy_store.Store> = try { agy_store.Store.open(db_path, true)? }
     let .Some(store) = move store_opt else { return "{}" }
     defer agy_store.Store.close(move store)
+
+    if !has_compact {
+        let cw_key = "cache_watch_${watch_level}:$direct_conv"
+        let prev_cw: Option<Option<str>> = try { store.get_meta(cw_key)? }
+        if prev_cw is .Some(.Some(v)) && v == "1" {
+            return "{}"
+        }
+        let _ = try { store.set_meta(cw_key, "1")? }
+        return agy_core.encode_pre_invocation_anchor(
+            "[agy-dart cache-watch] Context at ${metrics.last_context_tokens}/${cfg.window_tokens} tokens ($watch_level). Consider /compact soon.",
+        )
+    }
 
     let meta_key = "compact_anchor_injected:$direct_conv"
     let ep_id = metrics.last_compaction_id.clone()

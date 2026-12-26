@@ -134,8 +134,21 @@ pub fn validate_manifest_dir(dir: str) -> Result<(), str> needs { std.sys.Fs } {
     let .Some(servers) = mcp_root.get("mcpServers") else {
         return .Err("mcp_config.json missing mcpServers object")
     }
-    if !servers.is_object() || servers.get("fast") is .None || servers.get("context") is .None {
-        return .Err("mcp_config.json mcpServers must define fast and context")
+    let .Some(fast_srv) = servers.get("fast") else {
+        return .Err("mcp_config.json mcpServers missing fast")
+    }
+    let .Some(ctx_srv) = servers.get("context") else {
+        return .Err("mcp_config.json mcpServers missing context")
+    }
+    if fast_srv.get("command") is .Some(fc) && fc.as_str() is .Some(s) {
+        if s.contains("$${PLUGIN_ROOT}") || s.contains("$${PLUGIN_DATA}") {
+            return .Err("mcp_config.json fast command must not use $${PLUGIN_ROOT}/$${PLUGIN_DATA}")
+        }
+    }
+    if ctx_srv.get("command") is .Some(cc) && cc.as_str() is .Some(s) {
+        if s.contains("$${PLUGIN_ROOT}") || s.contains("$${PLUGIN_DATA}") {
+            return .Err("mcp_config.json context command must not use $${PLUGIN_ROOT}/$${PLUGIN_DATA}")
+        }
     }
     let hooks_txt = read_text_opt(std.path.join(dir, "hooks.json"), "hooks.json")?
     let hooks_doc = try { std.json.Doc.parse(hooks_txt)? } catch {
@@ -352,7 +365,7 @@ pub fn render_mcp_config_json(tool_loading: str) -> str {
     } else {
         ""
     }
-    "{\n  \"mcpServers\": {\n    \"fast\": {\n      \"command\": \"$${PLUGIN_ROOT}/bin/agy-blood\",\n      \"args\": [\"mcp\", \"fast\"]$fast_tools\n    },\n    \"context\": {\n      \"command\": \"$${PLUGIN_ROOT}/bin/agy-blood\",\n      \"args\": [\"mcp\", \"context\"],\n      \"timeoutSeconds\": 310$ctx_tools\n    }\n  }\n}\n"
+    "{\n  \"mcpServers\": {\n    \"fast\": {\n      \"command\": \"sh\",\n      \"args\": [\"-c\", \"exec \\\"$$1/bin/agy-blood\\\" mcp fast\", \"_\", \"$${PLUGIN_ROOT}\"]$fast_tools\n    },\n    \"context\": {\n      \"command\": \"sh\",\n      \"args\": [\"-c\", \"exec \\\"$$1/bin/agy-blood\\\" mcp context\", \"_\", \"$${PLUGIN_ROOT}\"],\n      \"timeoutSeconds\": 310$ctx_tools\n    }\n  }\n}\n"
 }
 
 priv fn push_hook_command_json(mut out: std.bytes.Bytes, subcmd: str) {

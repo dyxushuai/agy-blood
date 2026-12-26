@@ -457,6 +457,29 @@ def check_install_suite():
                         failures.append(f"hook {ev} failed rc={hp.returncode} stderr={hp.stderr!r} cmd={cmd}")
                     else:
                         json.loads(hp.stdout)
+        with open(os.path.join(target, "mcp_config.json")) as f:
+            servers = json.load(f)["mcpServers"]
+        for sname, expected_cnt in (("fast", 4), ("context", 8)):
+            spec = servers[sname]
+            if "${PLUGIN_ROOT}" in spec["command"] or "${PLUGIN_DATA}" in spec["command"]:
+                failures.append(f"mcp_config server {sname} command contains unexpanded placeholder: {spec['command']}")
+            cmd = [spec["command"]] + [a.replace("${PLUGIN_ROOT}", target) for a in spec.get("args", [])]
+            reqs = [
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "inst-check", "version": "1.0"}}},
+                {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+            ]
+            reps, err, rc = mcp_roundtrip(cmd, reqs, cwd=tmp, env=hook_env)
+            if rc != 0 or err:
+                failures.append(f"installed mcp {sname} failed rc={rc} stderr={err!r}")
+            by_id = {r["id"]: r for r in reps if "id" in r}
+            if len(by_id.get(2, {}).get("result", {}).get("tools", [])) != expected_cnt:
+                failures.append(f"installed mcp {sname} tool count mismatch")
+        agy_bin = "/home/xus/.local/bin/agy"
+        if os.path.exists(agy_bin):
+            vp = subprocess.run([agy_bin, "plugin", "validate", target, "--strict", "--json"], capture_output=True, text=True, timeout=15)
+            if vp.returncode != 0:
+                failures.append(f"agy plugin validate --strict failed rc={vp.returncode}: {vp.stdout} {vp.stderr}")
     return failures
 
 

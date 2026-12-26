@@ -39,6 +39,8 @@ pub fn dispatch_context_tool(
     let req_sid = json_opt_str(root, "sessionId")
     let sid = if !req_sid.is_empty() { req_sid } else if !default_session.is_empty() { default_session.clone() } else { "default" }
     if name == "ctx_execute" {
+        let req_to = json_u64(root, "timeoutSec")
+        let eff_to = if req_to > 0u64 { req_to } else { cfg.exec_timeout_ms / 1000u64 }
         let (txt, ok) = agy_context.execute_and_index(mut store, agy_context.ExecRequest {
             intent: json_opt_str(root, "intent"),
             language: json_opt_str(root, "language"),
@@ -47,7 +49,7 @@ pub fn dispatch_context_tool(
             args: json_str_vec(root, "args"),
             cwd,
             session_id: sid,
-            timeout_sec: json_u64(root, "timeoutSec"),
+            timeout_sec: eff_to,
             allowlist: cfg.exec_env_allowlist.clone(),
             redact: cfg.secret_redaction,
         })

@@ -47,10 +47,29 @@ pub fn handle_session_start(raw_stdin: str, cfg: agy_core.Config, db_path: str) 
     }
 
     let include_git = !cfg.stable_prefix_only && (!is_sub || cfg.subagent_include_git)
-    let snapshot = if !workspace_dir.is_empty() {
-        agy_fast.build_workspace_snapshot(workspace_dir, include_git)
-    } else {
-        ""
+    let snapshot = ""
+    if !workspace_dir.is_empty() {
+        let head_sha = if !include_git { agy_fast.workspace_head_sha(workspace_dir) } else { "" }
+        let cache_kind = if cfg.repo_hubs { "snap_hubs" } else { "snap_basic" }
+        let db_ok = (try { std.sys.Fs.exists(db_path)? }) is .Ok(true)
+        if db_ok && !include_git && !head_sha.is_empty() {
+            let store_opt: Option<agy_store.Store> = try { agy_store.Store.open(db_path, true)? }
+            if move store_opt is .Some(store) {
+                let cached_opt: Option<Option<str>> = try { store.get_repo_cache(workspace_dir, head_sha, cache_kind)? }
+                if cached_opt is .Some(.Some(cached)) && !cached.is_empty() {
+                    snapshot = cached
+                } else {
+                    snapshot = agy_fast.build_workspace_snapshot_opts(workspace_dir, false, cfg.repo_hubs)
+                    if !snapshot.is_empty() {
+                        let _ = try { store.put_repo_cache(workspace_dir, head_sha, cache_kind, snapshot)? }
+                    }
+                }
+                agy_store.Store.close(move store)
+            }
+        }
+        if snapshot.is_empty() {
+            snapshot = agy_fast.build_workspace_snapshot_opts(workspace_dir, include_git, cfg.repo_hubs)
+        }
     }
     let body = if snapshot.is_empty() {
         "agy-dart active: workspace context"
