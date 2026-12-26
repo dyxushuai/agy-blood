@@ -2,7 +2,7 @@
 
 Follow these procedures to install, upgrade, audit, switch tool-loading modes, and roll back `agy-blood`.
 
-## Prebuilt install (Linux x86_64)
+## Prebuilt install (Linux x86_64 and macOS arm64)
 
 Download, verify SHA-256, install the binary to `~/.local/bin/agy-blood`, and stage-install the Antigravity plugin (backing up any existing directory under `~/.agy-dart/backups/`):
 

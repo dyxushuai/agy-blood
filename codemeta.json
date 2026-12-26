@@ -3,7 +3,7 @@
   "@type": "SoftwareSourceCode",
   "name": "agy-blood",
   "description": "Native Blood 0.0.23 rewrite of the core agy-dart runtime for Google Antigravity: single 9.7 MiB multicall binary with 12 stdio MCP tools, 5 lifecycle hooks, SQLite WAL FTS5 and CJK search, zero Node.js, zero custom C FFI, seeded property tests, and TLA+ proofs.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "dateModified": "2026-12-26",
   "license": "https://spdx.org/licenses/MIT.html",
   "codeRepository": "https://github.com/dyxushuai/agy-blood",
@@ -13,7 +13,8 @@
     "Python"
   ],
   "operatingSystem": [
-    "Linux"
+    "Linux",
+    "macOS"
   ],
   "applicationCategory": "DeveloperApplication",
   "author": [

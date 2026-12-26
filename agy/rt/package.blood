@@ -1,7 +1,7 @@
 /// `agy.rt`: consolidated runtime (SQLite FTS5/trigram store, fast tools, context tools, hooks, MCP host).
 Package {
     name: "agy.rt"
-    version: "0.1.0"
+    version: "0.1.1"
     src: "."
     caps: [.Stdio, .Env, .Fs, .Clock, .Net, .Process, .Random, .Scheduler]
     test_caps: [.Stdio, .Env, .Fs, .Clock, .Net, .Process, .Random, .Scheduler]

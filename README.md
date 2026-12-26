@@ -32,13 +32,13 @@ Keep search, indexed context, and lifecycle hooks separated behind clear capabil
 
 In five steps you will build `agy-blood`, install it with a backup, validate the manifests, run host audits, and know how to roll back.
 
-1. Install prebuilt Linux `x86_64` binary and Antigravity plugin (no Blood toolchain needed):
+1. Install prebuilt Linux `x86_64` or macOS `arm64` (Apple Silicon) binary and Antigravity plugin (no Blood toolchain needed):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/dyxushuai/agy-blood/main/scripts/install.sh | sh
 ```
 
-	Pass `--version v0.1.0`, `--prefix DIR`, `--target DIR`, `--tool-loading lazy`, `--binary-only`, or `--dry-run` via `sh -s -- ...`. To build from source with Blood `0.0.23`, `clang`, `ld.lld`, and `ripgrep` instead:
+	Pass `--version v0.1.1`, `--prefix DIR`, `--target DIR`, `--tool-loading lazy`, `--binary-only`, or `--dry-run` via `sh -s -- ...`. To build from source with Blood `0.0.23`, `clang`, `ld.lld` (Linux), and `ripgrep` instead:
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
@@ -105,7 +105,7 @@ Cold hooks hit the Linux `fork+execve` floor (`~1.0-1.2 ms`). `ctx_index` lags C
 
 ## How agy-blood compares
 
-| Dimension | `agy-blood` (`0.1.0`) | Node `agy-dart` v1.22.13 | Antigravity without plugin |
+| Dimension | `agy-blood` (`0.1.1`) | Node `agy-dart` v1.22.13 | Antigravity without plugin |
 | --- | --- | --- | --- |
 | Runtime dependency | None (`9.7 MiB` binary) | Node.js runtime | None |
 | Custom C FFI | None (`pkg/diff` allowlist) | `node:sqlite` C binding | Not applicable |

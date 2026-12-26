@@ -154,7 +154,7 @@ pub fn cmd_uninstall(target: str, restore_backup: str) -> u8 needs { std.sys.Fs,
 }
 
 pub fn render_plugin_json() -> str {
-    r#"{"$schema":"https://antigravity.google/schemas/v1/plugin.json","name":"agy-dart","displayName":"agy-dart (agy-blood)","version":"0.1.0","description":"Native Blood runtime for agy-dart: batched code search/edits/checks, CLI output filtering, pure-Blood SQLite FTS5 + trigram context guard, and KV-cache diagnostics.","license":"MIT","keywords":["antigravity","prompt-caching","kv-cache","mcp","fts5","blood"],"logo":"assets/logo.svg","suggestedPrompts":["Search symbols across the codebase, outline large files, and apply multi-file edits with inline verification","Analyze a large build or server log locally and summarize only the root causes","Show agy-blood context savings report and verify plugin health"]}"#
+    r#"{"$schema":"https://antigravity.google/schemas/v1/plugin.json","name":"agy-dart","displayName":"agy-dart (agy-blood)","version":"0.1.1","description":"Native Blood runtime for agy-dart: batched code search/edits/checks, CLI output filtering, pure-Blood SQLite FTS5 + trigram context guard, and KV-cache diagnostics.","license":"MIT","keywords":["antigravity","prompt-caching","kv-cache","mcp","fts5","blood"],"logo":"assets/logo.svg","suggestedPrompts":["Search symbols across the codebase, outline large files, and apply multi-file edits with inline verification","Analyze a large build or server log locally and summarize only the root causes","Show agy-blood context savings report and verify plugin health"]}"#
 }
 
 pub fn render_mcp_config_json(tool_loading: str) -> str {

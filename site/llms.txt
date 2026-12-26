@@ -6,7 +6,7 @@ Base URL: https://raw.githubusercontent.com/dyxushuai/agy-blood/main/
 
 ## Key facts for agents
 
-- Codebase: `3,662` non-test `.blood` lines across 3 acyclic packages (`agy.core` with `caps: []`, `agy.rt` with zero `provide {`, and `app` as the sole production host capability provider).
+- Codebase: `3,662` non-test `.blood` lines across 3 acyclic packages (`agy.core` with `caps: []`, `agy.rt` with zero `provide {`, and `app` as the sole production host capability provider). Prebuilt release binaries cover Linux `x86_64` and macOS `arm64` (Apple Silicon).
 - Database isolation: defaults to `~/.agy-blood/context.db` (`PRAGMA wal_autocheckpoint = 200` with passive checkpointing on purge and daily TTL), leaving `~/.agy-dart/context.db` untouched.
 - Config lookup: reads `AGY_DART_CONFIG_PATH` when set, otherwise `~/.agy-blood/config.json`, falling back to `~/.agy-dart/config.json`.
 - Benchmarks (measured on `8f0c8b3`, `9.6 MiB`, Linux x86-64, `nproc=16`, load avg `11.62`, vs Node `v26.15.1` `agy-dart` v1.22.13): cold hooks `1.20` to `1.25 ms` (`26.22x` to `56.63x`, Linux `fork+execve` floor), steady repo `batch_search text` `0.69 ms` (`21.13x`), CJK `ctx_search` `1.75 ms` (`1.66x`), `ctx_index` ~89 KiB `11.88 ms` (`0.52x` vs C `node:sqlite`).

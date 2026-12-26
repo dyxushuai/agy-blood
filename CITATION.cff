@@ -2,7 +2,7 @@ cff-version: 1.2.0
 message: "If you use agy-blood in research or engineering workflows, please cite it using this metadata."
 title: "agy-blood: Native Blood rewrite of the core agy-dart runtime for Google Antigravity"
 type: software
-version: 0.1.0
+version: 0.1.1
 date-released: 2026-12-26
 license: MIT
 repository-code: "https://github.com/dyxushuai/agy-blood"

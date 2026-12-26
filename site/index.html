@@ -33,8 +33,8 @@
         "name": "agy-blood",
         "description": "Native Blood 0.0.23 rewrite of the core agy-dart runtime for Google Antigravity: single 9.7 MiB multicall binary with 12 stdio MCP tools, 5 lifecycle hooks, SQLite WAL FTS5 and CJK search, zero Node.js, zero custom C FFI, seeded property tests, and TLA+ proofs.",
         "applicationCategory": "DeveloperApplication",
-        "operatingSystem": "Linux",
-        "softwareVersion": "0.1.0",
+        "operatingSystem": "Linux, macOS",
+        "softwareVersion": "0.1.1",
         "programmingLanguage": "Blood",
         "license": "https://spdx.org/licenses/MIT.html",
         "codeRepository": "https://github.com/dyxushuai/agy-blood",
@@ -962,9 +962,9 @@
 
       var INSTALL_DATA = {
         antigravity: {
-          note: "Linux x86_64 prebuilt installer verifies SHA-256, installs the binary, and validates all 3 JSON manifests before backing up the old plugin. Source builds require Blood 0.0.23, clang, ld.lld, and ripgrep.",
+          note: "Prebuilt installer covers Linux x86_64 and macOS arm64 (Apple Silicon), verifies SHA-256, installs the binary, and validates all 3 JSON manifests before backing up the old plugin. Source builds require Blood 0.0.23.",
           code: [
-            "# Prebuilt Linux x86_64 (no Blood toolchain needed)",
+            "# Prebuilt Linux x86_64 or macOS arm64 (no Blood toolchain needed)",
             "curl -fsSL https://raw.githubusercontent.com/dyxushuai/agy-blood/main/scripts/install.sh | sh",
             "",
             "# Or build from source with Blood 0.0.23",

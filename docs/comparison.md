@@ -4,7 +4,7 @@ This page compares `agy-blood` with the Node.js `agy-dart` v1.22.13 runtime and 
 
 ## Side-by-side comparison
 
-| Dimension | `agy-blood` (`0.1.0`) | Node `agy-dart` v1.22.13 | Antigravity without plugin |
+| Dimension | `agy-blood` (`0.1.1`) | Node `agy-dart` v1.22.13 | Antigravity without plugin |
 | --- | --- | --- | --- |
 | Runtime dependency | None (single `9.7 MiB` binary) | Node.js runtime | None |
 | Custom C FFI | None (`pkg/diff` allowlisted callbacks only) | Native C `node:sqlite` binding | Not applicable |
@@ -52,5 +52,5 @@ Do not choose `agy-blood` if you depend on any of these items:
 
 - **Desktop UI features**: Sidecar web dashboard GUI or macOS and Windows Dynamic Island popouts.
 - **Session distillation or watchdog**: Stall Watchdog or automated Memory Bank distillation (for persistent cross-agent Markdown memory, pair with [kura](https://github.com/dyxushuai/kura)).
-- **No Blood `0.0.23` build environment**: Building from source requires Blood `0.0.23`, `clang`, and `ld.lld` on Linux x86-64.
+- **No Blood `0.0.23` build environment outside prebuilt targets**: Prebuilt binaries cover Linux `x86_64` and macOS `arm64` (Apple Silicon); other platforms require building from source with Blood `0.0.23`.
 - **Faster large-document SQLite indexing than C `node:sqlite`**: `ctx_index` on ~89 KiB unique documents runs in `11.88 ms` vs `6.22 ms` in Node.

@@ -1,6 +1,6 @@
 # CLI, MCP, and configuration reference
 
-This reference lists every MCP tool, hook subcommand, CLI command, and environment variable implemented by `agy-blood` `0.1.0`.
+This reference lists every MCP tool, hook subcommand, CLI command, and environment variable implemented by `agy-blood` `0.1.1`.
 
 ## `agy-dart_fast` MCP server (`4` tools)
 

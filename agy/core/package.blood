@@ -2,7 +2,7 @@
 /// Zero host capabilities and zero custom FFI.
 Package {
     name: "agy.core"
-    version: "0.1.0"
+    version: "0.1.1"
     src: "."
     caps: []
     deps: [
