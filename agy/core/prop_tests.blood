@@ -1,0 +1,164 @@
+namespace agy_core
+
+priv fn prop_str(mut t: std.Tape, alpha: str, max_len: u64) -> str {
+    let n = t.uint_span(0u64, max_len)
+    let b = std.bytes.Bytes.with_capacity(n)
+    for _ in 0..n { b.push_byte(alpha.byte(t.pick(alpha.len()))) }
+    b.into_str_lossy()
+}
+
+// 1. glob_match reflexivity, wildcard matching, and crash freedom
+test "seeded glob_match reflexivity and wildcards" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    for _ in 0..24 {
+        let seg_a = prop_str(mut t, "abcde01._-", 8u64)
+        let seg_b = prop_str(mut t, "abcde01._-", 8u64)
+        let path = "$seg_a/$seg_b.blood"
+        assert glob_match(path, path)
+        assert glob_match("**/*.blood", path)
+        assert glob_match("*.blood", "$seg_b.blood")
+        assert !glob_match("*.blood", path)
+        let _ = glob_match(prop_str(mut t, "ab*?/", 10u64), path)
+    }
+}
+
+// 2. UTF-8 truncation, ceil_char_boundary, and post-compact anchor tail preservation
+test "seeded utf8 truncation and anchor tail preservation" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let pieces: [str; 5] = ["a", "é", "中", "🚀", "/"]
+    for _ in 0..20 {
+        let b = std.bytes.Bytes.new()
+        let cnt = t.uint_span(1u64, 40u64)
+        for _ in 0..cnt { b.push_str(pieces[t.pick(5u64)]) }
+        let s = b.into_str_lossy()
+        let cap = t.uint_span(0u64, 80u64)
+        let tr = truncate_utf8_bytes(s, cap)
+        assert tr.len() <= cap
+        assert (try { std.text.from_utf8_slice(tr)? }) is .Ok(_)
+        let cb = ceil_char_boundary(s, t.uint_span(0u64, s.len() + 5u64))
+        assert cb <= s.len()
+        if cb < s.len() { assert (s.byte(cb) & 0xc0u8) != 0x80u8 }
+        let long_path = "/very/long/nested/directory/structure/repeating/path/segments/for/testing/overflow/target_file_${cnt}.blood"
+        let anchor = build_post_compact_anchor("conv-1", [long_path], "PASS: check", "", 500u64)
+        assert anchor.len() <= 500u64
+        assert anchor.contains("target_file_${cnt}.blood")
+        assert !encode_pre_invocation_anchor(anchor).contains("\"metadata\"")
+    }
+}
+
+// 3. water_fill_budgets conservation, fairness, and unclipped small entries
+test "seeded water_fill_budgets respects cap and preserves small items" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    for _ in 0..24 {
+        let n = t.uint_span(1u64, 12u64)
+        let sizes: Vec<u64> = []
+        let total_sz = 0u64
+        for _ in 0..n { let sz = t.uint_span(0u64, 300u64); sizes.push(sz); total_sz += sz }
+        let budget = t.uint_span(1u64, 1000u64)
+        let allocs = water_fill_budgets(sizes, budget)
+        assert allocs.len() == n
+        let sum = 0u64
+        for i in 0..n {
+            assert allocs[i] <= sizes[i]
+            sum += allocs[i]
+        }
+        assert sum <= budget
+        if total_sz <= budget { assert sum == total_sz }
+        else { assert sum == budget }
+    }
+}
+
+// 4. redact_secrets fast-path hint oracle vs unguarded regex scan
+priv fn redact_unguarded_oracle(text: str) -> u64 {
+    let pats: [str; 13] = [
+        "-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
+        "sk-ant-[A-Za-z0-9_-]{20,}", "sk-proj-[A-Za-z0-9_-]{20,}", "sk-[A-Za-z0-9]{24,}",
+        "(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}", "github_pat_[A-Za-z0-9_]{30,}",
+        "xox[baprs]-[A-Za-z0-9-]{20,}", "AKIA[0-9A-Z]{16}", "AIza[0-9A-Za-z_-]{35}",
+        "(sk|rk|pk)_live_[0-9a-zA-Z]{16,}", "eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}",
+        "Bearer\\s+[A-Za-z0-9._~+/-]{20,}=*", "(postgres|postgresql|mysql|mongodb|redis)://[^\\s:@/]+:[^\\s@/]+@",
+    ]
+    let cur = text.clone(); let total = 0u64
+    for i in 0..pats.len() {
+        let m = try { regex.Matcher.compile(pats[i], regex.CompileOptions {})? } catch { regex.Refused { .. } => continue }
+        let sps = regex.find_all(m, cur)
+        if sps.len() > 0u64 {
+            let out = std.bytes.Bytes.new(); let c = 0u64; let raw: [u8] = cur
+            for j in 0..sps.len() { let sp = sps[j]; if sp.lo >= c && sp.hi <= raw.len() { out.push_bytes(raw[c..sp.lo]); out.push_str("[R]"); c = sp.hi } }
+            if c < raw.len() { out.push_bytes(raw[c..raw.len()]) }
+            cur = out.into_str_lossy(); total += sps.len()
+        }
+    }
+    total
+}
+
+test "seeded redact_secrets fast-path matches unguarded regex oracle" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let secrets: [str; 8] = [
+        "", "sk-ant-1234567890abcdefghij", "sk-proj-1234567890abcdefghij",
+        "ghp_1234567890abcdefghij1234", "AKIAIOSFODNN7EXAMPLE",
+        "AIzaSyDaGmWKa4JsXZ-HjGw7ISLn_3namBGewQe",
+        "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----",
+        "postgres://u:pass123@db.local/app",
+    ]
+    for _ in 0..16 {
+        let noise = prop_str(mut t, "abcxyz012_-:/@ ", 24u64)
+        let inj = secrets[t.pick(secrets.len())]
+        let sample = "$noise $inj $noise"
+        let got = redact_secrets(sample, true)
+        assert got.count == redact_unguarded_oracle(sample)
+        assert redact_secrets(sample, false).count == 0u64
+    }
+}
+
+// 5. SSRF validation backed by std.sys.IpAddr.parse + obfuscated IP blocking
+test "seeded ssrf ip and obfuscated url blocking" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let blocked: [str; 12] = [
+        "127.0.0.1", "10.0.0.1", "172.16.5.4", "192.168.1.1", "169.254.169.254",
+        "100.64.0.1", "::1", "::ffff:127.0.0.1", "fe80::1", "fc00::1", "0.0.0.0", "224.0.0.1",
+    ]
+    let bad_urls: [str; 6] = [
+        "http://2130706433/admin", "http://0x7f000001/x", "http://0177.0.0.1/x",
+        "http://localhost/secret", "http://metadata.google.internal/", "file:///etc/passwd",
+    ]
+    for _ in 0..16 {
+        let ip = blocked[t.pick(blocked.len())]
+        assert is_private_or_reserved_ip(ip)
+        assert validate_url_syntax("http://$ip/p", false) is .Err
+        assert validate_url_syntax(bad_urls[t.pick(bad_urls.len())], false) is .Err
+        let pub_b = t.uint_span(1u64, 9u64)
+        assert !is_private_or_reserved_ip("$pub_b.8.8.8")
+        assert validate_url_syntax("https://$pub_b.8.8.8/ok", false) is .Ok
+    }
+}
+
+// 6. strip_html_to_text drops script/style/noscript bodies and preserves visible text
+test "seeded strip_html_to_text strips scripts and decodes entities" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    for _ in 0..16 {
+        let vis = "x${prop_str(mut t, "abcdefg0123", 12u64)}"
+        let hid = "SECRET_${prop_str(mut t, "XYZ987", 8u64)}"
+        let html = "<!doctype html><html><head><style>.a{color:red} /* $hid */</style></head><body><script>let s='$hid';</script><noscript>$hid</noscript><p>hi &amp; $vis &lt;ok&gt;</p></body></html>"
+        assert looks_like_html(html)
+        let out = strip_html_to_text(html)
+        assert !out.contains(hid)
+        assert out.contains("hi & $vis <ok>")
+    }
+}
+
+// 7. shell_single_quote framing and unsafe shell syntax never matches cli-filter
+test "seeded unsafe shell syntax never rewritten by cli_filter" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let bad_ops: [str; 8] = ["|", ";", "&&", "||", "$$x", "`id`", "\n", "> /tmp/x"]
+    for _ in 0..20 {
+        let op = bad_ops[t.pick(bad_ops.len())]
+        assert has_unsafe_shell_syntax("git status $op echo hi")
+        assert match_filter_rule("git status $op echo hi") is .None
+        let raw = prop_str(mut t, "abc' \\\"$", 14u64)
+        let q = shell_single_quote(raw)
+        assert q.len() >= 2u64 && q.starts_with("'") && q.ends_with("'")
+    }
+    assert match_filter_rule("git status") == .Some("git-status")
+    assert match_filter_rule("cd /tmp && cargo test 2>&1") == .Some("cargo-test")
+}

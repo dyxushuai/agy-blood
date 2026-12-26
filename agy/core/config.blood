@@ -1,33 +1,12 @@
-/// Unified configuration model for agy-blood (`~/.agy-blood/config.json` + env overrides).
+/// Configuration model (`~/.agy-blood/config.json` + env overrides) and symbol outline extraction.
 namespace agy_core
 
 @derive(Copy, Eq, Show)
-pub enum ConfigSource {
-    Default
-    File
-    Env
-}
-
+pub enum ReadGuardMode { Soft, Strict, Off }
 @derive(Copy, Eq, Show)
-pub enum ReadGuardMode {
-    Soft
-    Strict
-    Off
-}
-
+pub enum SensitiveGuardMode { Off, Warn, Deny }
 @derive(Copy, Eq, Show)
-pub enum SensitiveGuardMode {
-    Off
-    Warn
-    Deny
-}
-
-@derive(Copy, Eq, Show)
-pub enum ToolLoadingMode {
-    FastEager
-    Lazy
-    Eager
-}
+pub enum ToolLoadingMode { FastEager, Lazy, Eager }
 
 pub struct Config {
     pub db_path: str = ""
@@ -37,14 +16,9 @@ pub struct Config {
     pub repo_hubs: bool = true
     pub read_hook: bool = true
     pub read_guard_mode: ReadGuardMode = .Soft
-    pub read_guard_head_overwrite: bool = false
     pub read_dedup: bool = true
-    pub read_dedup_max_steps: u64 = 40u64
-    pub read_dedup_max_turns: u64 = 12u64
-    pub read_dedup_max_delta_tokens: u64 = 50000u64
     pub read_dedup_min_bytes: u64 = 4096u64
     pub diff_read: bool = false
-    pub diff_read_max_turns: u64 = 12u64
     pub diff_read_max_age_ms: u64 = 900000u64
     pub max_read_bytes: u64 = 46080u64
     pub inline_outline_max_bytes: u64 = 524288u64
@@ -52,7 +26,6 @@ pub struct Config {
     pub review_max_read_bytes: u64 = 131072u64
     pub shell_dump_max_bytes: u64 = 16384u64
     pub max_line_range: u64 = 800u64
-    pub max_output_bytes: u64 = 8100u64
     pub exec_timeout_ms: u64 = 120000u64
     pub exec_env_allowlist: Vec<str> = []
     pub exempt_extensions: Vec<str> = []
@@ -63,7 +36,6 @@ pub struct Config {
     pub cache_watch: bool = true
     pub post_compact_auto_inject: bool = true
     pub post_compact_anchor_max_bytes: u64 = 1500u64
-    pub high_reasoning_soft_compact_ratio: f64 = 0.50
     pub window_tokens: u64 = 200000u64
     pub warn_tokens: u64 = 130000u64
     pub critical_tokens: u64 = 160000u64
@@ -79,9 +51,11 @@ pub struct Config {
     pub parse_error: Option<str> = .None
 }
 
-pub fn Config.default() -> Config {
-    Config {}
-}
+pub fn Config.default() -> Config { Config {} }
+
+pub fn ReadGuardMode.to_str(m: ReadGuardMode) -> str { match m { .Soft => "soft", .Strict => "strict", .Off => "off" } }
+pub fn SensitiveGuardMode.to_str(m: SensitiveGuardMode) -> str { match m { .Off => "off", .Warn => "warn", .Deny => "deny" } }
+pub fn ToolLoadingMode.to_str(m: ToolLoadingMode) -> str { match m { .FastEager => "fast-eager", .Lazy => "lazy", .Eager => "eager" } }
 
 pub fn parse_bool_flag(raw: str) -> Option<bool> {
     let s = ascii_lower(raw.trim())
@@ -108,171 +82,158 @@ pub fn parse_sensitive_guard_mode(raw: str) -> Option<SensitiveGuardMode> {
 
 pub fn parse_tool_loading_mode(raw: str) -> Option<ToolLoadingMode> {
     let s = ascii_lower(raw.trim())
-    if s == "fast-eager" || s == "fast_eager" || s == "fasteager" || s == "hybrid" || s == "default" {
-        return .Some(.FastEager)
-    }
+    if s == "fast-eager" || s == "fast_eager" || s == "fasteager" || s == "hybrid" || s == "default" { return .Some(.FastEager) }
     if s == "lazy" || s == "on-demand" || s == "ondemand" { return .Some(.Lazy) }
     if s == "eager" || s == "all-eager" || s == "alleager" || s == "all" { return .Some(.Eager) }
     .None
 }
 
-pub fn ReadGuardMode.to_str(m: ReadGuardMode) -> str {
-    match m { .Soft => "soft", .Strict => "strict", .Off => "off" }
+priv fn opt_str_list(root: std.json.DocNode, key: str, as_ext: bool) -> Option<Vec<str>> {
+    let .Some(arr) = root.get(key) else { return .None }
+    if !arr.is_array() { return .None }
+    let out: Vec<str> = []
+    for i in 0..arr.len() {
+        if arr.at(i) is .Some(el) && el.as_str() is .Some(s) {
+            let c = if as_ext { ascii_lower(s.trim()) } else { s.trim() }
+            if !c.is_empty() { out.push(if as_ext && !c.starts_with(".") { ".$c" } else { c }) }
+        }
+    }
+    .Some(out)
 }
 
-pub fn SensitiveGuardMode.to_str(m: SensitiveGuardMode) -> str {
-    match m { .Off => "off", .Warn => "warn", .Deny => "deny" }
-}
+priv fn jstr(r: std.json.DocNode, k: str) -> Option<str> { if r.get(k) is .Some(n) && n.as_str() is .Some(v) && !v.trim().is_empty() { .Some(v.trim()) } else { .None } }
+priv fn jbool(r: std.json.DocNode, k: str) -> Option<bool> { if r.get(k) is .Some(n) && n.as_bool() is .Some(v) { .Some(v) } else { .None } }
+priv fn ju64(r: std.json.DocNode, k: str) -> Option<u64> { if r.get(k) is .Some(n) && n.as_u64() is .Some(v) { .Some(v) } else { .None } }
 
-pub fn ToolLoadingMode.to_str(m: ToolLoadingMode) -> str {
-    match m { .FastEager => "fast-eager", .Lazy => "lazy", .Eager => "eager" }
-}
-
-/// Applies JSON config text over `cfg`. Malformed JSON records `parse_error` and fails open.
 pub fn Config.apply_json(mut cfg: Config, json_text: str) {
-    let clean = if json_text.starts_with("\u{FEFF}") {
-        let tail: view str = json_text[3..json_text.len()]
-        tail.to_owned()
-    } else {
-        json_text.clone()
-    }
-    let parsed = try { std.json.Doc.parse(clean.trim())? } catch {
-        std.json.Bad { .. } => {
-            cfg.parse_error = .Some("malformed config.json")
-            return
-        }
-    }
-    let root = parsed.root()
-    if !root.is_object() {
-        cfg.parse_error = .Some("config.json root must be an object")
-        return
-    }
-    if root.get("dbPath") is .Some(n) && n.as_str() is .Some(v) && !v.trim().is_empty() { cfg.db_path = v.trim() }
-    if root.get("defaultCwd") is .Some(n) && n.as_str() is .Some(v) && !v.trim().is_empty() { cfg.default_cwd = v.trim() }
-    if root.get("stablePrefixOnly") is .Some(n) && n.as_bool() is .Some(v) { cfg.stable_prefix_only = v }
-    if root.get("subagentIncludeGit") is .Some(n) && n.as_bool() is .Some(v) { cfg.subagent_include_git = v }
-    if root.get("repoHubs") is .Some(n) && n.as_bool() is .Some(v) { cfg.repo_hubs = v }
-    if root.get("readHook") is .Some(n) && n.as_bool() is .Some(v) { cfg.read_hook = v }
-    if root.get("readGuardMode") is .Some(n) && n.as_str() is .Some(v) && parse_read_guard_mode(v) is .Some(m) { cfg.read_guard_mode = m }
-    if root.get("readGuardHeadOverwrite") is .Some(n) && n.as_bool() is .Some(v) { cfg.read_guard_head_overwrite = v }
-    if root.get("readDedup") is .Some(n) && n.as_bool() is .Some(v) { cfg.read_dedup = v }
-    if root.get("readDedupMaxSteps") is .Some(n) && n.as_u64() is .Some(v) && v > 0u64 { cfg.read_dedup_max_steps = v }
-    if root.get("readDedupMaxTurns") is .Some(n) && n.as_u64() is .Some(v) && v > 0u64 { cfg.read_dedup_max_turns = v }
-    if root.get("readDedupMaxDeltaTokens") is .Some(n) && n.as_u64() is .Some(v) && v > 0u64 { cfg.read_dedup_max_delta_tokens = v }
-    if root.get("readDedupMinBytes") is .Some(n) && n.as_u64() is .Some(v) { cfg.read_dedup_min_bytes = v }
-    if root.get("diffRead") is .Some(n) && n.as_bool() is .Some(v) { cfg.diff_read = v }
-    if root.get("maxReadBytes") is .Some(n) && n.as_u64() is .Some(v) && v >= 1024u64 { cfg.max_read_bytes = v }
-    if root.get("noiseMaxReadBytes") is .Some(n) && n.as_u64() is .Some(v) && v >= 1024u64 { cfg.noise_max_read_bytes = v }
-    if root.get("reviewMaxReadBytes") is .Some(n) && n.as_u64() is .Some(v) && v >= 1024u64 { cfg.review_max_read_bytes = v }
-    if root.get("shellDumpMaxBytes") is .Some(n) && n.as_u64() is .Some(v) && v >= 1024u64 { cfg.shell_dump_max_bytes = v }
-    if root.get("maxLineRange") is .Some(n) && n.as_u64() is .Some(v) && v >= 10u64 { cfg.max_line_range = v }
-    if root.get("maxOutputBytes") is .Some(n) && n.as_u64() is .Some(v) && v >= 512u64 { cfg.max_output_bytes = v }
-    if root.get("execTimeoutMs") is .Some(n) && n.as_u64() is .Some(v) && v >= 1000u64 { cfg.exec_timeout_ms = v }
-    if root.get("cliFilter") is .Some(n) && n.as_bool() is .Some(v) { cfg.cli_filter = v }
-    if root.get("cliFilterAsyncBypassMs") is .Some(n) && n.as_u64() is .Some(v) { cfg.cli_filter_async_bypass_ms = v }
-    if root.get("outlineDb") is .Some(n) && n.as_bool() is .Some(v) { cfg.outline_db = v }
-    if root.get("cacheWatch") is .Some(n) && n.as_bool() is .Some(v) { cfg.cache_watch = v }
-    if root.get("postCompactAutoInject") is .Some(n) && n.as_bool() is .Some(v) { cfg.post_compact_auto_inject = v }
-    if root.get("postCompactAnchorMaxBytes") is .Some(n) && n.as_u64() is .Some(v) && v >= 400u64 { cfg.post_compact_anchor_max_bytes = if v > 3000u64 { 3000u64 } else { v } }
-    if root.get("windowTokens") is .Some(n) && n.as_u64() is .Some(v) && v > 0u64 { cfg.window_tokens = v }
-    if root.get("warnTokens") is .Some(n) && n.as_u64() is .Some(v) && v > 0u64 { cfg.warn_tokens = v }
-    if root.get("criticalTokens") is .Some(n) && n.as_u64() is .Some(v) && v > 0u64 { cfg.critical_tokens = v }
-    if root.get("secretRedaction") is .Some(n) && n.as_bool() is .Some(v) { cfg.secret_redaction = v }
-    if root.get("sensitiveFileGuard") is .Some(n) && n.as_str() is .Some(v) && parse_sensitive_guard_mode(v) is .Some(m) { cfg.sensitive_file_guard = m }
-    if root.get("allowPrivateUrls") is .Some(n) && n.as_bool() is .Some(v) { cfg.allow_private_urls = v }
-    if root.get("safetyAudit") is .Some(n) && n.as_bool() is .Some(v) { cfg.safety_audit = v }
-    if root.get("safetyWindowHours") is .Some(n) && n.as_u64() is .Some(v) && v > 0u64 { cfg.safety_window_hours = v }
-    if root.get("safetyPrecheckWarnCount") is .Some(n) && n.as_u64() is .Some(v) { cfg.safety_precheck_warn_count = v }
-    if root.get("safetyPrecheckLimit") is .Some(n) && n.as_u64() is .Some(v) { cfg.safety_precheck_limit = v }
-    if root.get("toolLoading") is .Some(n) && n.as_str() is .Some(v) && parse_tool_loading_mode(v) is .Some(m) { cfg.tool_loading = m }
-    apply_json_str_lists(mut cfg, root)
+    let clean = if json_text.starts_with("\u{FEFF}") { let v: view str = json_text[3..json_text.len()]; v.to_owned() } else { json_text.clone() }
+    let parsed = try { std.json.Doc.parse(clean.trim())? } catch { std.json.Bad { .. } => { cfg.parse_error = .Some("malformed config.json"); return } }
+    let r = parsed.root()
+    if !r.is_object() { cfg.parse_error = .Some("config.json root must be an object"); return }
+    if jstr(r, "dbPath") is .Some(v) { cfg.db_path = v }
+    if jstr(r, "defaultCwd") is .Some(v) { cfg.default_cwd = v }
+    if jbool(r, "stablePrefixOnly") is .Some(v) { cfg.stable_prefix_only = v }
+    if jbool(r, "subagentIncludeGit") is .Some(v) { cfg.subagent_include_git = v }
+    if jbool(r, "repoHubs") is .Some(v) { cfg.repo_hubs = v }
+    if jbool(r, "readHook") is .Some(v) { cfg.read_hook = v }
+    if jstr(r, "readGuardMode") is .Some(v) && parse_read_guard_mode(v) is .Some(m) { cfg.read_guard_mode = m }
+    if jbool(r, "readDedup") is .Some(v) { cfg.read_dedup = v }
+    if ju64(r, "readDedupMinBytes") is .Some(v) { cfg.read_dedup_min_bytes = v }
+    if jbool(r, "diffRead") is .Some(v) { cfg.diff_read = v }
+    if ju64(r, "maxReadBytes") is .Some(v) && v >= 1024u64 { cfg.max_read_bytes = v }
+    if ju64(r, "noiseMaxReadBytes") is .Some(v) && v >= 1024u64 { cfg.noise_max_read_bytes = v }
+    if ju64(r, "reviewMaxReadBytes") is .Some(v) && v >= 1024u64 { cfg.review_max_read_bytes = v }
+    if ju64(r, "shellDumpMaxBytes") is .Some(v) && v >= 1024u64 { cfg.shell_dump_max_bytes = v }
+    if ju64(r, "maxLineRange") is .Some(v) && v >= 10u64 { cfg.max_line_range = v }
+    if ju64(r, "execTimeoutMs") is .Some(v) && v >= 1000u64 { cfg.exec_timeout_ms = v }
+    if jbool(r, "cliFilter") is .Some(v) { cfg.cli_filter = v }
+    if ju64(r, "cliFilterAsyncBypassMs") is .Some(v) { cfg.cli_filter_async_bypass_ms = v }
+    if jbool(r, "outlineDb") is .Some(v) { cfg.outline_db = v }
+    if jbool(r, "cacheWatch") is .Some(v) { cfg.cache_watch = v }
+    if jbool(r, "postCompactAutoInject") is .Some(v) { cfg.post_compact_auto_inject = v }
+    if ju64(r, "postCompactAnchorMaxBytes") is .Some(v) && v >= 400u64 { cfg.post_compact_anchor_max_bytes = if v > 3000u64 { 3000u64 } else { v } }
+    if ju64(r, "windowTokens") is .Some(v) && v > 0u64 { cfg.window_tokens = v }
+    if ju64(r, "warnTokens") is .Some(v) && v > 0u64 { cfg.warn_tokens = v }
+    if ju64(r, "criticalTokens") is .Some(v) && v > 0u64 { cfg.critical_tokens = v }
+    if jbool(r, "secretRedaction") is .Some(v) { cfg.secret_redaction = v }
+    if jstr(r, "sensitiveFileGuard") is .Some(v) && parse_sensitive_guard_mode(v) is .Some(m) { cfg.sensitive_file_guard = m }
+    if jbool(r, "allowPrivateUrls") is .Some(v) { cfg.allow_private_urls = v }
+    if jbool(r, "safetyAudit") is .Some(v) { cfg.safety_audit = v }
+    if ju64(r, "safetyWindowHours") is .Some(v) && v > 0u64 { cfg.safety_window_hours = v }
+    if ju64(r, "safetyPrecheckWarnCount") is .Some(v) { cfg.safety_precheck_warn_count = v }
+    if ju64(r, "safetyPrecheckLimit") is .Some(v) { cfg.safety_precheck_limit = v }
+    if jstr(r, "toolLoading") is .Some(v) && parse_tool_loading_mode(v) is .Some(m) { cfg.tool_loading = m }
+    if opt_str_list(r, "exemptExtensions", true) is .Some(l) { cfg.exempt_extensions = l }
+    if opt_str_list(r, "exemptPaths", false) is .Some(l) { cfg.exempt_paths = l }
+    if opt_str_list(r, "execEnvAllowlist", false) is .Some(l) { cfg.exec_env_allowlist = l }
+    if opt_str_list(r, "safetyLogPaths", false) is .Some(l) { cfg.safety_log_paths = l }
 }
 
-priv fn apply_json_str_lists(mut cfg: Config, root: std.json.DocNode) {
-    if root.get("exemptExtensions") is .Some(arr) && arr.is_array() {
-        let out: Vec<str> = []
-        for i in 0..arr.len() {
-            if arr.at(i) is .Some(el) && el.as_str() is .Some(s) {
-                let clean = ascii_lower(s.trim())
-                if !clean.is_empty() {
-                    out.push(if clean.starts_with(".") { clean } else { ".$clean" })
-                }
-            }
-        }
-        cfg.exempt_extensions = out
-    }
-    if root.get("exemptPaths") is .Some(arr) && arr.is_array() {
-        let out: Vec<str> = []
-        for i in 0..arr.len() {
-            if arr.at(i) is .Some(el) && el.as_str() is .Some(s) {
-                let clean = s.trim()
-                if !clean.is_empty() { out.push(clean) }
-            }
-        }
-        cfg.exempt_paths = out
-    }
-    if root.get("execEnvAllowlist") is .Some(arr) && arr.is_array() {
-        let out: Vec<str> = []
-        for i in 0..arr.len() {
-            if arr.at(i) is .Some(el) && el.as_str() is .Some(s) {
-                let clean = s.trim()
-                if !clean.is_empty() { out.push(clean) }
-            }
-        }
-        cfg.exec_env_allowlist = out
-    }
-    if root.get("safetyLogPaths") is .Some(arr) && arr.is_array() {
-        let out: Vec<str> = []
-        for i in 0..arr.len() {
-            if arr.at(i) is .Some(el) && el.as_str() is .Some(s) {
-                let clean = s.trim()
-                if !clean.is_empty() { out.push(clean) }
-            }
-        }
-        cfg.safety_log_paths = out
-    }
-}
-
-/// Applies environment overrides (`AGY_BLOOD_*` and `AGY_DART_*`) over `cfg`.
 pub fn Config.apply_env_pair(mut cfg: Config, key: str, value: str) {
     let v = value.trim()
-    if key == "AGY_BLOOD_DB_PATH" || key == "AGY_DART_DB_PATH" {
-        if !v.is_empty() { cfg.db_path = v.clone() }
-    } else if key == "AGY_DART_DEFAULT_CWD" || key == "AGY_BLOOD_DEFAULT_CWD" {
-        if !v.is_empty() { cfg.default_cwd = v.clone() }
-    } else if key == "AGY_DART_READ_HOOK" {
-        if parse_bool_flag(v) is .Some(b) { cfg.read_hook = b }
-    } else if key == "AGY_DART_READ_GUARD_MODE" {
-        if parse_read_guard_mode(v) is .Some(m) { cfg.read_guard_mode = m }
-    } else if key == "AGY_DART_READ_DEDUP" {
-        if parse_bool_flag(v) is .Some(b) { cfg.read_dedup = b }
-    } else if key == "AGY_DART_DIFF_READ" {
-        if parse_bool_flag(v) is .Some(b) { cfg.diff_read = b }
-    } else if key == "AGY_DART_CLI_FILTER" {
-        if parse_bool_flag(v) is .Some(b) { cfg.cli_filter = b }
-    } else if key == "AGY_DART_NO_CLI_FILTER" || key == "AGY_DART_DISABLE_CLI_FILTER" {
-        if parse_bool_flag(v) is .Some(b) { cfg.cli_filter = !b }
-    } else if key == "AGY_DART_SECRET_REDACTION" {
-        if parse_bool_flag(v) is .Some(b) { cfg.secret_redaction = b }
-    } else if key == "AGY_DART_SENSITIVE_FILE_GUARD" {
-        if parse_sensitive_guard_mode(v) is .Some(m) { cfg.sensitive_file_guard = m }
-    } else if key == "AGY_DART_ALLOW_PRIVATE_URLS" {
-        if parse_bool_flag(v) is .Some(b) { cfg.allow_private_urls = b }
-    } else if key == "AGY_DART_MAX_READ_BYTES" {
-        let parsed: Option<u64> = try { std.num.parse_u64(v)? }
-        if parsed is .Some(n) && n >= 1024u64 { cfg.max_read_bytes = n }
-    } else if key == "AGY_DART_EXEC_TIMEOUT_MS" {
-        let parsed: Option<u64> = try { std.num.parse_u64(v)? }
-        if parsed is .Some(n) && n >= 1000u64 { cfg.exec_timeout_ms = n }
-    } else if key == "AGY_DART_POST_COMPACT_AUTO_INJECT" {
-        if parse_bool_flag(v) is .Some(b) { cfg.post_compact_auto_inject = b }
-    } else if key == "AGY_DART_TOOL_LOADING" {
-        if parse_tool_loading_mode(v) is .Some(m) { cfg.tool_loading = m }
-    }
+    if (key == "AGY_BLOOD_DB_PATH" || key == "AGY_DART_DB_PATH") && !v.is_empty() { cfg.db_path = v.clone() }
+    else if (key == "AGY_DART_DEFAULT_CWD" || key == "AGY_BLOOD_DEFAULT_CWD") && !v.is_empty() { cfg.default_cwd = v.clone() }
+    else if key == "AGY_DART_READ_HOOK" && parse_bool_flag(v) is .Some(b) { cfg.read_hook = b }
+    else if key == "AGY_DART_READ_GUARD_MODE" && parse_read_guard_mode(v) is .Some(m) { cfg.read_guard_mode = m }
+    else if key == "AGY_DART_READ_DEDUP" && parse_bool_flag(v) is .Some(b) { cfg.read_dedup = b }
+    else if key == "AGY_DART_DIFF_READ" && parse_bool_flag(v) is .Some(b) { cfg.diff_read = b }
+    else if key == "AGY_DART_CLI_FILTER" && parse_bool_flag(v) is .Some(b) { cfg.cli_filter = b }
+    else if (key == "AGY_DART_NO_CLI_FILTER" || key == "AGY_DART_DISABLE_CLI_FILTER") && parse_bool_flag(v) is .Some(b) { cfg.cli_filter = !b }
+    else if key == "AGY_DART_SECRET_REDACTION" && parse_bool_flag(v) is .Some(b) { cfg.secret_redaction = b }
+    else if key == "AGY_DART_SENSITIVE_FILE_GUARD" && parse_sensitive_guard_mode(v) is .Some(m) { cfg.sensitive_file_guard = m }
+    else if key == "AGY_DART_ALLOW_PRIVATE_URLS" && parse_bool_flag(v) is .Some(b) { cfg.allow_private_urls = b }
+    else if key == "AGY_DART_MAX_READ_BYTES" { let p: Option<u64> = try { std.num.parse_u64(v)? }; if p is .Some(n) && n >= 1024u64 { cfg.max_read_bytes = n } }
+    else if key == "AGY_DART_EXEC_TIMEOUT_MS" { let p: Option<u64> = try { std.num.parse_u64(v)? }; if p is .Some(n) && n >= 1000u64 { cfg.exec_timeout_ms = n } }
+    else if key == "AGY_DART_POST_COMPACT_AUTO_INJECT" && parse_bool_flag(v) is .Some(b) { cfg.post_compact_auto_inject = b }
+    else if key == "AGY_DART_TOOL_LOADING" && parse_tool_loading_mode(v) is .Some(m) { cfg.tool_loading = m }
 }
 
-/// Resolves the effective DB path given an optional `home` directory.
 pub fn Config.effective_db_path(cfg: Config, home: str) -> str {
-    if !cfg.db_path.is_empty() { return cfg.db_path.clone() }
-    std.path.join(std.path.join(home, ".agy-blood"), "context.db")
+    if !cfg.db_path.is_empty() { cfg.db_path.clone() } else { std.path.join(std.path.join(home, ".agy-blood"), "context.db") }
+}
+
+pub struct OutlineSymbol { pub line: u64, pub kind: str, pub signature: str }
+
+pub fn extract_outline_symbols(file_path: str, content: str) -> Vec<OutlineSymbol> {
+    let ext = ext_of_path(file_path)
+    let lines = content.lines(); let out: Vec<OutlineSymbol> = []
+    if ext == ".patch" || ext == ".diff" {
+        for i in 0..lines.len() {
+            let l = lines[i]
+            if l.starts_with("diff --git ") || l.starts_with("+++ ") || l.starts_with("@@ ") {
+                out.push(OutlineSymbol { line: i + 1u64, kind: "hunk", signature: truncate_utf8_bytes(l.trim(), 140u64) })
+            }
+        }
+        return out
+    }
+    if ext == ".md" || ext == ".mdx" {
+        for i in 0..lines.len() {
+            let l = lines[i].trim()
+            if l.starts_with("# ") || l.starts_with("## ") || l.starts_with("### ") {
+                out.push(OutlineSymbol { line: i + 1u64, kind: "heading", signature: truncate_utf8_bytes(l, 140u64) })
+            }
+        }
+        return out
+    }
+    for i in 0..lines.len() {
+        let raw = lines[i]; let t = raw.trim()
+        if t.is_empty() || t.starts_with("//") || t.starts_with("#") || t.starts_with("/*") || t.starts_with("*") { continue }
+        let ind = raw.starts_with(" ") || raw.starts_with("\t")
+        let kind: Option<str> = if ext == ".blood" {
+            if t.starts_with("pub fn ") || t.starts_with("priv fn ") || t.starts_with("fn ") { .Some("fn") }
+            else if t.starts_with("pub struct ") || t.starts_with("pub linear struct ") || t.starts_with("struct ") || t.starts_with("priv struct ") || t.starts_with("pub enum ") || t.starts_with("enum ") || t.starts_with("pub trait ") || t.starts_with("impl ") { .Some("type") }
+            else if t.starts_with("test \"") { .Some("test") } else { .None }
+        } else if ext == ".rs" {
+            if t.starts_with("pub fn ") || t.starts_with("pub async fn ") || t.starts_with("fn ") || t.starts_with("async fn ") { .Some("fn") }
+            else if t.starts_with("pub struct ") || t.starts_with("struct ") || t.starts_with("pub enum ") || t.starts_with("enum ") || t.starts_with("pub trait ") || t.starts_with("impl") { .Some("type") } else { .None }
+        } else if ext == ".py" || ext == ".pyi" {
+            if t.starts_with("def ") || t.starts_with("async def ") { .Some("fn") } else if t.starts_with("class ") { .Some("class") } else { .None }
+        } else if ext == ".go" {
+            if t.starts_with("func ") { .Some("fn") } else if t.starts_with("type ") { .Some("type") } else { .None }
+        } else if ext == ".js" || ext == ".mjs" || ext == ".cjs" || ext == ".jsx" || ext == ".ts" || ext == ".tsx" {
+            if t.starts_with("export default function ") || t.starts_with("export async function ") || t.starts_with("export function ") || t.starts_with("async function ") || t.starts_with("function ") { .Some("fn") }
+            else if t.starts_with("export class ") || t.starts_with("class ") || t.starts_with("export interface ") || t.starts_with("interface ") || t.starts_with("export type ") || t.starts_with("type ") || t.starts_with("export enum ") { .Some("type") }
+            else if !ind && (t.starts_with("export const ") || t.starts_with("export let ")) { .Some("const") } else { .None }
+        } else if (ext == ".c" || ext == ".h" || ext == ".cpp" || ext == ".cc" || ext == ".hpp") && !ind {
+            if t.starts_with("struct ") || t.starts_with("enum ") || t.starts_with("class ") || t.starts_with("typedef ") { .Some("type") }
+            else if t.contains("(") && !t.starts_with("if ") && !t.starts_with("for ") && !t.starts_with("while ") && !t.ends_with(";") { .Some("fn") } else { .None }
+        } else if ext == ".java" || ext == ".kt" || ext == ".cs" {
+            if t.starts_with("public class ") || t.starts_with("class ") || t.starts_with("public interface ") || t.starts_with("interface ") || t.starts_with("public enum ") || t.starts_with("enum ") { .Some("type") }
+            else if ind && (t.starts_with("public ") || t.starts_with("private ") || t.starts_with("protected ") || t.starts_with("fun ")) && t.contains("(") { .Some("fn") } else { .None }
+        } else { .None }
+        if kind is .Some(k) { out.push(OutlineSymbol { line: i + 1u64, kind: k, signature: truncate_utf8_bytes(t, 140u64) }); if out.len() >= 250u64 { break } }
+    }
+    out
+}
+
+pub fn render_outline(file_path: str, line_count: u64, symbols: [OutlineSymbol], max_bytes: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("### $file_path (${line_count}L, ${symbols.len()} symbols)\n")
+    if symbols.is_empty() { out.push_str("(no top-level symbols detected)\n"); return truncate_utf8_bytes(out.into_str_lossy(), max_bytes) }
+    for i in 0..symbols.len() {
+        let line = "L${symbols[i].line}: ${symbols[i].signature}\n"
+        if out.len() + line.len() + 32u64 > max_bytes { out.push_str("... (+${symbols.len() - i} more symbols)\n"); break }
+        out.push_str(line)
+    }
+    truncate_utf8_bytes(out.into_str_lossy(), max_bytes)
 }

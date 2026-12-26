@@ -1,0 +1,443 @@
+/// Lifecycle hooks (SessionStart, PreToolUse, PostToolUse, PreInvocation, Stop) + transparent `cli-filter`.
+namespace agy_rt
+
+pub const STOP_ALLOW_JSON: str = "{\"decision\":\"allow\"}"
+
+priv fn first_str(args: std.json.DocNode, keys: [str]) -> str {
+    for k in keys { if args.get(k) is .Some(n) && n.as_str() is .Some(s) && !s.trim().is_empty() { return s.trim() } }
+    ""
+}
+
+priv fn extract_tool_call(root: std.json.DocNode) -> (str, str) {
+    if root.get("toolCall") is .Some(tc) && tc.is_object() {
+        let name = if tc.get("name") is .Some(n) && n.as_str() is .Some(s) { s } else { "" }
+        return (name, match tc.get("args") { .Some(a) => a.encode(), .None => "{}" })
+    }
+    let name = if root.get("tool_name") is .Some(n) && n.as_str() is .Some(s) { s } else { "" }
+    (name, match root.get("tool_input") { .Some(a) => a.encode(), .None => "{}" })
+}
+
+priv fn env_session(root: std.json.DocNode) -> (str, str) needs { std.sys.Env } {
+    let er = std.sys.Env.var("ANTIGRAVITY_ROOT_CONVERSATION_ID") ?? ""
+    let ep = std.sys.Env.var("ANTIGRAVITY_PARENT_CONVERSATION_ID") ?? ""
+    let ec = std.sys.Env.var("ANTIGRAVITY_CONVERSATION_ID") ?? ""
+    (agy_core.resolve_session_id(root, er, ep, ec), agy_core.resolve_direct_conv_id(root, ec))
+}
+
+priv fn parse_root(raw: str) -> Option<std.json.Doc> from { raw } {
+    if raw.trim().is_empty() { return .None }
+    match try { std.json.Doc.parse(raw)? } { .Ok(d) => if d.root().is_object() { .Some(move d) } else { .None }, .Err(_) => .None }
+}
+
+priv fn read_text_opt(path: str) -> Option<str> needs { std.sys.Fs } { let o: Option<str> = try { std.sys.Fs.read_text(path)? }; o }
+priv fn open_store_opt(path: str) -> Option<Store> needs { std.sys.Fs, std.sys.Clock } { let o: Option<Store> = try { Store.open(path, true)? }; o }
+
+pub fn handle_session_start(raw_stdin: str, cfg: agy_core.Config, db_path: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let .Some(doc) = parse_root(raw_stdin) else { return "{}" }
+    let root = doc.root()
+    let proto = agy_core.detect_hook_protocol(root, std.sys.Env.var("AGY_DART_HOOK_PROTOCOL") ?? "")
+    let is_sub = agy_core.is_subagent_payload(root, std.sys.Env.var("ANTIGRAVITY_PARENT_CONVERSATION_ID") ?? "", std.sys.Env.var("ANTIGRAVITY_SUBAGENT") ?? "", std.sys.Env.var("ANTIGRAVITY_SWARM_WORKER") ?? "")
+    let ws_dir = agy_core.find_str_nested(root, "cwd") ?? agy_core.find_str_nested(root, "workspaceRoot") ?? std.sys.Env.var("ANTIGRAVITY_WORKSPACE_ROOT") ?? ""
+    let db_ok = (try { std.sys.Fs.exists(db_path)? }) is .Ok(true)
+    if db_ok && move open_store_opt(db_path) is .Some(store) {
+        let today = now_ms() / 86400000i64
+        let last_day: u64 = match try { store.get_meta("last_daily_ttl_day")? } {
+            .Ok(.Some(s)) => { let p: Option<u64> = try { std.num.parse_u64(s)? }; p ?? 0u64 }
+            _ => 0u64,
+        }
+        if today.to_u64() > last_day {
+            let _ = try { store.purge("stale", "", "", 14i64, false)? }
+            let _ = try { store.set_meta("last_daily_ttl_day", std.text.show(today))? }
+        }
+        Store.close(move store)
+    }
+    let include_git = !cfg.stable_prefix_only && (!is_sub || cfg.subagent_include_git)
+    let snap = ""
+    if !ws_dir.is_empty() {
+        let sha = if !include_git { workspace_head_sha(ws_dir) } else { "" }
+        let kind = if cfg.repo_hubs { "snap_hubs" } else { "snap_basic" }
+        if db_ok && !include_git && !sha.is_empty() && move open_store_opt(db_path) is .Some(store) {
+            if (try { store.get_repo_cache(ws_dir, sha, kind)? }) is .Ok(.Some(c)) && !c.is_empty() { snap = c }
+            else {
+                snap = build_workspace_snapshot(ws_dir, false, cfg.repo_hubs)
+                if !snap.is_empty() { let _ = try { store.put_repo_cache(ws_dir, sha, kind, snap)? } }
+            }
+            Store.close(move store)
+        }
+        if snap.is_empty() { snap = build_workspace_snapshot(ws_dir, include_git, cfg.repo_hubs) }
+    }
+    agy_core.encode_session_start_output(proto, if snap.is_empty() { "agy-dart active: workspace context" } else { "agy-dart active: workspace context\n$snap" })
+}
+
+pub fn handle_pre_tool_use(raw_stdin: str, cfg: agy_core.Config, db_path: str, self_bin: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let .Some(doc) = parse_root(raw_stdin) else { return "{\"decision\":\"allow\"}" }
+    let root = doc.root()
+    let proto = agy_core.detect_hook_protocol(root, std.sys.Env.var("AGY_DART_HOOK_PROTOCOL") ?? "")
+    let (tool_name, args_json) = extract_tool_call(root)
+    if tool_name != "read_file" && tool_name != "view_file" && tool_name != "run_command" { return agy_core.encode_pre_tool_allow(proto) }
+    let .Ok(args_doc) = (try { std.json.Doc.parse(args_json)? }) else { return agy_core.encode_pre_tool_allow(proto) }
+    let args = args_doc.root()
+    let (session_id, _) = env_session(root)
+    let cwd = agy_core.find_str_nested(root, "cwd") ?? "."
+    if tool_name == "run_command" {
+        let raw_cmd = first_str(args, ["CommandLine", "command"])
+        if raw_cmd.is_empty() || (args.get("IsDaemon") is .Some(dn) && dn.as_bool() is .Some(true)) { return agy_core.encode_pre_tool_allow(proto) }
+        if args.get("WaitMsBeforeAsync") is .Some(wn) && wn.as_u64() is .Some(ms) && ms <= cfg.cli_filter_async_bypass_ms { return agy_core.encode_pre_tool_allow(proto) }
+        if raw_cmd.starts_with("cat ") && !agy_core.has_unsafe_shell_syntax(raw_cmd) {
+            let fargs: Vec<str> = []
+            for t in raw_cmd.split(" ") {
+                let tt = t.trim()
+                if tt != "cat" && !tt.is_empty() && !tt.starts_with("-") { fargs.push(tt) }
+            }
+            if fargs.len() == 1u64 {
+                let p = fargs[0].clone()
+                if p.len() >= 2u64 && ((p.byte(0u64) == '"' && p.byte(p.len() - 1u64) == '"') || (p.byte(0u64) == '\'' && p.byte(p.len() - 1u64) == '\'')) {
+                    let v: view str = p[1..(p.len() - 1u64)]; p = v.to_owned()
+                }
+                let abs = if p.starts_with("/") { p.clone() } else { std.path.join(cwd, p) }
+                if (try { std.sys.Fs.stat(abs)? }) is .Ok(st) && st.kind == std.sys.FileKind.File && st.len > cfg.shell_dump_max_bytes {
+                    return agy_core.encode_pre_tool_deny(proto, "Shell dump exceeds guard (${st.len}B > ${cfg.shell_dump_max_bytes}B): use ranged read_file or read_slices.")
+                }
+            }
+        }
+        if cfg.cli_filter && !self_bin.is_empty() && agy_core.match_filter_rule(raw_cmd) is .Some(rule_id) {
+            let cb = std.enc.base64_str(raw_cmd, std.enc.Base64.UrlNoPad)
+            let sb = std.enc.base64_str(session_id, std.enc.Base64.UrlNoPad)
+            return agy_core.encode_pre_tool_overwrite_cmd(proto, "${agy_core.shell_single_quote(self_bin)} cli-filter --rule $rule_id --b64 b:$cb --orig-b64 b:$cb --session b:$sb")
+        }
+        return agy_core.encode_pre_tool_allow(proto)
+    }
+    evaluate_read_tool(proto, tool_name, args, cfg, db_path, session_id, cwd)
+}
+
+priv fn evaluate_read_tool(proto: agy_core.HookProtocol, tool_name: str, args: std.json.DocNode, cfg: agy_core.Config, db_path: str, session_id: str, cwd: str) -> str needs { std.sys.Fs, std.sys.Clock } {
+    if !cfg.read_hook { return agy_core.encode_pre_tool_allow(proto) }
+    let raw_path = first_str(args, ["Path", "path", "file_path", "filePath", "AbsolutePath"])
+    if raw_path.is_empty() { return agy_core.encode_pre_tool_allow(proto) }
+    let abs = if raw_path.starts_with("/") { raw_path.clone() } else { std.path.join(cwd, raw_path) }
+    if cfg.sensitive_file_guard != .Off {
+        let sens = agy_core.detect_sensitive_file(abs)
+        if sens.matched && cfg.sensitive_file_guard == .Deny { return agy_core.encode_pre_tool_deny(proto, "Blocked sensitive file (${sens.reason}): $raw_path") }
+        if sens.matched && cfg.sensitive_file_guard == .Warn && move open_store_opt(db_path) is .Some(store) {
+            let blocked = (try { store.cas_meta("sens_warn:$session_id:$abs", "1")? }) is .Ok(true)
+            if !blocked { let _ = try { store.set_meta("sens_warn:$session_id:$abs", "0")? } }
+            Store.close(move store)
+            if blocked { return agy_core.encode_pre_tool_deny(proto, "[agy-dart sensitive-file] '$raw_path' (${sens.reason}). Retry $tool_name once to inspect.") }
+        }
+    }
+    let ext = agy_core.ext_of_path(abs)
+    let low_abs = agy_core.ascii_lower(abs)
+    let is_instr = low_abs.ends_with("/agents.md") || low_abs.ends_with("/gemini.md") || low_abs.ends_with("/claude.md") || low_abs.ends_with("/skill.md")
+    let user_ex = false
+    for ex in cfg.exempt_extensions { if ext == agy_core.ascii_lower(ex) { user_ex = true; break } }
+    if !user_ex {
+        let leaf = agy_core.path_leaf(abs)
+        for pat in cfg.exempt_paths { if agy_core.glob_match(pat, abs) || agy_core.glob_match(pat, leaf) { user_ex = true; break } }
+    }
+    if agy_core.is_binary_or_exempt_ext(ext) || is_instr || user_ex || (tool_name == "view_file" && (args.get("StartPage") is .Some(_) || args.get("EndPage") is .Some(_))) {
+        return agy_core.encode_pre_tool_allow(proto)
+    }
+    let st_opt: Option<std.sys.Stat> = try { std.sys.Fs.stat(abs)? }
+    let .Some(st) = st_opt else { return agy_core.encode_pre_tool_allow(proto) }
+    if st.kind != std.sys.FileKind.File { return agy_core.encode_pre_tool_allow(proto) }
+    let s_line: i64 = if args.get("StartLine") is .Some(n) && n.as_i64() is .Some(v) { v } else { 1i64 }
+    let e_line: i64 = if args.get("EndLine") is .Some(n) && n.as_i64() is .Some(v) { v } else { 0i64 }
+    let is_bounded = e_line > 0i64 && e_line >= s_line && (e_line - s_line + 1i64).to_u64() <= cfg.max_line_range
+    if cfg.read_dedup && st.len >= cfg.read_dedup_min_bytes && (try { std.sys.Fs.exists(db_path)? }) is .Ok(true) {
+        if move open_store_opt(db_path) is .Some(store) {
+            if (try { store.find_file_read(session_id, abs, s_line, e_line)? }) is .Ok(.Some(prev)) {
+                let age_ok = cfg.diff_read_max_age_ms == 0u64 || (now_ms() - prev.read_ts) <= cfg.diff_read_max_age_ms.to_i64()
+                let unchanged = prev.mtime_ns == st.modified.ns && prev.file_size == st.len.to_i64() && prev.ino == st.inode.to_i64()
+                // FORMAL FIX #1: if read_dedup bypass is already armed, consume it and ALLOW immediately (no 3-strike lockout).
+                if age_ok && prev.bypass_armed {
+                    let _ = try { store.upsert_file_read(FileReadRecord { bypass_armed: false, ..prev })? }
+                    Store.close(move store)
+                    return agy_core.encode_pre_tool_allow(proto)
+                }
+                if age_ok && unchanged {
+                    let _ = try { store.upsert_file_read(FileReadRecord { bypass_armed: true, ..prev })? }
+                    Store.close(move store)
+                    return agy_core.encode_pre_tool_deny(proto, "Unchanged file already read ($raw_path, L$s_line-$e_line). Retry once to bypass.")
+                }
+                if age_ok && cfg.diff_read && !unchanged && st.len <= cfg.inline_outline_max_bytes {
+                    if (try { store.load_snapshot(session_id, abs, s_line, e_line)? }) is .Ok(.Some(old_snap)) && read_text_opt(abs) is .Some(full_cur) {
+                        let cur_sl = if e_line > 0i64 && e_line >= s_line { slice_lines_raw(full_cur, s_line.to_u64(), e_line.to_u64()) } else { full_cur }
+                        let d = agy_core.unified_diff(old_snap, cur_sl, "a/$raw_path", "b/$raw_path", 2u64, 2400u64)
+                        if !d.patch.is_empty() && d.patch.len() < cur_sl.len() / 2u64 {
+                            let _ = try { store.upsert_file_read(FileReadRecord { bypass_armed: true, ..prev })? }
+                            Store.close(move store)
+                            return agy_core.encode_pre_tool_deny(proto, "File changed since last read (retry once for full file):\n${d.patch}")
+                        }
+                    }
+                }
+            }
+            Store.close(move store)
+        }
+    }
+    if cfg.read_guard_mode != .Off && !is_bounded {
+        let cutoff = if agy_core.is_high_noise_file(abs) { cfg.noise_max_read_bytes } else if agy_core.is_review_patch_file(abs) { cfg.review_max_read_bytes } else { cfg.max_read_bytes }
+        if st.len > cutoff {
+            if cfg.read_guard_mode == .Soft {
+                let .Some(store) = move open_store_opt(db_path) else { return agy_core.encode_pre_tool_allow(proto) }
+                if (try { store.find_file_read(session_id, abs, 0i64, 0i64)? }) is .Ok(.Some(prev)) && prev.bypass_armed {
+                    let _ = try { store.upsert_file_read(FileReadRecord { bypass_armed: false, ..prev })? }
+                    Store.close(move store)
+                    return agy_core.encode_pre_tool_allow(proto)
+                }
+                let saved = (try { store.upsert_file_read(FileReadRecord { session_id: session_id.clone(), file_path: abs.clone(), start_line: 0i64, end_line: 0i64, mtime_ns: st.modified.ns, file_size: st.len.to_i64(), ctime_ns: st.changed.ns, ino: st.inode.to_i64(), byte_est: st.len.to_i64(), read_ts: now_ms(), bypass_armed: true, read_step: 0i64, read_turn_seq: 0i64, read_context_tokens: 0i64 })? }) is .Ok
+                if saved { let _ = try { store.record_ghost_block(session_id, abs, st.len.to_i64(), cutoff.to_i64())? } }
+                Store.close(move store)
+                if !saved { return agy_core.encode_pre_tool_allow(proto) }
+            } else if (try { std.sys.Fs.exists(db_path)? }) is .Ok(true) && move open_store_opt(db_path) is .Some(store) {
+                let _ = try { store.record_ghost_block(session_id, abs, st.len.to_i64(), cutoff.to_i64())? }
+                Store.close(move store)
+            }
+            let outline = if st.len <= cfg.inline_outline_max_bytes { build_or_cache_outline(db_path, abs, raw_path, st, cfg.outline_db) } else { "" }
+            let base = "File exceeds read guard (${st.len}B > ${cutoff}B): $raw_path. Use ranged read_file (<=800 lines) or read_slices({ outlines: [...] }), or retry once in soft mode."
+            return agy_core.encode_pre_tool_deny(proto, if outline.is_empty() { base } else { "$base\n$outline" })
+        }
+    }
+    agy_core.encode_pre_tool_allow(proto)
+}
+
+priv fn build_or_cache_outline(db_path: str, abs: str, rel: str, st: std.sys.Stat, use_cache: bool) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let db_ok = use_cache && (try { std.sys.Fs.exists(db_path)? }) is .Ok(true)
+    if db_ok && move open_store_opt(db_path) is .Some(store) {
+        if (try { store.get_outline_cache(abs, st.modified.ns, st.len.to_i64())? }) is .Ok(.Some(c)) && !c.is_empty() { Store.close(move store); return c }
+        Store.close(move store)
+    }
+    let .Some(txt) = read_text_opt(abs) else { return "" }
+    let lines = agy_core.count_lines(txt)
+    let rendered = agy_core.render_outline(rel, lines, agy_core.extract_outline_symbols(rel, txt), 2000u64)
+    if db_ok && !rendered.is_empty() && move open_store_opt(db_path) is .Some(store) {
+        let _ = try { store.put_outline_cache(abs, st.modified.ns, st.len.to_i64(), lines.to_i64(), rendered)? }
+        Store.close(move store)
+    }
+    rendered
+}
+
+pub fn slice_lines_raw(content: str, start_line: u64, end_line: u64) -> str {
+    let lines = content.lines(); let lo = if start_line < 1u64 { 0u64 } else { start_line - 1u64 }
+    if lo >= lines.len() { return "" }
+    let hi = if end_line == 0u64 || end_line > lines.len() { lines.len() } else { end_line }
+    let out = std.bytes.Bytes.new()
+    for i in lo..hi { out.push_str(lines[i]); out.push_byte('\n') }
+    out.into_str_lossy()
+}
+
+pub fn handle_post_tool_use(raw_stdin: str, cfg: agy_core.Config, db_path: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let .Some(doc) = parse_root(raw_stdin) else { return "{}" }
+    let root = doc.root()
+    let (raw_tool, raw_args_json) = extract_tool_call(root)
+    let .Ok(raw_args_doc) = (try { std.json.Doc.parse(raw_args_json)? }) else { return "{}" }
+    let ra = raw_args_doc.root()
+    let (tool_name, args_json) = if raw_tool == "call_mcp_tool" {
+        let inner = first_str(ra, ["ToolName", "toolName", "tool_name"])
+        if inner.is_empty() { (raw_tool, raw_args_json) } else {
+            let ia = if ra.get("Arguments") is .Some(a) { if a.as_str() is .Some(s) { s } else { a.encode() } }
+                else if ra.get("arguments") is .Some(a) { if a.as_str() is .Some(s) { s } else { a.encode() } }
+                else { "{}" }
+            (inner, ia)
+        }
+    } else { (raw_tool, raw_args_json) }
+    let .Ok(args_doc) = (try { std.json.Doc.parse(args_json)? }) else { return "{}" }
+    let args = args_doc.root()
+    let (session_id, _) = env_session(root)
+    let cwd = agy_core.find_str_nested(root, "cwd") ?? "."
+    let res_txt = ""
+    let rkeys: [str; 5] = ["toolResult","tool_response","result","output","response"]
+    for i in 0..5u64 {
+        if root.get(rkeys[i]) is .Some(n) { res_txt = if n.as_str() is .Some(s) { s } else { n.encode() }; break }
+    }
+    if res_txt.is_empty() && root.get("toolCall") is .Some(tc) && tc.is_object() {
+        if tc.get("output") is .Some(n) { res_txt = if n.as_str() is .Some(s) { s } else { n.encode() } }
+        else if tc.get("result") is .Some(n) { res_txt = if n.as_str() is .Some(s) { s } else { n.encode() } }
+    }
+    let .Some(store) = move open_store_opt(db_path) else { return "{}" }
+    defer Store.close(move store)
+    if tool_name == "edit_file" || tool_name == "write_file" || tool_name == "replace_file_content" || tool_name == "multi_replace_file_content" || tool_name == "write_to_file" {
+        let p = first_str(args, ["Path", "path", "file_path", "TargetFile", "filePath"])
+        if !p.is_empty() {
+            let abs = if p.starts_with("/") { p } else { std.path.join(cwd, p) }
+            let _ = try { store.invalidate_file_reads(session_id, abs)? }
+            record_mod_file(mut store, session_id, cwd, abs)
+        }
+    } else if tool_name == "apply_edits" || tool_name.ends_with("_apply_edits") {
+        if !(args.get("dryRun") is .Some(dn) && dn.as_bool() is .Some(true)) {
+            let ec = first_str(args, ["cwd"])
+            let base = if !ec.is_empty() { ec } else { cwd.clone() }
+            if args.get("edits") is .Some(arr) && arr.is_array() {
+                for i in 0..arr.len() {
+                    if arr.at(i) is .Some(it) && it.is_object() {
+                        let p = first_str(it, ["path", "Path"])
+                        if !p.is_empty() {
+                            let abs = if p.starts_with("/") { p } else { std.path.join(base, p) }
+                            let _ = try { store.invalidate_file_reads(session_id, abs)? }
+                            record_mod_file(mut store, session_id, base, abs)
+                        }
+                    }
+                }
+            }
+            let vc = first_str(args, ["verify"])
+            if !vc.is_empty() { update_cmd_cp(mut store, session_id, base, vc, res_txt) }
+        }
+    } else if tool_name == "run_command" || tool_name == "run_checks" || tool_name.ends_with("_run_checks") {
+        let lbl = if tool_name == "run_command" { first_str(args, ["CommandLine", "command"]) } else {
+            let parts: Vec<str> = []
+            if args.get("commands") is .Some(arr) && arr.is_array() {
+                for i in 0..arr.len() {
+                    if arr.at(i) is .Some(c) && c.is_object() { let cs = first_str(c, ["command", "name"]); if !cs.is_empty() { parts.push(cs) } }
+                }
+            }
+            std.text.join(parts, "; ")
+        }
+        if !lbl.is_empty() { update_cmd_cp(mut store, session_id, cwd, lbl, res_txt) }
+    } else if tool_name.ends_with("ctx_resume") && !(args.get("seq") is .Some(_)) {
+        let _ = try { store.clear_session_reads(session_id, true)? }
+    } else if (tool_name == "read_file" || tool_name == "view_file") && cfg.read_dedup {
+        let p = first_str(args, ["Path", "path", "file_path", "filePath", "AbsolutePath"])
+        if !p.is_empty() {
+            let abs = if p.starts_with("/") { p } else { std.path.join(cwd, p) }
+            if (try { std.sys.Fs.stat(abs)? }) is .Ok(st) && st.kind == std.sys.FileKind.File {
+                let s_line: i64 = if args.get("StartLine") is .Some(n) && n.as_i64() is .Some(v) { v } else { 1i64 }
+                let e_line: i64 = if args.get("EndLine") is .Some(n) && n.as_i64() is .Some(v) { v } else { 0i64 }
+                let _ = try { store.upsert_file_read(FileReadRecord { session_id: session_id.clone(), file_path: abs.clone(), start_line: s_line, end_line: e_line, mtime_ns: st.modified.ns, file_size: st.len.to_i64(), ctime_ns: st.changed.ns, ino: st.inode.to_i64(), byte_est: st.len.to_i64(), read_ts: now_ms(), bypass_armed: false, read_step: 0i64, read_turn_seq: 0i64, read_context_tokens: 0i64 })? }
+                if cfg.diff_read && st.len <= cfg.inline_outline_max_bytes && read_text_opt(abs) is .Some(full_t) {
+                    let sn = if e_line > 0i64 && e_line >= s_line { slice_lines_raw(full_t, s_line.to_u64(), e_line.to_u64()) } else { full_t }
+                    let _ = try { store.save_snapshot(session_id, abs, s_line, e_line, sn, st.modified.ns, st.inode.to_i64())? }
+                }
+            }
+        }
+    }
+    "{}"
+}
+
+priv fn update_cmd_cp(mut store: Store, session_id: str, cwd: str, cmd_label: str, result_text: str) needs { std.sys.Fs, std.sys.Clock } {
+    let low = agy_core.ascii_lower(cmd_label)
+    let is_test = low.contains("test") || low.contains("pytest") || low.contains("jest") || low.contains("vitest") || low.contains("unittest")
+    let is_build = low.contains("build") || low.contains("check") || low.contains("clippy") || low.contains("lint") || low.contains("tsc") || low.contains("make")
+    if !is_test && !is_build { return }
+    let rlow = agy_core.ascii_lower(result_text)
+    let failed = rlow.contains("fail") || rlow.contains("error") || (rlow.contains("exit=") && !rlow.contains("exit=0")) || (rlow.contains("exited with code ") && !rlow.contains("exited with code 0"))
+    let tag = if failed { "FAIL" } else { "PASS" }
+    let sc = agy_core.truncate_utf8_bytes(cmd_label.trim(), 80u64)
+    let ex = if failed && !result_text.is_empty() { agy_core.extract_failure_excerpt(result_text, 1u64, 96u64) } else { "" }
+    let sum = agy_core.truncate_utf8_bytes(if ex.is_empty() { "$tag: $sc" } else { "$tag: $sc — $ex" }, 200u64)
+    let mod_json = "[]"; let lt = ""; let lb = ""; let wt = cwd.clone()
+    if (try { store.get_checkpoint(session_id)? }) is .Ok(.Some(cp)) {
+        if !cp.worktree.is_empty() { wt = cp.worktree }; if !cp.modified_files_json.is_empty() { mod_json = cp.modified_files_json }
+        lt = cp.last_test_json; lb = cp.last_build_json
+    }
+    if is_test { lt = sum } else { lb = sum }
+    let _ = try { store.upsert_checkpoint(Checkpoint { session_id: session_id.clone(), worktree: wt, modified_files_json: mod_json, last_test_json: lt, last_build_json: lb })? }
+}
+
+priv fn record_mod_file(mut store: Store, session_id: str, cwd: str, file_path: str) needs { std.sys.Fs, std.sys.Clock } {
+    let files: Vec<str> = []; let lt = ""; let lb = ""
+    if (try { store.get_checkpoint(session_id)? }) is .Ok(.Some(cp)) {
+        lt = cp.last_test_json; lb = cp.last_build_json
+        if (try { std.json.Doc.parse(cp.modified_files_json)? }) is .Ok(d) && d.root().is_array() {
+            let a = d.root()
+            for i in 0..a.len() { if a.at(i) is .Some(el) && el.as_str() is .Some(s) && s != file_path { files.push(s) } }
+        }
+    }
+    files.push(file_path.clone())
+    let enc = std.bytes.Bytes.new(); enc.push_byte('[')
+    let start = if files.len() > 20u64 { files.len() - 20u64 } else { 0u64 }
+    for i in start..files.len() { if i > start { enc.push_byte(',') }; std.json.push_str(mut enc, files[i]) }
+    enc.push_byte(']')
+    let _ = try { store.upsert_checkpoint(Checkpoint { session_id: session_id.clone(), worktree: cwd.clone(), modified_files_json: enc.into_str_lossy(), last_test_json: lt, last_build_json: lb })? }
+}
+
+pub fn handle_pre_invocation(raw_stdin: str, cfg: agy_core.Config, db_path: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    if !cfg.post_compact_auto_inject { return "{}" }
+    let .Some(doc) = parse_root(raw_stdin) else { return "{}" }
+    let root = doc.root()
+    let (session_id, direct_conv) = env_session(root)
+    let tx_path = agy_core.find_str_nested(root, "transcriptPath") ?? agy_core.find_str_nested(root, "transcript_path") ?? ""
+    if tx_path.is_empty() { return "{}" }
+    let .Some(tx_text) = read_text_opt(tx_path) else { return "{}" }
+    let tail = if tx_text.len() > 65536u64 { let v: view str = tx_text[agy_core.ceil_char_boundary(tx_text, tx_text.len() - 65536u64)..tx_text.len()]; v.to_owned() } else { tx_text }
+    let metrics = agy_core.analyze_transcript_jsonl(tail)
+    let has_compact = metrics.compactions > 0u64 && !metrics.last_compaction_id.is_empty()
+    let watch = if cfg.cache_watch && metrics.last_context_tokens >= cfg.critical_tokens { "critical" } else if cfg.cache_watch && metrics.last_context_tokens >= cfg.warn_tokens { "warn" } else { "" }
+    if !has_compact && watch.is_empty() { return "{}" }
+    let .Some(store) = move open_store_opt(db_path) else { return "{}" }
+    defer Store.close(move store)
+    // FORMAL FIX #2: atomic transaction_immediate CAS prevents concurrent double-emit.
+    if !has_compact {
+        let won = (try { store.cas_meta("cache_watch_$watch:$direct_conv", "1")? }) is .Ok(true)
+        if !won { return "{}" }
+        return agy_core.encode_pre_invocation_anchor("[agy-dart cache-watch] Context at ${metrics.last_context_tokens}/${cfg.window_tokens} tokens ($watch). Consider /compact soon.")
+    }
+    let won = (try { store.cas_meta("compact_anchor_injected:$direct_conv", metrics.last_compaction_id)? }) is .Ok(true)
+    if !won { return "{}" }
+    let _ = try { store.clear_session_reads(session_id, false)? }
+    let mod_files: Vec<str> = []; let lt = ""; let lb = ""
+    if (try { store.get_checkpoint(session_id)? }) is .Ok(.Some(cp)) {
+        lt = cp.last_test_json; lb = cp.last_build_json
+        if (try { std.json.Doc.parse(cp.modified_files_json)? }) is .Ok(d) && d.root().is_array() {
+            let a = d.root()
+            for i in 0..a.len() { if a.at(i) is .Some(el) && el.as_str() is .Some(s) { mod_files.push(s) } }
+        }
+    }
+    agy_core.encode_pre_invocation_anchor(agy_core.build_post_compact_anchor(session_id, mod_files, lt, lb, cfg.post_compact_anchor_max_bytes))
+}
+
+pub fn handle_stop(raw_stdin: str, db_path: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    if (try { std.sys.Fs.exists(db_path)? }) != .Ok(true) { return STOP_ALLOW_JSON }
+    let .Some(doc) = parse_root(raw_stdin) else { return STOP_ALLOW_JSON }
+    let (_, direct_conv) = env_session(doc.root())
+    if direct_conv != "default" && move open_store_opt(db_path) is .Some(store) {
+        let _ = try { store.set_meta("last_stop:$direct_conv", std.text.show(now_ms()))? }
+        Store.close(move store)
+    }
+    STOP_ALLOW_JSON
+}
+
+pub fn run_cli_filter(args: [str], cfg: agy_core.Config, db_path: str) -> (str, str, u8) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let rule = ""; let cb = ""; let ob = ""; let sb = ""; let i = 0u64
+    while i < args.len() {
+        if i + 1u64 < args.len() && args[i] == "--rule" { rule = args[i + 1u64]; i += 2u64 }
+        else if i + 1u64 < args.len() && args[i] == "--b64" { cb = args[i + 1u64]; i += 2u64 }
+        else if i + 1u64 < args.len() && args[i] == "--orig-b64" { ob = args[i + 1u64]; i += 2u64 }
+        else if i + 1u64 < args.len() && args[i] == "--session" { sb = args[i + 1u64]; i += 2u64 }
+        else { i += 1u64 }
+    }
+    let command = decode_b64(cb)
+    if command.trim().is_empty() { return ("", "agy-blood cli-filter: empty command\n", 2u8) }
+    let orig = if !ob.is_empty() { decode_b64(ob) } else { command.clone() }
+    let sid = if !sb.is_empty() { decode_b64(sb) } else { "default" }
+    let uw = agy_core.unwrap_safe_compound_command(command)
+    let c = std.sys.command("sh")
+    if uw.cd_path is .Some(dir) { std.sys.in_dir(mut c, dir) }
+    std.sys.arg(mut c, "-c"); std.sys.arg(mut c, uw.inner_command)
+    let .Ok(res) = (try { std.sys.Process.run_status(c)? }) else { return ("", "agy-blood cli-filter: failed to execute command\n", 127u8) }
+    let code_u8: u8 = match res.status { .Code { code } => code, .Signal { number } => if number <= 127u8 { 128u8 + number } else { 255u8 }, .Unknown => 1u8 }
+    let code_i = code_u8.to_i64()
+    let comb = if res.stderr.is_empty() { res.stdout.clone() } else if res.stdout.is_empty() { res.stderr.clone() } else { "${res.stdout}\n${res.stderr}" }
+    let red_all = agy_core.redact_secrets(comb, cfg.secret_redaction).text
+    let (out_b, err_b) = if uw.merge_stderr {
+        (agy_core.filter_cli_output(rule, red_all, code_i, agy_core.MAX_FILTER_BYTES), "")
+    } else {
+        let ro = agy_core.redact_secrets(res.stdout, cfg.secret_redaction).text
+        let re = agy_core.redact_secrets(res.stderr, cfg.secret_redaction).text
+        (agy_core.filter_cli_output(rule, ro, code_i, agy_core.MAX_FILTER_BYTES), if re.is_empty() { "" } else { agy_core.filter_cli_output(rule, re, code_i, 2000u64) })
+    }
+    let truncated = red_all.len() > agy_core.MAX_FILTER_BYTES; let src_id = ""
+    if (truncated || (try { std.sys.Fs.exists(db_path)? }) is .Ok(true)) && move open_store_opt(db_path) is .Some(store) {
+        let wt = match uw.cd_path { .Some(d) => d, .None => "." }
+        if truncated && (try { store.index_content(IndexRequest { session_id: sid.clone(), worktree: wt.clone(), agent: "antigravity", kind: "cli_filter", label: orig, content: red_all.clone() })? }) is .Ok(ir) { src_id = ir.source_id }
+        let _ = try { store.record_event(EventRecord { session_id: sid, worktree: wt, kind: "cli_filter", tool: rule.clone(), ok: code_u8 == 0u8, exit_code: code_i, bytes: red_all.len().to_i64(), sandbox_bytes: red_all.len().to_i64(), returned_bytes: (out_b.len() + err_b.len()).to_i64(), source_id: src_id.clone() })? }
+        Store.close(move store)
+    }
+    (if !src_id.is_empty() { agy_core.truncate_utf8_bytes("$out_b\n[agy-blood: full output indexed as $src_id]", agy_core.MAX_INLINE_BYTES) } else { out_b }, err_b, code_u8)
+}
+
+priv fn decode_b64(enc: str) -> str {
+    if enc.is_empty() { return "" }
+    let (alpha, raw) = if enc.starts_with("b:") { let v: view str = enc[2..enc.len()]; (std.enc.Base64.UrlNoPad, v.to_owned()) } else { (std.enc.Base64.Standard, enc.clone()) }
+    let bs_opt: Option<Vec<u8>> = try { std.enc.base64_decode_vec(raw, alpha)? }
+    let .Some(bs) = bs_opt else { return "" }
+    match try { std.text.from_utf8(bs)? } { .Ok(s) => s, .Err(_) => "" }
+}

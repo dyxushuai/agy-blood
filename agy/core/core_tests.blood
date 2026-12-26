@@ -5,7 +5,7 @@ test "truncate_utf8_bytes preserves scalar boundaries" {
     assert truncate_utf8_bytes(s, 7u64) == "hello"
     assert truncate_utf8_bytes(s, 8u64) == "hello你"
     assert truncate_utf8_bytes(s, 100u64) == s
-    let ht = truncate_head_tail("abcdefghijklmnopqrstuvwxyz0123456789", 20u64, "...", 50u64)
+    let ht = truncate_with_suffix("abcdefghijklmnopqrstuvwxyz0123456789", 20u64, "...")
     assert ht.len() <= 20u64
     assert ht.contains("...")
 }
@@ -108,7 +108,6 @@ test "json_crusher, text_diff, hook_proto, cache_model" {
     let m = analyze_transcript_jsonl("{\"type\":\"CHECKPOINT\",\"stepIndex\":5}\n{\"usage\":{\"inputTokens\":1000,\"cacheReadInputTokens\":800,\"outputTokens\":50}}\n")
     assert m.compactions == 1u64
     assert m.hit_rate_pct() == 80u64
-    assert parse_glog_tod_ms("I1226 01:02:03.456 msg") == .Some(3723000u64)
 }
 
 test "html_strip cleans scripts, styles, tags, and entities; redact covers all classes" {

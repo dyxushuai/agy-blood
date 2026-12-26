@@ -1,0 +1,46 @@
+namespace agy_cli
+
+// 15. Manifest JSON validity across all tool_loading modes + no ${PLUGIN_ROOT} in command
+test "seeded manifests valid across tool loading modes" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let modes: [str; 3] = ["fast-eager", "lazy", "eager"]
+    for _ in 0..9 {
+        let mode = modes[t.pick(3u64)]
+        let doc = std.json.Doc.parse(render_mcp_config_json(mode))?
+        let .Some(servers) = doc.root().get("mcpServers") else { assert false; return }
+        let srvs: [str; 2] = ["fast", "context"]
+        for i in 0..2u64 {
+            let .Some(s) = servers.get(srvs[i]) else { assert false; return }
+            assert s.get("command") is .Some(c) && c.as_str() == .Some("sh")
+            assert s.get("args") is .Some(a) && a.encode().contains("$${PLUGIN_ROOT}")
+        }
+        let hdoc = std.json.Doc.parse(render_hooks_json())?
+        assert hdoc.root().get("agy-dart-lifecycle") is .Some
+    }
+}
+
+// 16. Staged atomic install preserves existing target on failure (Formal Fix #4)
+test "seeded staged install protects existing target and rejects bad uninstall" (seed: u64) {
+    provide { std.sys.Host } {
+        let t = std.tape.fresh(seed)
+        let td = std.r#test.TempDir.with_prefix("agy-prop-inst")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = td.path()
+        let target = std.path.join(root, "plugin")
+        let stage = "${target}.agy-install-stage"
+        let bdir = std.path.join(root, "bak-${t.uint_span(1u64, 999u64)}")
+        assert cmd_install(InstallArgs { target: target.clone(), tool_loading: "fast-eager" }, root) == 0u8
+        // Pre-existing stage directory must abort cleanly before touching target or creating backup.
+        std.sys.Fs.make_dir_all(stage)?
+        assert cmd_install(InstallArgs { target: target.clone(), replace: true, backup_dir: bdir.clone() }, root) != 0u8
+        assert std.sys.Fs.exists(std.path.join(target, "plugin.json"))?
+        assert !std.sys.Fs.exists(bdir)?
+        std.sys.Fs.remove_tree(stage)?
+        // Non-agy-blood target must be refused by uninstall
+        let other = std.path.join(root, "other")
+        std.sys.Fs.make_dir_all(other)?
+        std.sys.write_text(std.path.join(other, "keep.txt"), "keep")?
+        assert cmd_uninstall(other, "") != 0u8
+        assert std.sys.Fs.exists(std.path.join(other, "keep.txt"))?
+    }
+}

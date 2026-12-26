@@ -1,7 +1,0 @@
-namespace agy_core
-
-pub const VERSION: str = "0.1.0"
-
-test "agy_core smoke" {
-    assert VERSION == "0.1.0"
-}

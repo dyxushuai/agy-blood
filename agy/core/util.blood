@@ -1,0 +1,352 @@
+/// Core pure utilities: budgets, UTF-8 truncation, glob/ignore rules, diff, JSON crush, and HTML stripping.
+namespace agy_core
+
+pub const VERSION: str = "0.1.0"
+pub const MAX_INLINE_BYTES: u64 = 8800u64
+pub const MAX_VERIFY_BYTES: u64 = 7500u64
+pub const MAX_FILTER_BYTES: u64 = 7900u64
+pub const DEFAULT_MAX_CHARS: u64 = 8500u64
+
+pub fn clamp_budget(requested: u64, default_val: u64, hard_cap: u64) -> u64 {
+    let base = if requested == 0u64 { default_val } else { requested }
+    if base > hard_cap { hard_cap } else if base < 1u64 { 1u64 } else { base }
+}
+pub fn ascii_lower(s: str) -> str {
+    let has_upper = false
+    for i in 0..s.len() { let b = s.byte(i); if b >= 'A' && b <= 'Z' { has_upper = true; break } }
+    if !has_upper { return s.clone() }
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() { let b = s.byte(i); out.push_byte(if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }) }
+    out.into_str_lossy()
+}
+pub fn ceil_char_boundary(s: str, pos: u64) -> u64 {
+    let n = s.len(); if pos >= n { return n }
+    let i = pos; while i < n && (s.byte(i) & 0xc0u8) == 0x80u8 { i += 1u64 }; i
+}
+pub fn truncate_utf8_bytes(s: str, max_bytes: u64) -> str {
+    if s.len() <= max_bytes { return s.clone() }
+    let v: view str = s[0..s.floor_char_boundary(max_bytes)]; v.to_owned()
+}
+pub fn truncate_with_suffix(s: str, max_bytes: u64, suffix: str) -> str {
+    if s.len() <= max_bytes { return s.clone() }
+    if max_bytes <= suffix.len() { return truncate_utf8_bytes(s, max_bytes) }
+    let out = std.bytes.Bytes.with_capacity(max_bytes)
+    let head: view str = s[0..s.floor_char_boundary(max_bytes - suffix.len())]
+    out.push_str(head); out.push_str(suffix); out.into_str_lossy()
+}
+
+pub fn water_fill_budgets(sizes: [u64], total_budget: u64) -> Vec<u64> {
+    let count = sizes.len()
+    if count == 0u64 { return [] }
+    let sum = 0u64
+    for sz in sizes { sum += sz }
+    if sum <= total_budget {
+        let caps: Vec<u64> = Vec.with_capacity(count)
+        for sz in sizes { caps.push(sz) }
+        return caps
+    }
+    let fixed: Vec<bool> = Vec.filled(count, false)
+    let out: Vec<u64> = Vec.filled(count, 0u64)
+    let rem_budget = total_budget
+    let rem_count = count
+    while rem_count > 0u64 {
+        let share = rem_budget / rem_count
+        let newly_fixed = false
+        for i in 0..count {
+            if !fixed[i] && sizes[i] <= share {
+                out[i] = sizes[i]; fixed[i] = true
+                rem_budget -= sizes[i]; rem_count -= 1u64
+                newly_fixed = true
+            }
+        }
+        if !newly_fixed {
+            let base = rem_budget / rem_count
+            let extra = rem_budget % rem_count
+            for i in 0..count {
+                if !fixed[i] {
+                    let bonus = if extra > 0u64 { extra -= 1u64; 1u64 } else { 0u64 }
+                    out[i] = base + bonus
+                }
+            }
+            break
+        }
+    }
+    out
+}
+
+/// Water-fills `sections` into `<= budget` bytes (capped at `MAX_INLINE_BYTES`), adding trailing newlines.
+pub fn render_water_filled(sections: [str], max_chars: u64) -> str {
+    let budget = clamp_budget(max_chars, DEFAULT_MAX_CHARS, MAX_INLINE_BYTES)
+    let sizes: Vec<u64> = Vec.with_capacity(sections.len())
+    for s in sections { sizes.push(s.len()) }
+    let allocs = water_fill_budgets(sizes, budget)
+    let out = std.bytes.Bytes.new()
+    for i in 0..sections.len() {
+        let part = truncate_with_suffix(sections[i], allocs[i], "\n... [truncated]\n")
+        if out.len() + part.len() > budget {
+            let rem = if budget > out.len() { budget - out.len() } else { 0u64 }
+            if rem > 32u64 { out.push_str(truncate_utf8_bytes(part, rem)) }
+            break
+        }
+        out.push_str(part)
+        if !part.ends_with("\n") { out.push_byte('\n') }
+    }
+    truncate_utf8_bytes(out.into_str_lossy(), MAX_INLINE_BYTES)
+}
+
+pub fn path_leaf(p: str) -> str {
+    let segs = p.split("/")
+    if segs.is_empty() { p.clone() } else { segs[segs.len() - 1u64].clone() }
+}
+
+pub fn ext_of_path(file_path: str) -> str {
+    let last_dot: Option<u64> = .None
+    let last_sep = 0u64
+    let n = file_path.len()
+    for i in 0..n {
+        let ch = file_path.byte(i)
+        if ch == '/' || ch == '\\' { last_sep = i + 1u64; last_dot = .None }
+        else if ch == '.' { last_dot = .Some(i) }
+    }
+    let .Some(dot) = last_dot else { return "" }
+    if dot <= last_sep { return "" }
+    let v: view str = file_path[dot..n]
+    ascii_lower(v.to_owned())
+}
+
+pub struct IgnoreRule { pub negated: bool, pub dir_only: bool, pub anchored: bool, pub pattern: str }
+pub struct IgnoreSet { pub rules: Vec<IgnoreRule> }
+
+pub fn IgnoreSet.empty() -> IgnoreSet { IgnoreSet { rules: [] } }
+
+pub fn IgnoreSet.parse(text: str) -> IgnoreSet {
+    let rules: Vec<IgnoreRule> = []
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        let negated = false
+        if line.starts_with("!") {
+            negated = true
+            let r: view str = line[1..line.len()]
+            line = r.trim()
+            if line.is_empty() { continue }
+        }
+        let dir_only = line.ends_with("/")
+        if dir_only { let r: view str = line[0..(line.len() - 1u64)]; line = r.to_owned() }
+        let anchored = line.starts_with("/")
+        if anchored { let r: view str = line[1..line.len()]; line = r.to_owned() }
+        if !line.is_empty() { rules.push(IgnoreRule { negated, dir_only, anchored, pattern: line }) }
+    }
+    IgnoreSet { rules }
+}
+
+pub fn IgnoreSet.is_ignored(s: IgnoreSet, rel_path: str, is_dir: bool) -> bool {
+    let clean = rel_path.replace("\\", "/")
+    while clean.starts_with("./") { let r: view str = clean[2..clean.len()]; clean = r.to_owned() }
+    let ignored = false
+    for r in s.rules {
+        if r.dir_only && !is_dir { continue }
+        let m = if r.anchored || r.pattern.contains("/") { glob_match(r.pattern, clean) } else {
+            (for seg in clean.split("/") { if glob_match(r.pattern, seg) { break true } } else { false }) || glob_match(r.pattern, clean)
+        }
+        if m { ignored = !r.negated }
+    }
+    ignored
+}
+pub fn glob_match(pattern: str, text: str) -> bool {
+    let plen = pattern.len(); let tlen = text.len(); let pi = 0u64; let ti = 0u64
+    let star_pi: Option<u64> = .None; let star_ti = 0u64; let star_cross = false
+    let dstar_pi: Option<u64> = .None; let dstar_ti = 0u64
+    while ti < tlen {
+        if pi + 1u64 < plen && pattern.byte(pi) == '*' && pattern.byte(pi + 1u64) == '*' {
+            pi += 2u64; if pi < plen && pattern.byte(pi) == '/' { pi += 1u64 }
+            dstar_pi = .Some(pi); dstar_ti = ti; star_pi = .Some(pi); star_ti = ti; star_cross = true
+        } else if pi < plen && pattern.byte(pi) == '*' {
+            pi += 1u64; star_pi = .Some(pi); star_ti = ti; star_cross = false
+        } else if pi < plen && ((pattern.byte(pi) == '?' && text.byte(ti) != '/') || pattern.byte(pi) == text.byte(ti)) {
+            pi += 1u64; ti += 1u64
+        } else if star_pi is .Some(sp) && (star_cross || text.byte(star_ti) != '/') {
+            star_ti += 1u64; pi = sp; ti = star_ti
+        } else if dstar_pi is .Some(dsp) {
+            dstar_ti += 1u64; pi = dsp; ti = dstar_ti; star_pi = .Some(dsp); star_ti = dstar_ti; star_cross = true
+        } else { return false }
+    }
+    while pi < plen && (pattern.byte(pi) == '*' || (pattern.byte(pi) == '/' && pi > 0u64 && pattern.byte(pi - 1u64) == '*')) { pi += 1u64 }
+    pi == plen
+}
+
+pub fn is_default_ignored_dir(name: str) -> bool {
+    let dirs: [str; 24] = [".git",".hg",".svn","node_modules","dist","build","out","target",".next",".nuxt",".svelte-kit",".cache",".turbo","coverage","__pycache__",".venv","venv",".tox",".pytest_cache",".mypy_cache",".ruff_cache",".gradle",".idea","vendor"]
+    for i in 0..dirs.len() { if name == dirs[i] { return true } }
+    false
+}
+
+pub fn is_binary_or_exempt_ext(ext: str) -> bool {
+    let e = ascii_lower(ext)
+    let exts: [str; 44] = [".png",".jpg",".jpeg",".gif",".webp",".heic",".avif",".svg",".bmp",".ico",".tiff",".psd",".pdf",".docx",".doc",".xlsx",".xls",".pptx",".ppt",".odt",".rtf",".mp3",".wav",".ogg",".flac",".aac",".m4a",".mp4",".mov",".avi",".mkv",".webm",".zip",".tar",".gz",".7z",".rar",".wasm",".blend",".fbx",".obj",".glb",".gltf",".stl"]
+    for i in 0..exts.len() { if e == exts[i] { return true } }
+    false
+}
+
+pub fn is_high_noise_file(file_path: str) -> bool {
+    let p = ascii_lower(file_path.replace("\\", "/"))
+    let suf: [str; 11] = [".log",".lock","package-lock.json","yarn.lock","pnpm-lock.yaml","cargo.lock",".min.js",".min.css",".map",".jsonl",".ndjson"]
+    for i in 0..suf.len() { if p.ends_with(suf[i]) { return true } }
+    false
+}
+pub fn is_review_patch_file(file_path: str) -> bool { let p = ascii_lower(file_path); p.ends_with(".patch") || p.ends_with(".diff") }
+
+pub fn file_type_matches(file_path: str, file_type: str) -> bool {
+    let ft = ascii_lower(file_type.trim())
+    if ft.is_empty() { return true }
+    let ext = ext_of_path(file_path)
+    if ft == "js" { return ext == ".js" || ext == ".mjs" || ext == ".cjs" || ext == ".jsx" }
+    if ft == "ts" { return ext == ".ts" || ext == ".tsx" || ext == ".mts" || ext == ".cts" }
+    if ft == "py" { return ext == ".py" || ext == ".pyi" }
+    if ft == "rs" || ft == "rust" { return ext == ".rs" }
+    if ft == "md" || ft == "markdown" { return ext == ".md" || ext == ".mdx" }
+    if ft == "json" { return ext == ".json" || ext == ".jsonc" }
+    if ft == "yaml" || ft == "yml" { return ext == ".yaml" || ext == ".yml" }
+    if ft == "sh" || ft == "shell" { return ext == ".sh" || ext == ".bash" || ext == ".zsh" }
+    if ft == "c" { return ext == ".c" || ext == ".h" }
+    if ft == "cpp" { return ext == ".cpp" || ext == ".cc" || ext == ".cxx" || ext == ".hpp" || ext == ".hh" }
+    ext == ".$ft" || ext == ft
+}
+
+pub struct DiffSummary { pub patch: str, pub added: u64, pub removed: u64, pub changed: bool }
+
+pub fn unified_diff(before: str, after: str, label_a: str, label_b: str, context: u64, max_bytes: u64) -> DiffSummary {
+    if before == after { return DiffSummary { patch: "", added: 0u64, removed: 0u64, changed: false } }
+    let st = diff.stats(diff.diff_lines(before, after))
+    let raw_patch = std.text.from_utf8_slice(diff.format_unified(before, after, label_a, label_b, context)) catch { std.Malformed { .. } => "(binary diff)" }
+    DiffSummary { patch: truncate_utf8_bytes(raw_patch, max_bytes), added: st.added, removed: st.deleted, changed: true }
+}
+
+pub fn count_lines(text: str) -> u64 {
+    if text.is_empty() { return 0u64 }
+    let n = text.len(); let lines = 0u64
+    for i in 0..n { if text.byte(i) == '\n' { lines += 1u64 } }
+    if text.byte(n - 1u64) != '\n' { lines + 1u64 } else { lines }
+}
+pub fn slice_lines_numbered(content: str, start_line: u64, end_line: u64, max_bytes: u64) -> str {
+    let lines = content.lines()
+    if lines.is_empty() { return "(empty file)\n" }
+    let lo = if start_line < 1u64 { 1u64 } else { start_line }
+    let hi = if end_line > lines.len() { lines.len() } else { end_line }
+    if lo > lines.len() || hi < lo { return "(range $start_line-$end_line out of bounds for ${lines.len()}L file)\n" }
+    let out = std.bytes.Bytes.new()
+    for ln in lo..=hi {
+        let row = "$ln: ${lines[ln - 1u64]}\n"
+        if out.len() + row.len() + 32u64 > max_bytes { out.push_str("... [truncated at L${ln - 1u64}]\n"); break }
+        out.push_str(row)
+    }
+    truncate_utf8_bytes(out.into_str_lossy(), max_bytes)
+}
+pub fn is_json_like(text: str) -> bool {
+    let t = text.trim()
+    t.len() >= 2u64 && ((t.byte(0u64) == '{' && t.byte(t.len() - 1u64) == '}') || (t.byte(0u64) == '[' && t.byte(t.len() - 1u64) == ']'))
+}
+pub fn smart_crush_json(raw: str, max_bytes: u64) -> str {
+    let t = raw.trim()
+    if t.len() <= max_bytes { return t }
+    let parsed = try { std.json.Doc.parse(t)? } catch { std.json.Bad { .. } => return truncate_utf8_bytes(t, max_bytes) }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[json summary: ${t.len()} bytes]\n")
+    crush_node(parsed.root(), 0u64, mut out, max_bytes)
+    truncate_utf8_bytes(out.into_str_lossy(), max_bytes)
+}
+priv fn ind(d: u64, mut b: std.bytes.Bytes) { let c = if d > 6u64 { 6u64 } else { d }; for _ in 0..c { b.push_str("  ") } }
+priv fn crush_node(node: std.json.DocNode, depth: u64, mut out: std.bytes.Bytes, max_bytes: u64) {
+    if out.len() + 64u64 >= max_bytes { return }
+    if node.is_object() {
+        let n = node.len()
+        if depth >= 4u64 { out.push_str("{... $n keys}"); return }
+        out.push_str("{\n"); let it = node.fields(); let shown = 0u64
+        while it.next(node) is .Some(f) {
+            let k = f.key_str()
+            if out.len() + 80u64 >= max_bytes || shown >= 24u64 { ind(depth + 1u64, mut out); out.push_str("... (+${n - shown} keys)\n"); break }
+            ind(depth + 1u64, mut out); out.push_str("\"$k\": ")
+            if node.get(k) is .Some(ch) { crush_node(ch, depth + 1u64, mut out, max_bytes) } else { out.push_str("null") }
+            out.push_byte('\n'); shown += 1u64
+        }
+        ind(depth, mut out); out.push_byte('}'); return
+    }
+    if node.is_array() {
+        let n = node.len()
+        if n == 0u64 { out.push_str("[]"); return }
+        if depth >= 4u64 { out.push_str("[... $n items]"); return }
+        out.push_str("[ // $n items\n")
+        let lim = if n > 3u64 { 3u64 } else { n }
+        for i in 0..lim {
+            if out.len() + 80u64 >= max_bytes { break }
+            ind(depth + 1u64, mut out); if node.at(i) is .Some(el) { crush_node(el, depth + 1u64, mut out, max_bytes) }; out.push_byte('\n')
+        }
+        if n > lim { ind(depth + 1u64, mut out); out.push_str("... (+${n - lim} more items)\n") }
+        ind(depth, mut out); out.push_byte(']'); return
+    }
+    if node.as_str() is .Some(s) { std.json.push_str(mut out, truncate_with_suffix(s, 120u64, "...")) }
+    else if node.as_bool() is .Some(b) { out.push_str(if b { "true" } else { "false" }) }
+    else if node.as_i64() is .Some(v) { out.push_i64(v) }
+    else if node.as_f64() is .Some(v) { out.push_str(std.text.show(v)) }
+    else { out.push_str("null") }
+}
+pub fn looks_like_html(raw: str) -> bool {
+    let v: view str = raw[0..(if raw.len() > 2048u64 { raw.floor_char_boundary(2048u64) } else { raw.len() })]
+    let low = ascii_lower(v.trim())
+    low.starts_with("<!doctype html") || low.starts_with("<html") || low.contains("<head") || low.contains("<body")
+}
+pub fn strip_html_to_text(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len() / 2u64 + 64u64)
+    let low = ascii_lower(raw); let n = raw.len(); let i = 0u64; let skip_end = ""
+    while i < n {
+        if !skip_end.is_empty() {
+            if raw.byte(i) == '<' && starts_at(low, i, skip_end) {
+                while i < n && raw.byte(i) != '>' { i += 1u64 }
+                if i < n { i += 1u64 }; skip_end = ""; out.push_byte('\n')
+            } else { i += 1u64 }
+            continue
+        }
+        if raw.byte(i) == '<' {
+            if starts_at(low, i, "<script") { skip_end = "</script" }
+            else if starts_at(low, i, "<style") { skip_end = "</style" }
+            else if starts_at(low, i, "<noscript") { skip_end = "</noscript" }
+            else { out.push_byte(if is_block_tag_at(low, i) { '\n' } else { ' ' }) }
+            while i < n && raw.byte(i) != '>' { i += 1u64 }
+            if i < n { i += 1u64 }; continue
+        }
+        if raw.byte(i) == '&' { let (dec, adv) = decode_html_entity(raw, i); if adv > 0u64 { out.push_str(dec); i += adv; continue } }
+        out.push_byte(raw.byte(i)); i += 1u64
+    }
+    let clean = std.bytes.Bytes.with_capacity(out.len()); let blank_run = 0u64
+    for line in out.into_str_lossy().lines() {
+        let lb = std.bytes.Bytes.with_capacity(line.len()); let in_ws = false
+        for j in 0..line.len() {
+            let b = line.byte(j)
+            if b == ' ' || b == '\t' || b == '\r' { if !in_ws && lb.len() > 0u64 { lb.push_byte(' ') }; in_ws = true }
+            else { lb.push_byte(b); in_ws = false }
+        }
+        let col = lb.into_str_lossy().trim()
+        if col.is_empty() { blank_run += 1u64; if blank_run == 1u64 && clean.len() > 0u64 { clean.push_byte('\n') } }
+        else { blank_run = 0u64; clean.push_str(col); clean.push_byte('\n') }
+    }
+    clean.into_str_lossy().trim()
+}
+priv fn starts_at(hay: str, pos: u64, needle: str) -> bool {
+    if pos + needle.len() > hay.len() { return false }
+    for j in 0..needle.len() { if hay.byte(pos + j) != needle.byte(j) { return false } }
+    true
+}
+priv fn is_block_tag_at(low: str, pos: u64) -> bool {
+    let tags: [str; 17] = ["<p>","<p ","</p>","<div","</div>","<br","<li","</li>","<h1","<h2","<h3","<h4","<h5","<h6","<tr","<section","<article"]
+    for i in 0..tags.len() { if starts_at(low, pos, tags[i]) { return true } }
+    false
+}
+priv fn decode_html_entity(s: str, pos: u64) -> (str, u64) {
+    if starts_at(s, pos, "&amp;") { return ("&", 5u64) }
+    if starts_at(s, pos, "&lt;") { return ("<", 4u64) }
+    if starts_at(s, pos, "&gt;") { return (">", 4u64) }
+    if starts_at(s, pos, "&quot;") { return ("\"", 6u64) }
+    if starts_at(s, pos, "&#39;") || starts_at(s, pos, "&apos;") { return ("'", if starts_at(s, pos, "&#39;") { 5u64 } else { 6u64 }) }
+    if starts_at(s, pos, "&nbsp;") { return (" ", 6u64) }
+    ("", 0u64)
+}

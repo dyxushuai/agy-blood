@@ -1,0 +1,302 @@
+/// Context tools (`ctx_execute`, `ctx_batch`, `ctx_index`, `ctx_search`, `ctx_resume`, `ctx_stats`, `ctx_doctor`, `ctx_purge`) + audits.
+namespace agy_rt
+
+pub struct ExecRequest {
+    pub intent: str = "", pub language: str = "shell", pub code: str = "", pub file: str = "",
+    pub args: Vec<str> = [], pub cwd: str = "", pub session_id: str = "default",
+    pub timeout_sec: u64 = 120u64, pub allowlist: Vec<str> = [], pub redact: bool = true,
+}
+pub struct IndexArgs {
+    pub cwd: str = "", pub session_id: str = "default", pub path: str = "", pub glob_filter: str = "",
+    pub max_files: u64 = 100u64, pub url: str = "", pub content: str = "", pub label: str = "",
+    pub allow_private_urls: bool = false, pub redact: bool = true,
+}
+pub struct SearchArgs {
+    pub queries: Vec<str> = [], pub source_id: str = "", pub ord: i64 = -1i64, pub byte_offset: u64 = 0u64,
+    pub session_id: str = "default", pub worktree: str = "", pub context_chunks: i64 = 0i64,
+    pub scope: str = "session", pub limit: u64 = 8u64, pub offset: u64 = 0u64, pub redact: bool = true,
+}
+
+pub fn build_safe_child_env(allowlist: [str]) -> Vec<str> needs { std.sys.Env } {
+    let allowed: Set<str> = Set.new()
+    for a in allowlist { if !a.trim().is_empty() { allowed.insert(a.trim()) } }
+    let out: Vec<str> = []
+    for pair in std.sys.Env.vars() {
+        let (k, v) = pair
+        let sens = k.contains("API_KEY") || k.contains("SECRET") || k.contains("TOKEN") || k.contains("PASSWORD") ||
+            k.contains("PASSWD") || k.contains("PRIVATE_KEY") || k.contains("CREDENTIAL") || k.contains("COOKIE") ||
+            k.contains("AUTH") || k.starts_with("AWS_") || k.starts_with("OPENAI_") || k.starts_with("ANTHROPIC_") ||
+            k.starts_with("GEMINI_") || k.starts_with("GH_") || k.starts_with("GITHUB_") || k.starts_with("STRIPE_") || k.starts_with("SLACK_")
+        if !sens || allowed.contains(k) { out.push("$k=$v") }
+    }
+    out
+}
+
+pub fn execute_and_index(mut store: Store, req: ExecRequest) -> (str, bool) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    let has_code = !req.code.trim().is_empty(); let has_file = !req.file.trim().is_empty()
+    if !has_code && !has_file { return ("error: specify either code or file for ctx_execute", false) }
+    let lang = agy_core.ascii_lower(req.language.trim())
+    if lang.is_empty() {
+        let ext = agy_core.ext_of_path(req.file)
+        lang = if ext == ".py" { "python" } else if ext == ".js" || ext == ".mjs" || ext == ".cjs" { "javascript" } else { "shell" }
+    }
+    let to_sec = if req.timeout_sec < 1u64 { 120u64 } else if req.timeout_sec > 300u64 { 300u64 } else { req.timeout_sec }
+    let prog = if lang == "python" { "python3" }
+        else if lang == "javascript" || lang == "nodejs" { "node" }
+        else if lang == "shell" || lang == "bash" || lang == "sh" { "sh" }
+        else if lang == "powershell" { "pwsh" }
+        else if lang == "cmd" { return ("error: 'cmd' language is only supported on Windows", false) }
+        else { return ("error: unsupported language '$lang'", false) }
+    let cmd = std.sys.command(prog)
+    if !req.cwd.trim().is_empty() { std.sys.in_dir(mut cmd, req.cwd.trim()) }
+    std.sys.timeout(mut cmd, to_sec * 1000000000u64)
+    cmd.env = .Some(build_safe_child_env(req.allowlist))
+    if lang == "powershell" {
+        std.sys.arg(mut cmd, "-NoProfile")
+        std.sys.arg(mut cmd, if has_file { "-File" } else { "-Command" })
+        std.sys.arg(mut cmd, if has_file { req.file.trim() } else { req.code })
+    } else if has_file {
+        std.sys.arg(mut cmd, req.file.trim())
+    } else if lang == "python" {
+        std.sys.arg(mut cmd, "-c"); std.sys.arg(mut cmd, req.code)
+    } else if lang == "javascript" || lang == "nodejs" {
+        std.sys.arg(mut cmd, "-e"); std.sys.arg(mut cmd, req.code)
+    } else {
+        std.sys.arg(mut cmd, "-c"); std.sys.arg(mut cmd, req.code)
+        if !req.args.is_empty() { std.sys.arg(mut cmd, "agy-exec") }
+    }
+    for a in req.args { std.sys.arg(mut cmd, a) }
+    let res = match try { std.sys.Process.run_status(cmd)? } {
+        .Ok(o) => o,
+        .Err(_) => return (if lang == "powershell" { "error: pwsh not available" } else { "error: failed to spawn '$prog' or timed out" }, false),
+    }
+    let code = exit_code_i64(res.status)
+    let combined = if res.stderr.is_empty() { res.stdout } else if res.stdout.is_empty() { res.stderr } else { "${res.stdout}\n${res.stderr}" }
+    let redacted = agy_core.redact_secrets(agy_core.strip_ansi_and_progress(combined), req.redact).text
+    let slen = redacted.len()
+    let label = if !req.intent.trim().is_empty() { req.intent.trim() } else { "ctx_execute:$lang" }
+    let src_id = if slen > 1024u64 {
+        match try { store.index_content(IndexRequest { session_id: req.session_id.clone(), worktree: req.cwd.clone(), agent: "antigravity", kind: "exec", label, content: redacted.clone() })? } {
+            .Ok(ir) => ir.source_id, .Err(_) => "",
+        }
+    } else { "" }
+    let preview = if slen <= 7600u64 { redacted } else if agy_core.is_json_like(redacted) { agy_core.smart_crush_json(redacted, 7600u64) } else { agy_core.filter_cli_output("cargo-test", redacted, code, 7600u64) }
+    let out = std.bytes.Bytes.new()
+    out.push_str(if !req.intent.trim().is_empty() { "# ${req.intent.trim()} (exit=$code, ${slen}B)\n" } else { "[exit=$code, ${slen}B]\n" })
+    out.push_str(preview)
+    if !src_id.is_empty() { out.push_str("\n\n... [indexed as $src_id; query via ctx_search(queries: [...], sourceId: \"$src_id\")]\n") }
+    let fin = agy_core.truncate_utf8_bytes(out.into_str_lossy(), agy_core.MAX_INLINE_BYTES)
+    let ok = code == 0i64 && !res.timed_out
+    let _ = try { store.record_event(EventRecord { session_id: req.session_id.clone(), worktree: req.cwd.clone(), kind: "exec", tool: "ctx_execute", key: lang, ok, exit_code: code, bytes: slen.to_i64(), body: agy_core.truncate_utf8_bytes(preview, 2000u64), sandbox_bytes: slen.to_i64(), returned_bytes: fin.len().to_i64(), source_id: src_id })? }
+    (fin, ok)
+}
+
+pub fn execute_batch_and_index(mut store: Store, commands: [str], queries: [str], cwd: str, session_id: str, allowlist: [str], redact: bool) -> (str, bool) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    if commands.is_empty() { return ("error: no commands provided", false) }
+    let cap = if commands.len() > 20u64 { 20u64 } else { commands.len() }
+    let env = build_safe_child_env(allowlist); let joined = std.bytes.Bytes.new(); let all_ok = true
+    for i in 0..cap {
+        let c = std.sys.command("sh")
+        if !cwd.trim().is_empty() { std.sys.in_dir(mut c, cwd.trim()) }
+        std.sys.timeout(mut c, 60u64 * 1000000000u64); c.env = .Some(env.clone())
+        std.sys.arg(mut c, "-c"); std.sys.arg(mut c, commands[i])
+        joined.push_str("=== Command ${i + 1u64}: ${commands[i]} ===\n")
+        match try { std.sys.Process.run_status(c)? } {
+            .Ok(o) => {
+                let code = exit_code_i64(o.status)
+                if code != 0i64 || o.timed_out { all_ok = false }
+                joined.push_str("[exit=$code]\n${o.stdout}")
+                if !o.stderr.is_empty() { joined.push_str("\n[stderr]\n${o.stderr}") }
+                joined.push_byte('\n')
+            }
+            .Err(_) => { all_ok = false; joined.push_str("[spawn error or timeout]\n") }
+        }
+    }
+    let redacted = agy_core.redact_secrets(agy_core.strip_ansi_and_progress(joined.into_str_lossy()), redact).text
+    let src_id = match try { store.index_content(IndexRequest { session_id: session_id.clone(), worktree: cwd.clone(), agent: "antigravity", kind: "batch", label: "ctx_batch ($cap cmds)", content: redacted.clone() })? } {
+        .Ok(ir) => ir.source_id, .Err(_) => "",
+    }
+    let out = std.bytes.Bytes.new()
+    if !queries.is_empty() && !src_id.is_empty() {
+        out.push_str("[ctx_batch indexed as $src_id]\n")
+        for q in queries {
+            out.push_str("## Query: $q\n")
+            if (try { store.search(q, "source", session_id, cwd, src_id, 5u64, 0u64)? }) is .Ok(hits) && !hits.is_empty() {
+                for h in hits { out.push_str("- (ord ${h.ord}) ${h.snippet}\n") }
+            } else { out.push_str("(no hits)\n") }
+        }
+    } else {
+        out.push_str(agy_core.truncate_utf8_bytes(redacted, 8000u64))
+        if !src_id.is_empty() { out.push_str("\n... [indexed as $src_id]\n") }
+    }
+    let fin = agy_core.truncate_utf8_bytes(out.into_str_lossy(), agy_core.MAX_INLINE_BYTES)
+    let _ = try { store.record_event(EventRecord { session_id: session_id.clone(), worktree: cwd.clone(), kind: "batch", tool: "ctx_batch", ok: all_ok, bytes: redacted.len().to_i64(), sandbox_bytes: redacted.len().to_i64(), returned_bytes: fin.len().to_i64(), source_id: src_id })? }
+    (fin, all_ok)
+}
+
+pub fn run_ctx_index(mut store: Store, args: IndexArgs) -> (str, bool) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, http.Client } {
+    if !args.content.is_empty() {
+        let lbl = if !args.label.trim().is_empty() { args.label.trim() } else { "inline-text" }
+        return index_one_text(mut store, args.session_id, args.cwd, "text", lbl, args.content, args.redact)
+    }
+    if !args.url.trim().is_empty() {
+        let url = args.url.trim()
+        if agy_core.validate_url_syntax(url, args.allow_private_urls) is .Err(m) { return (m, false) }
+        let req = http.ClientRequest.get(url).with_timeout(http.ClientTimeout { total_ms: 15000u64 }).with_max_response_bytes(1048576u64)
+        let resp_opt: Option<http.ClientResponse> = try { http.Client.execute(req)? }
+        let .Some(resp) = resp_opt else { return ("error: HTTP fetch failed or blocked for $url", false) }
+        if !resp.is_ok() { return ("error: HTTP ${resp.status} fetching $url", false) }
+        let raw_opt: Option<str> = try { resp.text()? }
+        let .Some(raw) = raw_opt else { return ("error: non-UTF-8 response for $url", false) }
+        let body = if agy_core.looks_like_html(raw) { agy_core.strip_html_to_text(raw) } else { raw }
+        return index_one_text(mut store, args.session_id, args.cwd, "url", if !args.label.trim().is_empty() { args.label.trim() } else { url }, body, args.redact)
+    }
+    if args.path.trim().is_empty() { return ("error: provide one of path, url, or content for ctx_index", false) }
+    let raw = args.path.trim()
+    let target = if raw.starts_with("/") { raw.clone() } else { std.path.join(args.cwd, raw) }
+    let res_opt: Option<str> = try { std.sys.Fs.resolve(target)? }
+    let .Some(resolved) = res_opt else { return ("error: path not found: $raw", false) }
+    let st_opt: Option<std.sys.Stat> = try { std.sys.Fs.stat(resolved)? }
+    let .Some(st) = st_opt else { return ("error: cannot stat: $raw", false) }
+    if st.kind == std.sys.FileKind.File {
+        let sens = agy_core.detect_sensitive_file(resolved)
+        if sens.matched { return ("error: blocked sensitive file (${sens.reason}): $raw", false) }
+        let t_opt: Option<str> = read_text_opt(resolved)
+        let .Some(txt) = t_opt else { return ("error: unable to read UTF-8 text: $raw", false) }
+        return index_one_text(mut store, args.session_id, args.cwd, "file", if !args.label.trim().is_empty() { args.label.trim() } else { raw }, txt, args.redact)
+    }
+    if st.kind == std.sys.FileKind.Dir {
+        let ws = match try { Workspace.open(resolved)? } { .Ok(w) => w, .Err(_) => return ("error: cannot open directory: $raw", false) }
+        let max_f = if args.max_files < 1u64 { 100u64 } else if args.max_files > 500u64 { 500u64 } else { args.max_files }
+        let (files, _) = collect_workspace_files(ws, resolved, args.glob_filter, "", max_f)
+        let indexed = 0u64; let deduped = 0u64; let skipped = 0u64
+        for i in 0..files.len() {
+            let (abs, rel) = files[i]
+            let txt_opt: Option<str> = read_text_opt(abs)
+            let .Some(txt) = txt_opt else { skipped += 1u64; continue }
+            match try { store.index_content(IndexRequest { session_id: args.session_id.clone(), worktree: args.cwd.clone(), agent: "antigravity", kind: "file", label: rel.clone(), content: agy_core.redact_secrets(txt, args.redact).text })? } {
+                .Ok(r) => { indexed += 1u64; if r.deduped { deduped += 1u64 } }
+                .Err(_) => skipped += 1u64,
+            }
+        }
+        return ("Indexed directory '$raw': $indexed file(s) ($deduped deduped, $skipped skipped)", true)
+    }
+    ("error: unsupported path kind for $raw", false)
+}
+
+priv fn index_one_text(mut store: Store, sid: str, cwd: str, kind: str, lbl: str, raw: str, redact: bool) -> (str, bool) needs { std.sys.Fs, std.sys.Clock } {
+    match try { store.index_content(IndexRequest { session_id: sid.clone(), worktree: cwd.clone(), agent: "antigravity", kind: kind.clone(), label: lbl.clone(), content: agy_core.redact_secrets(raw, redact).text })? } {
+        .Ok(r) => ("Indexed $kind '$lbl' as ${r.source_id} (${r.bytes_total}B, ${r.chunk_count} chunk(s), deduped=${r.deduped})", true),
+        .Err(_) => ("error: failed to index $kind", false),
+    }
+}
+
+pub fn run_ctx_search(mut store: Store, args: SearchArgs) -> (str, bool) needs { std.sys.Fs } {
+    if !args.source_id.trim().is_empty() && args.ord >= 0i64 {
+        let exp_opt: Option<(str, Option<u64>)> = try { store.expand_chunk(args.source_id.trim(), args.ord, args.context_chunks, args.byte_offset, 7800u64)? }
+        let .Some((body, next_off)) = exp_opt else { return ("error: failed to expand chunk", false) }
+        if body.is_empty() { return ("(no chunk found for ${args.source_id} ord=${args.ord})", true) }
+        let out = std.bytes.Bytes.new(); out.push_str("### ${args.source_id} ord=${args.ord} offset=${args.byte_offset}\n$body")
+        if next_off is .Some(no) { out.push_str("\n\n... [nextByteOffset: $no]") }
+        return (agy_core.redact_secrets(agy_core.truncate_utf8_bytes(out.into_str_lossy(), agy_core.MAX_INLINE_BYTES), args.redact).text, true)
+    }
+    if args.queries.is_empty() { return ("Provide queries: [...] or sourceId + ord for ctx_search.", false) }
+    let scope = if args.scope.is_empty() { "session" } else { args.scope }
+    let limit = if args.limit == 0u64 { 8u64 } else if args.limit > 20u64 { 20u64 } else { args.limit }
+    let out = std.bytes.Bytes.new(); let total = 0u64; let had_err = false
+    for q in args.queries {
+        let qt = q.trim()
+        if qt.is_empty() { continue }
+        out.push_str("## Query: $qt\n")
+        let hits_opt: Option<Vec<SearchHit>> = try { store.search(qt, scope, args.session_id, args.worktree, args.source_id.trim(), limit, args.offset)? }
+        let .Some(hits) = hits_opt else { out.push_str("(search error)\n"); had_err = true; continue }
+        if hits.is_empty() { out.push_str("(no hits)\n"); continue }
+        for h in hits {
+            total += 1u64
+            out.push_str("### ${h.title} (${h.source_id} ord=${h.ord})${if h.truncated { " [truncated]" } else { "" }}\n${h.snippet}\n")
+            if out.len() >= 8200u64 { break }
+        }
+        if out.len() >= 8200u64 { break }
+    }
+    out.push_str(if total == 0u64 { "0 matching chunks (scope=$scope).\n" } else { "\nExpand snippets via ctx_search(sourceId, ord, contextChunks)." })
+    (agy_core.redact_secrets(agy_core.truncate_utf8_bytes(out.into_str_lossy(), agy_core.MAX_INLINE_BYTES), args.redact).text, !had_err || total > 0u64)
+}
+
+pub fn run_ctx_resume(mut store: Store, session_id: str, seq: i64, redact: bool) -> str needs { std.sys.Fs } {
+    if seq > 0i64 {
+        return match try { store.get_event_body(seq)? } {
+            .Ok(.Some((k, t, b))) => agy_core.redact_secrets(agy_core.truncate_utf8_bytes("### Event seq=$seq ($k / $t)\n$b\n", agy_core.MAX_INLINE_BYTES), redact).text,
+            _ => "No event found for seq=$seq.",
+        }
+    }
+    let out = std.bytes.Bytes.new(); out.push_str("## Session Checkpoint ($session_id)\n")
+    match try { store.get_checkpoint(session_id)? } {
+        .Ok(.Some(cp)) => {
+            out.push_str("- Worktree: ${cp.worktree}\n- Modified files: ${cp.modified_files_json}\n")
+            if !cp.last_test_json.is_empty() { out.push_str("- Last test: ${cp.last_test_json}\n") }
+            if !cp.last_build_json.is_empty() { out.push_str("- Last build: ${cp.last_build_json}\n") }
+        }
+        _ => out.push_str("No saved checkpoint for this session yet.\n"),
+    }
+    if (try { store.stats(session_id)? }) is .Ok(st) { out.push_str("- Indexed sources: ${st.sources} (${st.chunks} chunks), events: ${st.events}\n") }
+    agy_core.redact_secrets(agy_core.truncate_utf8_bytes(out.into_str_lossy(), agy_core.MAX_INLINE_BYTES), redact).text
+}
+
+pub fn run_ctx_stats(mut store: Store, session_id: str, reset: bool) -> str needs { std.sys.Fs, std.sys.Clock } {
+    if reset { let _ = try { store.purge("session", session_id, "", 0i64, false)? }; return "Reset stats and indexed data for session '$session_id'." }
+    let st_opt: Option<StatsSummary> = try { store.stats(session_id)? }
+    let .Some(st) = st_opt else { return "error: failed to compute stats" }
+    let ratio = if st.sandbox_bytes > 0i64 { (st.saved_bytes * 100i64) / st.sandbox_bytes } else { 0i64 }
+    "## agy-blood Context Stats (session=$session_id)\n- Sources: ${st.sources}\n- Chunks: ${st.chunks}\n- Events: ${st.events}\n- Sandbox bytes: ${st.sandbox_bytes}\n- Returned bytes: ${st.returned_bytes}\n- Saved bytes: ${st.saved_bytes} ($ratio%)\n"
+}
+
+pub fn run_ctx_doctor(mut store: Store, cfg: agy_core.Config, cwd: str) -> str needs { std.sys.Fs } {
+    let db_s = match try { store.stats("")? } { .Ok(st) => "ok (sources=${st.sources}, chunks=${st.chunks}, events=${st.events})", .Err(_) => "error" }
+    let cfg_s = match cfg.parse_error { .Some(e) => "warning ($e)", .None => "ok" }
+    let safety = if cfg.safety_audit { audit_safety_compact(cfg) } else { "disabled" }
+    "## agy-blood Doctor\n- Version: ${agy_core.VERSION}\n- Runtime: native Blood (zero Node.js)\n- Workspace: $cwd\n- DB path: ${store.path}\n- DB status: $db_s\n- Config: $cfg_s (readGuard=${cfg.read_guard_mode.to_str()}, cliFilter=${cfg.cli_filter}, redaction=${cfg.secret_redaction})\n- Safety audit: $safety\n"
+}
+
+pub fn run_ctx_purge(mut store: Store, scope: str, session_id: str, worktree: str, older_than_days: i64, vacuum: bool) -> (str, bool) needs { std.sys.Fs, std.sys.Clock } {
+    let sc = if scope.trim().is_empty() { "session" } else { scope.trim() }
+    match try { store.purge(sc, session_id, worktree, older_than_days, vacuum)? } {
+        .Ok(n) => ("Purged scope='$sc' ($n row(s) deleted, vacuum=$vacuum).", true),
+        .Err(_) => ("error: purge failed for scope='$sc'", false),
+    }
+}
+
+pub fn audit_cache(home: str, explicit_path: str, cfg: agy_core.Config) -> str needs { std.sys.Fs } {
+    let tx = if !explicit_path.trim().is_empty() { explicit_path.trim() } else {
+        let base = std.path.join(std.path.join(home, ".gemini"), "antigravity-cli/brain")
+        let best = ""; let best_ns = 0i64
+        if (try { std.sys.Fs.list(base)? }) is .Ok(entries) {
+            for e in entries {
+                if e.kind != std.sys.FileKind.Dir { continue }
+                let cand = std.path.join(std.path.join(std.path.join(base, e.name), ".system_generated/logs"), "transcript.jsonl")
+                if (try { std.sys.Fs.stat(cand)? }) is .Ok(st) && st.modified.ns > best_ns { best_ns = st.modified.ns; best = cand }
+            }
+        }
+        best
+    }
+    if tx.is_empty() { return "## KV-Cache Audit\nNo transcript.jsonl found.\n" }
+    let .Some(txt) = read_text_opt(tx) else { return "## KV-Cache Audit\nUnable to read $tx\n" }
+    let m = agy_core.analyze_transcript_jsonl(txt)
+    let p = if m.last_context_tokens >= cfg.critical_tokens { "critical" } else if m.last_context_tokens >= cfg.warn_tokens { "warn" } else { "ok" }
+    "Source: $tx\n${agy_core.format_cache_summary_md(m)}- Window budget: ${m.last_context_tokens}/${cfg.window_tokens} tokens (status=$p, warn=${cfg.warn_tokens}, critical=${cfg.critical_tokens})\n"
+}
+
+pub fn audit_safety(cfg: agy_core.Config) -> str needs { std.sys.Fs } {
+    let comb = std.bytes.Bytes.new(); let scanned = 0u64
+    for p in cfg.safety_log_paths { if read_text_opt(p) is .Some(t) { comb.push_str(t); comb.push_byte('\n'); scanned += 1u64 } }
+    if scanned == 0u64 { return "## Safety Monitor Audit\n- Status: ok (no safety log paths configured or readable)\n" }
+    let s = agy_core.analyze_safety_logs(comb.into_str_lossy(), cfg.safety_precheck_warn_count, cfg.safety_precheck_limit)
+    "## Safety Monitor Audit\n- Status: ${s.status}\n- Window: ${cfg.safety_window_hours}h\n- Files scanned: $scanned\n- Lines: ${s.total_lines}\n- Precheck hits: ${s.precheck_hits}\n- Escalation hits: ${s.escalation_hits}\n- Sticky hits: ${s.sticky_hits}\n"
+}
+
+priv fn audit_safety_compact(cfg: agy_core.Config) -> str needs { std.sys.Fs } {
+    if cfg.safety_log_paths.is_empty() { return "ok (0 log sources)" }
+    let comb = std.bytes.Bytes.new()
+    for p in cfg.safety_log_paths { if read_text_opt(p) is .Some(t) { comb.push_str(t); comb.push_byte('\n') } }
+    let s = agy_core.analyze_safety_logs(comb.into_str_lossy(), cfg.safety_precheck_warn_count, cfg.safety_precheck_limit)
+    "${s.status} (precheck=${s.precheck_hits}, escalation=${s.escalation_hits})"
+}

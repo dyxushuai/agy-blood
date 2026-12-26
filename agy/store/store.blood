@@ -1,9 +1,0 @@
-namespace agy_store
-
-pub fn store_version() -> str {
-    agy_core.VERSION
-}
-
-test "agy_store smoke" {
-    assert store_version() == "0.1.0"
-}

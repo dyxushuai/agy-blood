@@ -1,0 +1,225 @@
+/// Hook protocol parsing/encoding, compaction anchors, KV-cache metrics, and Safety Monitor scoring.
+namespace agy_core
+
+@derive(Copy, Eq, Show)
+pub enum HookProtocol { Antigravity, ClaudeBridge }
+
+pub struct CacheMetrics {
+    pub steps: u64 = 0u64
+    pub total_input_tokens: u64 = 0u64
+    pub cached_input_tokens: u64 = 0u64
+    pub output_tokens: u64 = 0u64
+    pub thinking_tokens: u64 = 0u64
+    pub last_context_tokens: u64 = 0u64
+    pub compactions: u64 = 0u64
+    pub last_compaction_id: str = ""
+}
+
+pub struct SafetySummary {
+    pub total_lines: u64 = 0u64
+    pub precheck_hits: u64 = 0u64
+    pub escalation_hits: u64 = 0u64
+    pub sticky_hits: u64 = 0u64
+    pub status: str = "ok"
+}
+
+pub fn find_str_nested(root: std.json.DocNode, key: str) -> Option<str> {
+    let bags: [Option<std.json.DocNode>; 3] = [.Some(root), root.get("common"), root.get("metadata")]
+    for i in 0..bags.len() {
+        if bags[i] is .Some(b) && b.is_object() && b.get(key) is .Some(n) && n.as_str() is .Some(s) {
+            let t = s.trim()
+            if !t.is_empty() { return .Some(t) }
+        }
+    }
+    .None
+}
+
+pub fn resolve_session_id(root: std.json.DocNode, env_root: str, env_parent: str, env_conv: str) -> str {
+    let keys: [str; 8] = ["rootConversationId","root_conversation_id","parentConversationId","parent_conversation_id","conversationId","conversation_id","sessionId","session_id"]
+    for i in 0..keys.len() { if find_str_nested(root, keys[i]) is .Some(v) { return v } }
+    if !env_root.trim().is_empty() { return env_root.trim() }
+    if !env_parent.trim().is_empty() { return env_parent.trim() }
+    if !env_conv.trim().is_empty() { return env_conv.trim() }
+    "default"
+}
+
+pub fn resolve_direct_conv_id(root: std.json.DocNode, env_conv: str) -> str {
+    let keys: [str; 4] = ["conversationId","conversation_id","sessionId","session_id"]
+    for i in 0..keys.len() { if find_str_nested(root, keys[i]) is .Some(v) { return v } }
+    if !env_conv.trim().is_empty() { env_conv.trim() } else { "default" }
+}
+
+pub fn is_subagent_payload(root: std.json.DocNode, env_parent: str, env_subagent: str, env_swarm: str) -> bool {
+    if !env_parent.trim().is_empty() || ascii_lower(env_subagent.trim()) == "1" || ascii_lower(env_subagent.trim()) == "true" || ascii_lower(env_swarm.trim()) == "1" || ascii_lower(env_swarm.trim()) == "true" {
+        return true
+    }
+    let bags: [Option<std.json.DocNode>; 3] = [.Some(root), root.get("common"), root.get("metadata")]
+    let flags: [str; 6] = ["subagent","isSubagent","is_subagent","swarmWorker","isSwarmWorker","is_swarm_worker"]
+    for i in 0..bags.len() {
+        let .Some(b) = bags[i] else { continue }
+        if !b.is_object() { continue }
+        for j in 0..flags.len() { if b.get(flags[j]) is .Some(n) && n.as_bool() is .Some(true) { return true } }
+        if b.get("subagentId") is .Some(n) && n.as_str() is .Some(s) && !s.trim().is_empty() { return true }
+        if b.get("parentConversationId") is .Some(n) && n.as_str() is .Some(s) && !s.trim().is_empty() { return true }
+        if b.get("parent_conversation_id") is .Some(n) && n.as_str() is .Some(s) && !s.trim().is_empty() { return true }
+        if b.get("nestingDepth") is .Some(n) && n.as_u64() is .Some(d) && d > 0u64 { return true }
+    }
+    false
+}
+
+pub fn detect_hook_protocol(root: std.json.DocNode, env_proto: str) -> HookProtocol {
+    if ascii_lower(env_proto.trim()) == "claude-code" { return .ClaudeBridge }
+    if root.get("hook_event_name") is .Some(n) && n.as_str() is .Some(s) && !s.is_empty() { return .ClaudeBridge }
+    .Antigravity
+}
+
+priv fn wrap_inject_steps(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"injectSteps\":[{\"systemMessage\":{\"systemMessage\":")
+    std.json.push_str(mut out, text)
+    out.push_str("}}]}")
+    out.into_str_lossy()
+}
+
+pub fn encode_session_start_output(proto: HookProtocol, text: str) -> str {
+    if text.trim().is_empty() { return "{}" }
+    match proto {
+        .ClaudeBridge => {
+            let out = std.bytes.Bytes.new()
+            out.push_str("{\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":")
+            std.json.push_str(mut out, text)
+            out.push_str("}}")
+            out.into_str_lossy()
+        }
+        .Antigravity => wrap_inject_steps(text),
+    }
+}
+
+pub fn encode_pre_tool_allow(proto: HookProtocol) -> str {
+    match proto { .ClaudeBridge => "{}", .Antigravity => "{\"decision\":\"allow\"}" }
+}
+
+pub fn encode_pre_tool_deny(proto: HookProtocol, reason: str) -> str {
+    let out = std.bytes.Bytes.new()
+    match proto {
+        .ClaudeBridge => {
+            out.push_str("{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":")
+            std.json.push_str(mut out, reason); out.push_str("}}")
+        }
+        .Antigravity => {
+            out.push_str("{\"decision\":\"deny\",\"reason\":")
+            std.json.push_str(mut out, reason); out.push_str("}")
+        }
+    }
+    out.into_str_lossy()
+}
+
+pub fn encode_pre_tool_overwrite_cmd(proto: HookProtocol, new_cmd: str) -> str {
+    let out = std.bytes.Bytes.new()
+    match proto {
+        .ClaudeBridge => {
+            out.push_str("{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"updatedInput\":{\"command\":")
+            std.json.push_str(mut out, new_cmd); out.push_str("}}}")
+        }
+        .Antigravity => {
+            out.push_str("{\"decision\":\"allow\",\"overwrite\":{\"CommandLine\":")
+            std.json.push_str(mut out, new_cmd); out.push_str("}}")
+        }
+    }
+    out.into_str_lossy()
+}
+
+/// Strictly omits `metadata` to avoid Antigravity host #1394/#1845 map<string, string> panics.
+pub fn encode_pre_invocation_anchor(anchor_text: str) -> str {
+    if anchor_text.trim().is_empty() { "{}" } else { wrap_inject_steps(anchor_text) }
+}
+
+pub fn build_post_compact_anchor(
+    session_id: str,
+    modified_files: [str],
+    last_test_summary: str,
+    last_build_summary: str,
+    max_bytes: u64,
+) -> str {
+    let safe_max = if max_bytes < 400u64 { 400u64 } else if max_bytes > 3000u64 { 3000u64 } else { max_bytes }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[agy-dart post-compact anchor]\n")
+    if !modified_files.is_empty() {
+        out.push_str("- Modified files: ")
+        let lim = if modified_files.len() > 8u64 { 8u64 } else { modified_files.len() }
+        for i in 0..lim {
+            if i > 0u64 { out.push_str(", ") }
+            let fp = modified_files[i]
+            if fp.len() > 96u64 {
+                let tail: view str = fp[ceil_char_boundary(fp, fp.len() - 93u64)..fp.len()]
+                out.push_str("...$tail")
+            } else { out.push_str(fp) }
+        }
+        if modified_files.len() > lim { out.push_str(" (+${modified_files.len() - lim} more)") }
+        out.push_byte('\n')
+    }
+    if !last_test_summary.trim().is_empty() { out.push_str("- Last test: ${truncate_utf8_bytes(last_test_summary.trim(), 160u64)}\n") }
+    if !last_build_summary.trim().is_empty() { out.push_str("- Last build: ${truncate_utf8_bytes(last_build_summary.trim(), 160u64)}\n") }
+    let t = session_id.trim()
+    let sid_ok = !t.is_empty() && t.len() <= 128u64 && t != "default" && t != "all" && !t.contains("..")
+    if sid_ok {
+        for i in 0..t.len() {
+            let b = t.byte(i)
+            if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-') { sid_ok = false; break }
+        }
+    }
+    out.push_str(if sid_ok { "Call ctx_resume({ sessionId: \"$t\" }) if full checkpoint/FTS5 handles are needed." } else { "Call ctx_resume({}) if full checkpoint/FTS5 handles are needed." })
+    truncate_utf8_bytes(out.into_str_lossy(), safe_max)
+}
+
+pub fn CacheMetrics.hit_rate_pct(m: CacheMetrics) -> u64 {
+    if m.total_input_tokens == 0u64 { return 0u64 }
+    let hit = (m.cached_input_tokens * 100u64) / m.total_input_tokens
+    if hit > 100u64 { 100u64 } else { hit }
+}
+
+priv fn j_u64(o: std.json.DocNode, k: str) -> u64 { if o.get(k) is .Some(n) && n.as_u64() is .Some(v) { v } else { 0u64 } }
+
+pub fn analyze_transcript_jsonl(content: str) -> CacheMetrics {
+    let m = CacheMetrics {}
+    let lines = content.lines()
+    for idx in 0..lines.len() {
+        let line = lines[idx].trim()
+        if line.is_empty() || !line.starts_with("{") { continue }
+        m.steps += 1u64
+        let parsed = try { std.json.Doc.parse(line)? } catch { std.json.Bad { .. } => continue }
+        let root = parsed.root()
+        if root.get("type") is .Some(tn) && tn.as_str() is .Some(t) && (t == "CHECKPOINT" || t == "COMPACTION" || t == "compaction" || t.contains("COMPACT")) {
+            m.compactions += 1u64
+            m.last_compaction_id = if root.get("stepIndex") is .Some(sn) && sn.as_u64() is .Some(si) { "step:$si" } else { "line:$idx" }
+        }
+        let u_opt: Option<std.json.DocNode> = if root.get("usage") is .Some(u) && u.is_object() { .Some(u) } else if root.get("tokenUsage") is .Some(u) && u.is_object() { .Some(u) } else { .None }
+        if u_opt is .Some(u) {
+            let inp = j_u64(u, "inputTokens") + j_u64(u, "input_tokens") + j_u64(u, "promptTokenCount")
+            m.total_input_tokens += inp
+            m.cached_input_tokens += j_u64(u, "cacheReadInputTokens") + j_u64(u, "cached_tokens") + j_u64(u, "cachedContentTokenCount")
+            m.output_tokens += j_u64(u, "outputTokens") + j_u64(u, "output_tokens") + j_u64(u, "candidatesTokenCount")
+            m.thinking_tokens += j_u64(u, "thinkingTokens") + j_u64(u, "thoughtsTokenCount")
+            if inp > 0u64 { m.last_context_tokens = inp }
+        }
+    }
+    m
+}
+
+pub fn analyze_safety_logs(text: str, warn_count: u64, limit_count: u64) -> SafetySummary {
+    let s = SafetySummary {}
+    for raw in text.lines() {
+        let l = ascii_lower(raw)
+        if l.is_empty() { continue }
+        s.total_lines += 1u64
+        if l.contains("safety") || l.contains("precheck") || l.contains("issue #1886") || l.contains("rate limit") { s.precheck_hits += 1u64 }
+        if l.contains("escalat") || l.contains("blocked by safety") || l.contains("quota exhausted") { s.escalation_hits += 1u64 }
+        if l.contains("sticky") || l.contains("threshold exceeded") { s.sticky_hits += 1u64 }
+    }
+    s.status = if s.escalation_hits > 0u64 || s.precheck_hits >= limit_count { "alert" } else if s.precheck_hits >= warn_count || s.sticky_hits > 0u64 { "warn" } else { "ok" }
+    s
+}
+
+pub fn format_cache_summary_md(m: CacheMetrics) -> str {
+    "## KV-Cache Summary\n- Steps: ${m.steps}\n- Input tokens: ${m.total_input_tokens} (cached: ${m.cached_input_tokens}, hit rate: ${m.hit_rate_pct()}%)\n- Output tokens: ${m.output_tokens} (thinking: ${m.thinking_tokens})\n- Last context: ${m.last_context_tokens} tokens\n- Compactions: ${m.compactions}\n"
+}

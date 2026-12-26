@@ -1,0 +1,209 @@
+namespace agy_rt
+
+// 8. Workspace containment: symlink escape, missing !allow_missing, sensitive file block
+test "seeded workspace resolve_contained blocks escapes and missing files" (seed: u64) {
+    provide { std.sys.Host } {
+        let t = std.tape.fresh(seed)
+        let td = std.r#test.TempDir.with_prefix("agy-prop-ws")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = td.path()
+        let out_file = std.path.join(root, "outside.txt")
+        let inside_dir = std.path.join(root, "ws")
+        std.sys.Fs.make_dir_all(inside_dir)?
+        std.sys.write_text(out_file, "secret")?
+        std.sys.write_text(std.path.join(inside_dir, ".env"), "K=V")?
+        std.sys.write_text(std.path.join(inside_dir, "ok.txt"), "hello")?
+        std.sys.Fs.symlink(out_file, std.path.join(inside_dir, "escape.txt"))?
+        let ws = Workspace.open(inside_dir)?
+        for _ in 0..16 {
+            let pick = t.pick(4u64)
+            if pick == 0u64 { assert ws.resolve_contained("escape.txt", false) is .Err }
+            else if pick == 1u64 { assert ws.resolve_contained("missing_${t.uint_span(1u64, 99u64)}.txt", false) is .Err }
+            else if pick == 2u64 { assert ws.resolve_contained(".env", false) is .Err }
+            else { assert ws.resolve_contained("ok.txt", false) is .Ok }
+        }
+    }
+}
+
+// 9. batch_search SIMD differential oracle vs naive reference + readonly git guard
+priv fn naive_count_matching_lines(text: str, needle: str, cs: bool) -> u64 {
+    let n = if cs { needle.clone() } else { agy_core.ascii_lower(needle) }
+    let c = 0u64
+    for l in text.lines() {
+        let h = if cs { l } else { agy_core.ascii_lower(l) }
+        if h.contains(n) { c += 1u64 }
+    }
+    c
+}
+
+test "seeded batch_search simd matches naive line scan and git allowlist" (seed: u64) {
+    provide { std.sys.Host } {
+        let t = std.tape.fresh(seed)
+        let td = std.r#test.TempDir.with_prefix("agy-prop-bs")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = td.path()
+        let toks: [str; 5] = ["alpha", "BETA", "gamm.a", "中文字", "plain"]
+        let want_files = 0u64
+        for fi in 0..6u64 {
+            let b = std.bytes.Bytes.new()
+            let ln = t.uint_span(3u64, 12u64)
+            for _ in 0..ln {
+                b.push_str("${toks[t.pick(5u64)]} ${toks[t.pick(5u64)]}\n")
+            }
+            let content = b.into_str_lossy()
+            if naive_count_matching_lines(content, "gamm.a", false) > 0u64 { want_files += 1u64 }
+            std.sys.write_text(std.path.join(root, "f$fi.txt"), content)?
+        }
+        let ws = Workspace.open(root)?
+        let res = run_batch_search(ws, [SearchQuery { qtype: "text", pattern: "gamm.a", output_mode: "files_with_matches" }], 8000u64, false)
+        let got_files = 0u64
+        for l in res.lines() { if l.starts_with("f") && l.ends_with(".txt") { got_files += 1u64 } }
+        assert got_files == want_files
+        assert validate_readonly_git_args("branch", ["-D", "main"]) is .Err
+        assert validate_readonly_git_args("branch", ["newbranch"]) is .Err
+        assert validate_readonly_git_args("diff", ["--output=/tmp/x"]) is .Err
+        assert validate_readonly_git_args("push", []) is .Err
+        assert validate_readonly_git_args("status", ["-s"]) is .Ok
+    }
+}
+
+// 10. apply_edits atomic rollback on failing hunk + line_window_bytes bounds
+test "seeded apply_edits rolls back all files on failure" (seed: u64) {
+    provide { std.sys.Host } {
+        let t = std.tape.fresh(seed)
+        let td = std.r#test.TempDir.with_prefix("agy-prop-ed")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = td.path()
+        let p1 = std.path.join(root, "a.txt")
+        let p2 = std.path.join(root, "b.txt")
+        for _ in 0..8 {
+            let v = t.uint_span(1u64, 999u64)
+            let orig1 = "line1-$v\nline2-$v\n"
+            let orig2 = "keep-$v\n"
+            std.sys.write_text(p1, orig1)?
+            std.sys.write_text(p2, orig2)?
+            let ws = Workspace.open(root)?
+            let (_, ok) = run_apply_edits(ws, [
+                FileEdit { path: "a.txt", hunks: [EditHunk { target: "line1-$v", replacement: "MOD" }] },
+                FileEdit { path: "b.txt", hunks: [EditHunk { target: "DOES_NOT_EXIST", replacement: "X" }] },
+            ], ApplyEditsOptions { best_effort: false, redact: false })
+            assert !ok
+            assert std.sys.Fs.read_text(p1)? == orig1
+            assert std.sys.Fs.read_text(p2)? == orig2
+            assert line_window_bytes(orig1, 3u64, 1u64) is .Err
+            assert line_window_bytes(orig1, 1u64, 2u64) is .Ok
+        }
+    }
+}
+
+// 11. run_checks invalid cwd fails closed and exit codes propagate
+test "seeded run_checks invalid cwd returns error" (seed: u64) {
+    provide { std.sys.Host } {
+        let t = std.tape.fresh(seed)
+        let td = std.r#test.TempDir.with_prefix("agy-prop-ck")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let ws = Workspace.open(td.path())?
+        let id = t.uint_span(1u64, 9999u64)
+        let (_, ok_bad) = run_checks(ws, [CheckCommand { name: "bad", command: "echo hi", cwd: "no_dir_$id" }], 2u64, 10u64, "compact", 2000u64, false)
+        assert !ok_bad
+        let (_, ok_exit) = run_checks(ws, [CheckCommand { name: "nz", command: "exit 7" }], 2u64, 10u64, "compact", 2000u64, false)
+        assert !ok_exit
+    }
+}
+
+// 12. Store same-ms cross-session source_id uniqueness (Formal Fix #3), scope isolation, worktree purge
+test "seeded store source_id uniqueness and worktree purge leaves zero orphans" (seed: u64) {
+    provide { std.sys.Host } {
+        let t = std.tape.fresh(seed)
+        let td = std.r#test.TempDir.with_prefix("agy-prop-db")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let store = Store.open(std.path.join(td.path(), "s.db"), false)?
+        defer Store.close(move store)
+        let body = "unique_token_${t.uint_span(100u64, 999u64)} HAProxy firewall 路由器"
+        let r1 = store.index_content(IndexRequest { session_id: "sessA", worktree: "/wt1", agent: "a", kind: "text", label: "d1", content: body.clone() })?
+        let r2 = store.index_content(IndexRequest { session_id: "sessB", worktree: "/wt2", agent: "a", kind: "text", label: "d2", content: body })?
+        assert r1.source_id != r2.source_id
+        assert !r1.deduped && !r2.deduped
+        let s_a = store.search("HAProxy", "session", "sessA", "", "", 5u64, 0u64)?
+        assert s_a.len() == 1u64 && s_a[0].source_id == r1.source_id
+        let _ = store.purge("worktree", "", "/wt1", 0i64, false)?
+        let s_a_after = store.search("HAProxy", "session", "sessA", "", "", 5u64, 0u64)?
+        assert s_a_after.is_empty()
+        let orphans = store.db.query_params("SELECT COUNT(*) FROM chunk_trigrams WHERE source_id = ?", [bsqlite.OwnedVal.text(r1.source_id)])?
+        assert cell_i64(orphans, 0u64, 0u64) == 0i64
+        let _ = store.purge("worktree", "", "/wt2", 0i64, false)?
+        let rem = store.db.query("SELECT COUNT(*) FROM chunk_trigrams")?
+        assert cell_i64(rem, 0u64, 0u64) == 0i64
+    }
+}
+
+// 13. ctx_execute args/cmd rejection + PostToolUse checkpoint + Stop missing-DB no-create
+test "seeded ctx_execute post_tool_use and stop no_db" (seed: u64) {
+    provide { std.sys.Host } {
+        let t = std.tape.fresh(seed)
+        let td = std.r#test.TempDir.with_prefix("agy-prop-ctx")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let db_path = std.path.join(td.path(), "c.db")
+        let missing_db = std.path.join(td.path(), "never-created.db")
+        let cfg = agy_core.Config.default()
+        assert handle_stop("{\"conversationId\":\"s1\"}", missing_db) == STOP_ALLOW_JSON
+        assert !std.sys.Fs.exists(missing_db)?
+        let store = Store.open(db_path, false)?
+        let tag = "tok${t.uint_span(1u64, 9999u64)}"
+        let (out_sh, ok_sh) = execute_and_index(mut store, ExecRequest { language: "shell", code: "echo $1", args: [tag.clone()], cwd: td.path(), session_id: "s1", redact: false })
+        assert ok_sh && out_sh.contains(tag)
+        let (_, ok_cmd) = execute_and_index(mut store, ExecRequest { language: "cmd", code: "echo hi", cwd: td.path(), session_id: "s1" })
+        assert !ok_cmd
+        Store.close(move store)
+        let post_payload = "{\"conversationId\":\"s1\",\"cwd\":\"${td.path()}\",\"toolCall\":{\"name\":\"call_mcp_tool\",\"args\":{\"ToolName\":\"apply_edits\",\"Arguments\":{\"edits\":[{\"path\":\"x.blood\"}],\"verify\":\"cargo test\"}}},\"toolResult\":\"exit=0 PASS\"}"
+        assert handle_post_tool_use(post_payload, cfg, db_path) == "{}"
+        let store2 = Store.open_ro(db_path)?
+        defer Store.close(move store2)
+        let cp = store2.get_checkpoint("s1")?
+        assert cp is .Some(c) && c.modified_files_json.contains("x.blood") && c.last_test_json.contains("PASS")
+    }
+}
+
+// 14. ReadGuard no 3-strike lockout (Formal Fix #1) + PreInvocation atomic CAS idempotence (Formal Fix #2)
+test "seeded pre_tool_use never three-strikes and pre_invocation fires once" (seed: u64) {
+    provide { std.sys.Host } {
+        let t = std.tape.fresh(seed)
+        let td = std.r#test.TempDir.with_prefix("agy-prop-rg")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let db_path = std.path.join(td.path(), "rg.db")
+        let big = std.path.join(td.path(), "big.txt")
+        let pad = std.bytes.Bytes.with_capacity(60000u64)
+        for _ in 0..2000 { pad.push_str("012345678901234567890123456789\n") }
+        std.sys.write_text(big, pad.into_str_lossy())?
+        let cfg = agy_core.Config.default()
+        let read_req = "{\"conversationId\":\"rg1\",\"cwd\":\"${td.path()}\",\"toolCall\":{\"name\":\"read_file\",\"args\":{\"Path\":\"$big\"}}}"
+        // Pre-seed read_dedup with bypass_armed=true to prove Fix #1 directly: must ALLOW immediately!
+        let st = std.sys.Fs.stat(big)?
+        {
+            let store = Store.open(db_path, false)?
+            defer Store.close(move store)
+            store.upsert_file_read(FileReadRecord { session_id: "rg1", file_path: big.clone(), start_line: 1i64, end_line: 0i64, mtime_ns: st.modified.ns, file_size: st.len.to_i64(), ctime_ns: st.changed.ns, ino: st.inode.to_i64(), byte_est: st.len.to_i64(), read_ts: now_ms(), bypass_armed: true, read_step: 0i64, read_turn_seq: 0i64, read_context_tokens: 0i64 })?
+        }
+        let first_after_arm = handle_pre_tool_use(read_req, cfg, db_path, "")
+        assert first_after_arm.contains("\"allow\"")
+        let consec_denies = 0u64
+        for _ in 0..16 {
+            let op = t.pick(3u64)
+            if op == 0u64 {
+                let d = handle_pre_tool_use(read_req, cfg, db_path, "")
+                if d.contains("\"deny\"") { consec_denies += 1u64 } else { consec_denies = 0u64 }
+                assert consec_denies <= 1u64
+            } else {
+                let _ = handle_post_tool_use("{\"conversationId\":\"rg1\",\"cwd\":\"${td.path()}\",\"toolCall\":{\"name\":\"edit_file\",\"args\":{\"Path\":\"$big\"}}}", cfg, db_path)
+                consec_denies = 0u64
+            }
+        }
+        let tx = std.path.join(td.path(), "tx.jsonl")
+        std.sys.write_text(tx, "{\"type\":\"CHECKPOINT\",\"stepIndex\":9}\n")?
+        let pi_req = "{\"conversationId\":\"rg1\",\"cwd\":\"${td.path()}\",\"transcriptPath\":\"$tx\"}"
+        let r1 = handle_pre_invocation(pi_req, cfg, db_path)
+        let r2 = handle_pre_invocation(pi_req, cfg, db_path)
+        assert r1.contains("post-compact anchor") && !r1.contains("\"metadata\"")
+        assert r2 == "{}"
+    }
+}

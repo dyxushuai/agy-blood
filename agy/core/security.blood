@@ -1,97 +1,56 @@
-/// Secret redaction, sensitive file path detection, and fail-closed SSRF validation.
+/// Secret redaction, sensitive file detection, stdlib-backed SSRF checks, and CLI output filtering.
 namespace agy_core
 
-pub struct RedactResult {
-    pub text: str
-    pub count: u64
-}
+pub struct RedactResult { pub text: str, pub count: u64 }
+pub struct SensitiveMatch { pub matched: bool, pub reason: str }
+pub struct UnwrappedCommand { pub cd_path: Option<str>, pub inner_command: str, pub merge_stderr: bool }
 
-pub struct SensitiveMatch {
-    pub matched: bool
-    pub reason: str
-}
-
-/// Redacts common credential/token patterns from `text` using linear-time `pkg/regex` matchers.
 pub fn redact_secrets(text: str, enabled: bool) -> RedactResult {
-    if !enabled || text.is_empty() {
-        return RedactResult { text: text.clone(), count: 0u64 }
-    }
-    let patterns: [(str, str); 13] = [
-        ("-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----", "[REDACTED:PRIVATE_KEY]"),
-        ("sk-ant-[A-Za-z0-9_-]{20,}", "[REDACTED:ANTHROPIC_KEY]"),
-        ("sk-proj-[A-Za-z0-9_-]{20,}", "[REDACTED:OPENAI_KEY]"),
-        ("sk-[A-Za-z0-9]{24,}", "[REDACTED:API_KEY]"),
-        ("(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}", "[REDACTED:GITHUB_TOKEN]"),
-        ("github_pat_[A-Za-z0-9_]{30,}", "[REDACTED:GITHUB_PAT]"),
-        ("xox[baprs]-[A-Za-z0-9-]{20,}", "[REDACTED:SLACK_TOKEN]"),
-        ("AKIA[0-9A-Z]{16}", "[REDACTED:AWS_ACCESS_KEY]"),
-        ("AIza[0-9A-Za-z_-]{35}", "[REDACTED:GOOGLE_API_KEY]"),
-        ("(sk|rk|pk)_live_[0-9a-zA-Z]{16,}", "[REDACTED:STRIPE_KEY]"),
-        ("eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}", "[REDACTED:JWT]"),
-        ("Bearer\\s+[A-Za-z0-9._~+/-]{20,}=*", "Bearer [REDACTED:TOKEN]"),
-        ("(postgres|postgresql|mysql|mongodb|redis)://[^\\s:@/]+:[^\\s@/]+@", "[REDACTED:DB_URI]@"),
+    if !enabled || text.is_empty() { return RedactResult { text: text.clone(), count: 0u64 } }
+    let rules: [(str, str, str); 13] = [
+        ("PRIVATE KEY", "-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----", "[REDACTED:PRIVATE_KEY]"),
+        ("sk-ant-", "sk-ant-[A-Za-z0-9_-]{20,}", "[REDACTED:ANTHROPIC_KEY]"),
+        ("sk-proj-", "sk-proj-[A-Za-z0-9_-]{20,}", "[REDACTED:OPENAI_KEY]"),
+        ("sk-", "sk-[A-Za-z0-9]{24,}", "[REDACTED:API_KEY]"),
+        ("gh", "(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}", "[REDACTED:GITHUB_TOKEN]"),
+        ("github_pat_", "github_pat_[A-Za-z0-9_]{30,}", "[REDACTED:GITHUB_PAT]"),
+        ("xox", "xox[baprs]-[A-Za-z0-9-]{20,}", "[REDACTED:SLACK_TOKEN]"),
+        ("AKIA", "AKIA[0-9A-Z]{16}", "[REDACTED:AWS_ACCESS_KEY]"),
+        ("AIza", "AIza[0-9A-Za-z_-]{35}", "[REDACTED:GOOGLE_API_KEY]"),
+        ("_live_", "(sk|rk|pk)_live_[0-9a-zA-Z]{16,}", "[REDACTED:STRIPE_KEY]"),
+        ("eyJ", "eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}", "[REDACTED:JWT]"),
+        ("Bearer", "Bearer\\s+[A-Za-z0-9._~+/-]{20,}=*", "Bearer [REDACTED:TOKEN]"),
+        ("://", "(postgres|postgresql|mysql|mongodb|redis)://[^\\s:@/]+:[^\\s@/]+@", "[REDACTED:DB_URI]@"),
     ]
-    let cur = text.clone()
-    let total = 0u64
-    for i in 0..patterns.len() {
-        if !secret_hint_present(cur, i) { continue }
-        let (pat, repl) = patterns[i]
+    let cur = text.clone(); let total = 0u64
+    for i in 0..rules.len() {
+        let (hint, pat, repl) = rules[i]
+        let has_hint = if i == 4u64 { cur.contains("ghp_") || cur.contains("gho_") || cur.contains("ghu_") || cur.contains("ghs_") || cur.contains("ghr_") } else { cur.contains(hint) }
+        if !has_hint { continue }
         let (next, hits) = replace_regex_all(cur, pat, repl)
-        if hits > 0u64 {
-            cur = next
-            total += hits
-        }
+        if hits > 0u64 { cur = next; total += hits }
     }
     RedactResult { text: cur, count: total }
 }
 
-/// Sound necessary-substring pre-check avoiding regex compilation on clean outputs.
-priv fn secret_hint_present(text: str, idx: u64) -> bool {
-    if idx == 0u64 { return text.contains("PRIVATE KEY") }
-    if idx == 1u64 { return text.contains("sk-ant-") }
-    if idx == 2u64 { return text.contains("sk-proj-") }
-    if idx == 3u64 { return text.contains("sk-") }
-    if idx == 4u64 {
-        return text.contains("ghp_") || text.contains("gho_") || text.contains("ghu_") ||
-            text.contains("ghs_") || text.contains("ghr_")
-    }
-    if idx == 5u64 { return text.contains("github_pat_") }
-    if idx == 6u64 { return text.contains("xox") }
-    if idx == 7u64 { return text.contains("AKIA") }
-    if idx == 8u64 { return text.contains("AIza") }
-    if idx == 9u64 { return text.contains("_live_") }
-    if idx == 10u64 { return text.contains("eyJ") }
-    if idx == 11u64 { return text.contains("Bearer") }
-    if idx == 12u64 { return text.contains("://") }
-    true
-}
-
 priv fn replace_regex_all(input: str, pat: str, repl: str) -> (str, u64) {
-    let compiled = try { regex.Matcher.compile(pat, regex.CompileOptions {})? } catch {
-        regex.Refused { .. } => return (input.clone(), 0u64),
-    }
+    let compiled = try { regex.Matcher.compile(pat, regex.CompileOptions {})? } catch { regex.Refused { .. } => return (input.clone(), 0u64) }
     let spans = regex.find_all(compiled, input)
     if spans.len() == 0u64 { return (input.clone(), 0u64) }
     let out = std.bytes.Bytes.with_capacity(input.len())
-    let cursor = 0u64
-    let raw: [u8] = input
+    let cursor = 0u64; let raw: [u8] = input
     for i in 0..spans.len() {
         let sp = spans[i]
         if sp.lo < cursor || sp.hi > raw.len() { continue }
-        out.push_bytes(raw[cursor..sp.lo])
-        out.push_str(repl)
-        cursor = sp.hi
+        out.push_bytes(raw[cursor..sp.lo]); out.push_str(repl); cursor = sp.hi
     }
-    if cursor < raw.len() {
-        out.push_bytes(raw[cursor..raw.len()])
-    }
+    if cursor < raw.len() { out.push_bytes(raw[cursor..raw.len()]) }
     (out.into_str_lossy(), spans.len())
 }
 
-/// Detects paths that commonly hold credentials, private keys, or secrets.
 pub fn detect_sensitive_file(file_path: str) -> SensitiveMatch {
     let p = ascii_lower(file_path.replace("\\", "/"))
-    let base = path_basename(p)
+    let base = path_leaf(p)
     if base == ".env" || (base.starts_with(".env.") && !base.ends_with(".example") && !base.ends_with(".sample") && !base.ends_with(".template")) {
         return SensitiveMatch { matched: true, reason: "dotenv secret file" }
     }
@@ -101,193 +60,247 @@ pub fn detect_sensitive_file(file_path: str) -> SensitiveMatch {
     if base.ends_with(".pem") || base.ends_with(".key") || base.ends_with(".p12") || base.ends_with(".pfx") || base.ends_with(".keystore") {
         return SensitiveMatch { matched: true, reason: "key or certificate material" }
     }
-    if base == "credentials.json" || base == "credentials" || base == ".netrc" || base == ".npmrc" || base == ".pypirc" || base == ".pgpass" || base == "secrets.yaml" || base == "secrets.yml" || base == "secrets.json" || base == "kubeconfig" || base == "ddns.env" {
-        return SensitiveMatch { matched: true, reason: "credentials store" }
-    }
+    let creds: [str; 11] = ["credentials.json","credentials",".netrc",".npmrc",".pypirc",".pgpass","secrets.yaml","secrets.yml","secrets.json","kubeconfig","ddns.env"]
+    for i in 0..creds.len() { if base == creds[i] { return SensitiveMatch { matched: true, reason: "credentials store" } } }
     if p.contains("/.ssh/") || p.contains("/.aws/credentials") || p.contains("/.gnupg/") || p.contains("/.kube/config") {
         return SensitiveMatch { matched: true, reason: "sensitive user config path" }
     }
     SensitiveMatch { matched: false, reason: "" }
 }
 
-priv fn path_basename(p: str) -> str {
-    let parts = p.split("/")
-    if parts.is_empty() { return p.clone() }
-    parts[parts.len() - 1u64].clone()
-}
-
-/// Returns true if a hostname is unconditionally blocked for SSRF protection.
 pub fn is_blocked_hostname(hostname: str) -> bool {
     let h = ascii_lower(hostname.trim())
-    while h.ends_with(".") {
-        let trimmed: view str = h[0..(h.len() - 1u64)]
-        h = trimmed.to_owned()
-    }
+    while h.ends_with(".") { let v: view str = h[0..(h.len() - 1u64)]; h = v.to_owned() }
     if h.is_empty() { return true }
-    if h == "localhost" || h == "localhost.localdomain" || h == "ip6-localhost" || h == "ip6-loopback" || h == "metadata.google.internal" || h == "metadata.goog" || h == "metadata" {
-        return true
-    }
+    let exact: [str; 7] = ["localhost","localhost.localdomain","ip6-localhost","ip6-loopback","metadata.google.internal","metadata.goog","metadata"]
+    for i in 0..exact.len() { if h == exact[i] { return true } }
     h.ends_with(".localhost") || h.ends_with(".local") || h.ends_with(".localdomain") || h.ends_with(".internal")
 }
 
-/// Strict dotted-quad IPv4 parser rejecting leading zeros and out-of-range octets.
-pub fn parse_ipv4(ip: str) -> Option<[u8; 4]> {
-    let parts = ip.trim().split(".")
-    if parts.len() != 4u64 { return .None }
-    let out: [u8; 4] = [0u8; 4]
-    for i in 0..4u64 {
-        let seg = parts[i]
-        if seg.is_empty() || seg.len() > 3u64 { return .None }
-        if seg.len() > 1u64 && seg.starts_with("0") { return .None }
-        let val = try { std.num.parse_u64(seg)? } catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
-        if val > 255u64 { return .None }
-        out[i] = val.to_u8()
+priv fn strip_ip_wrappers(raw: str) -> str {
+    let ip = raw.trim()
+    if ip.starts_with("[") && ip.ends_with("]") && ip.len() >= 2u64 {
+        let v: view str = ip[1..(ip.len() - 1u64)]; ip = v.to_owned()
     }
-    .Some(out)
+    if (try { ip.find("%")? }) is .Ok(z) { let v: view str = ip[0..z]; ip = v.to_owned() }
+    ip
 }
 
 pub fn is_private_ipv4_bytes(b: [u8; 4]) -> bool {
-    let a = b[0].to_u64()
-    let c = b[1].to_u64()
-    let d = b[2].to_u64()
-    if a == 0u64 || a == 10u64 || a == 127u64 { return true }
-    if a == 100u64 && c >= 64u64 && c <= 127u64 { return true }
-    if a == 169u64 && c == 254u64 { return true }
-    if a == 172u64 && c >= 16u64 && c <= 31u64 { return true }
-    if a == 192u64 && c == 0u64 && (d == 0u64 || d == 2u64) { return true }
-    if a == 192u64 && c == 88u64 && d == 99u64 { return true }
-    if a == 192u64 && c == 168u64 { return true }
-    if a == 198u64 && (c == 18u64 || c == 19u64) { return true }
-    if a == 198u64 && c == 51u64 && d == 100u64 { return true }
-    if a == 203u64 && c == 0u64 && d == 113u64 { return true }
+    let a = b[0].to_u64(); let c = b[1].to_u64(); let d = b[2].to_u64()
+    a == 0u64 || a == 10u64 || a == 127u64 ||
+    (a == 100u64 && c >= 64u64 && c <= 127u64) ||
+    (a == 169u64 && c == 254u64) ||
+    (a == 172u64 && c >= 16u64 && c <= 31u64) ||
+    (a == 192u64 && c == 0u64 && (d == 0u64 || d == 2u64)) ||
+    (a == 192u64 && c == 88u64 && d == 99u64) ||
+    (a == 192u64 && c == 168u64) ||
+    (a == 198u64 && (c == 18u64 || c == 19u64)) ||
+    (a == 198u64 && c == 51u64 && d == 100u64) ||
+    (a == 203u64 && c == 0u64 && d == 113u64) ||
     a >= 224u64
 }
 
-/// Parses an IPv6 literal (with optional brackets, `%zone`, `::`, and embedded IPv4) into 16 bytes.
-pub fn parse_ipv6(raw_ip: str) -> Option<[u8; 16]> {
-    let ip = raw_ip.trim()
-    if ip.starts_with("[") && ip.ends_with("]") && ip.len() >= 2u64 {
-        let inner: view str = ip[1..(ip.len() - 1u64)]
-        ip = inner.to_owned()
-    }
-    if (try { ip.find("%")? }) is .Ok(z) {
-        let pre: view str = ip[0..z]
-        ip = pre.to_owned()
-    }
-    if !ip.contains(":") { return .None }
-    let last_colon = 0u64
-    let found_colon = false
-    for i in 0..ip.len() {
-        if ip.byte(i) == ':' { last_colon = i; found_colon = true }
-    }
-    if !found_colon { return .None }
-    let tail_v: view str = ip[(last_colon + 1u64)..ip.len()]
-    if tail_v.contains(".") {
-        let .Some(v4) = parse_ipv4(tail_v.to_owned()) else { return .None }
-        let hi = ((v4[0].to_u64() << 8u64) | v4[1].to_u64())
-        let lo = ((v4[2].to_u64() << 8u64) | v4[3].to_u64())
-        let prefix: view str = ip[0..(last_colon + 1u64)]
-        ip = "${prefix}${hex_u16(hi)}:${hex_u16(lo)}"
-    }
-    let dbl = ip.split("::")
-    if dbl.len() > 2u64 { return .None }
-    let groups: Vec<u64> = []
-    if dbl.len() == 2u64 {
-        let .Some(left) = parse_ipv6_side(dbl[0]) else { return .None }
-        let .Some(right) = parse_ipv6_side(dbl[1]) else { return .None }
-        if left.len() + right.len() >= 8u64 { return .None }
-        let missing = 8u64 - (left.len() + right.len())
-        for g in left { groups.push(g) }
-        for _ in 0..missing { groups.push(0u64) }
-        for g in right { groups.push(g) }
-    } else {
-        let .Some(all) = parse_ipv6_side(dbl[0]) else { return .None }
-        if all.len() != 8u64 { return .None }
-        groups = all
-    }
-    let out: [u8; 16] = [0u8; 16]
-    for i in 0..8u64 {
-        out[(i * 2u64)] = ((groups[i] >> 8u64) & 0xffu64).to_u8()
-        out[(i * 2u64) + 1u64] = (groups[i] & 0xffu64).to_u8()
-    }
-    .Some(out)
-}
-
-priv fn hex_u16(v: u64) -> str {
-    let digits = "0123456789abcdef"
-    let b = std.bytes.Bytes.with_capacity(4u64)
-    b.push_byte(digits.byte((v >> 12u64) & 0xfu64))
-    b.push_byte(digits.byte((v >> 8u64) & 0xfu64))
-    b.push_byte(digits.byte((v >> 4u64) & 0xfu64))
-    b.push_byte(digits.byte(v & 0xfu64))
-    b.into_str_lossy()
-}
-
-priv fn parse_ipv6_side(side: str) -> Option<Vec<u64>> {
-    if side.is_empty() { return .Some([]) }
-    let segs = side.split(":")
-    let out: Vec<u64> = []
-    for seg in segs {
-        if seg.is_empty() || seg.len() > 4u64 { return .None }
-        let acc = 0u64
-        for i in 0..seg.len() {
-            let .Some(n) = std.enc.hex_nibble(seg.byte(i)) else { return .None }
-            acc = (acc << 4u64) | n.to_u64()
+/// Checks decimal/hex/octal obfuscated IPv4 literals (e.g. `2130706433`, `0x7f000001`, `0177.0.0.1`).
+priv fn is_obfuscated_ipv4(host: str) -> bool {
+    let h = ascii_lower(host)
+    if h.starts_with("0x") { return true }
+    let all_digits = !h.is_empty()
+    for i in 0..h.len() { let b = h.byte(i); if b < '0' || b > '9' { all_digits = false; break } }
+    if all_digits { return true }
+    if h.contains(".") {
+        let parts = h.split(".")
+        let numeric = parts.len() >= 2u64 && parts.len() <= 4u64
+        let weird = false
+        for p in parts {
+            if p.is_empty() { numeric = false; break }
+            if p.starts_with("0x") { weird = true; continue }
+            if p.len() > 1u64 && p.starts_with("0") { weird = true }
+            for i in 0..p.len() { let b = p.byte(i); if b < '0' || b > '9' { numeric = false; break } }
         }
-        out.push(acc)
+        if numeric && (weird || parts.len() < 4u64) { return true }
     }
-    .Some(out)
-}
-
-/// Fail-closed check: returns true for private, loopback, link-local, metadata, multicast, reserved, or invalid IPs.
-pub fn is_private_or_reserved_ip(raw_ip: str) -> bool {
-    let cleaned = raw_ip.trim()
-    if cleaned.is_empty() { return true }
-    if parse_ipv4(cleaned) is .Some(v4) { return is_private_ipv4_bytes(v4) }
-    let .Some(v6) = parse_ipv6(cleaned) else { return true }
-    let first15_zero = true
-    for i in 0..15u64 { if v6[i] != 0u8 { first15_zero = false } }
-    if first15_zero && (v6[15] == 0u8 || v6[15] == 1u8) { return true }
-    let first10_zero = true
-    for i in 0..10u64 { if v6[i] != 0u8 { first10_zero = false } }
-    if first10_zero && v6[10] == 0xffu8 && v6[11] == 0xffu8 {
-        return is_private_ipv4_bytes([v6[12], v6[13], v6[14], v6[15]])
-    }
-    let first12_zero = true
-    for i in 0..12u64 { if v6[i] != 0u8 { first12_zero = false } }
-    if first12_zero { return true }
-    if v6[0] == 0x00u8 && v6[1] == 0x64u8 && v6[2] == 0xffu8 && v6[3] == 0x9bu8 {
-        if v6[4] == 0u8 && v6[5] == 1u8 { return true }
-        return is_private_ipv4_bytes([v6[12], v6[13], v6[14], v6[15]])
-    }
-    if v6[0] == 0x00u8 { return true }
-    if v6[0] == 0x20u8 && v6[1] == 0x02u8 {
-        return is_private_ipv4_bytes([v6[2], v6[3], v6[4], v6[5]])
-    }
-    if (v6[0] & 0xfeu8) == 0xfcu8 || v6[0] == 0xfeu8 || v6[0] == 0xffu8 { return true }
-    if v6[0] == 0x20u8 && v6[1] == 0x01u8 && v6[2] == 0x00u8 && v6[3] == 0x00u8 { return true }
-    if v6[0] == 0x20u8 && v6[1] == 0x01u8 && v6[2] == 0x0du8 && v6[3] == 0xb8u8 { return true }
     false
 }
 
-/// Validates a URL syntax & hostname against SSRF policy (before DNS resolution).
+/// Fail-closed IP check backed by zero-capability `std.sys.IpAddr.parse`.
+pub fn is_private_or_reserved_ip(raw_ip: str) -> bool {
+    let cleaned = strip_ip_wrappers(raw_ip)
+    if cleaned.is_empty() { return true }
+    let parsed = try { std.sys.IpAddr.parse(cleaned)? } catch { std.Malformed { .. } => return true }
+    match parsed {
+        .V4(v4) => is_private_ipv4_bytes(v4.octets()),
+        .V6(v6) => {
+            let b = v6.octets()
+            let f15_zero = true
+            for i in 0..15u64 { if b[i] != 0u8 { f15_zero = false } }
+            if f15_zero && (b[15] == 0u8 || b[15] == 1u8) { return true }
+            let f10_zero = true
+            for i in 0..10u64 { if b[i] != 0u8 { f10_zero = false } }
+            if f10_zero && b[10] == 0xffu8 && b[11] == 0xffu8 { return is_private_ipv4_bytes([b[12], b[13], b[14], b[15]]) }
+            let f12_zero = true
+            for i in 0..12u64 { if b[i] != 0u8 { f12_zero = false } }
+            if f12_zero || b[0] == 0x00u8 {
+                if b[0] == 0x00u8 && b[1] == 0x64u8 && b[2] == 0xffu8 && b[3] == 0x9bu8 && !(b[4] == 0u8 && b[5] == 1u8) {
+                    return is_private_ipv4_bytes([b[12], b[13], b[14], b[15]])
+                }
+                return true
+            }
+            if b[0] == 0x20u8 && b[1] == 0x02u8 { return is_private_ipv4_bytes([b[2], b[3], b[4], b[5]]) }
+            (b[0] & 0xfeu8) == 0xfcu8 || b[0] == 0xfeu8 || b[0] == 0xffu8 ||
+            (b[0] == 0x20u8 && b[1] == 0x01u8 && b[2] == 0x00u8 && b[3] == 0x00u8) ||
+            (b[0] == 0x20u8 && b[1] == 0x01u8 && b[2] == 0x0du8 && b[3] == 0xb8u8)
+        }
+    }
+}
+
 pub fn validate_url_syntax(raw_url: str, allow_private: bool) -> Result<str, str> {
     let parsed = try { std.url.parse(raw_url.trim())? } catch { _ => return .Err("Invalid URL: $raw_url") }
     let scheme = ascii_lower(parsed.scheme)
-    if scheme != "http" && scheme != "https" {
-        return .Err("Blocked URL protocol '$scheme': only http and https are allowed")
-    }
+    if scheme != "http" && scheme != "https" { return .Err("Blocked URL protocol '$scheme': only http and https are allowed") }
     let host = parsed.host
     if host.is_empty() { return .Err("URL missing host: $raw_url") }
     if !allow_private {
-        if is_blocked_hostname(host) {
-            return .Err("Blocked private/internal hostname: $host")
-        }
-        if parse_ipv4(host) is .Some(_) || parse_ipv6(host) is .Some(_) {
-            if is_private_or_reserved_ip(host) {
-                return .Err("Blocked private/reserved IP: $host")
-            }
+        if is_blocked_hostname(host) { return .Err("Blocked private/internal hostname: $host") }
+        let stripped = strip_ip_wrappers(host)
+        if is_obfuscated_ipv4(stripped) { return .Err("Blocked obfuscated IP literal: $host") }
+        if (try { std.sys.IpAddr.parse(stripped)? }) is .Ok(_) && is_private_or_reserved_ip(stripped) {
+            return .Err("Blocked private/reserved IP: $host")
         }
     }
     .Ok(host)
+}
+
+pub fn shell_single_quote(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 2u64)
+    out.push_byte('\'')
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '\'' { out.push_str("'\\''") } else { out.push_byte(b) }
+    }
+    out.push_byte('\'')
+    out.into_str_lossy()
+}
+
+pub fn strip_ansi_and_progress(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let n = text.len(); let i = 0u64
+    while i < n {
+        if text.byte(i) == 0x1bu8 && i + 1u64 < n && text.byte(i + 1u64) == '[' {
+            i += 2u64
+            while i < n && !(text.byte(i) >= 0x40u8 && text.byte(i) <= 0x7eu8) { i += 1u64 }
+            if i < n { i += 1u64 }
+            continue
+        }
+        if text.byte(i) == '\r' { i += 1u64; continue }
+        out.push_byte(text.byte(i)); i += 1u64
+    }
+    out.into_str_lossy()
+}
+
+pub fn has_unsafe_shell_syntax(cmd: str) -> bool {
+    let c = cmd.trim()
+    if c.is_empty() || c.contains("\n") || c.contains("<<") || c.contains("$") || c.contains("`") || c.contains("~") || c.contains("<") { return true }
+    if c.contains("|") || c.contains(";") || c.contains("&&") || c.contains("||") { return true }
+    if c.contains(">") && !c.ends_with("2>&1") { return true }
+    if c.contains(" &") || c.ends_with("&") { return true }
+    let first = c.split(" ")
+    !first.is_empty() && first[0].contains("=")
+}
+
+pub fn unwrap_safe_compound_command(command_line: str) -> UnwrappedCommand {
+    let s = command_line.trim(); let merge = false
+    if s.ends_with("2>&1") { merge = true; let v: view str = s[0..(s.len() - 4u64)]; s = v.trim() }
+    if s.starts_with("cd ") && (try { s.find(" && ")? }) is .Ok(pos) {
+        let dir_v: view str = s[3..pos]; let rest_v: view str = s[(pos + 4u64)..s.len()]
+        let dir = dir_v.trim()
+        if dir.len() >= 2u64 && ((dir.byte(0u64) == '"' && dir.byte(dir.len() - 1u64) == '"') || (dir.byte(0u64) == '\'' && dir.byte(dir.len() - 1u64) == '\'')) {
+            let iv: view str = dir[1..(dir.len() - 1u64)]; dir = iv.to_owned()
+        }
+        if !dir.is_empty() && !dir.contains("$") && !dir.contains("`") && !dir.contains(";") {
+            return UnwrappedCommand { cd_path: .Some(dir), inner_command: rest_v.trim(), merge_stderr: merge }
+        }
+    }
+    UnwrappedCommand { cd_path: .None, inner_command: s, merge_stderr: merge }
+}
+
+pub fn match_filter_rule(command_line: str) -> Option<str> {
+    let cmd = unwrap_safe_compound_command(command_line).inner_command.trim()
+    if cmd.is_empty() || has_unsafe_shell_syntax(cmd) || cmd.starts_with("agy-blood ") || cmd.contains("cli-filter") { return .None }
+    let toks = cmd.split(" ")
+    if toks.is_empty() { return .None }
+    let prog = path_leaf(toks[0]); let sub = if toks.len() > 1u64 { toks[1] } else { "" }
+    if prog == "git" && (sub == "status" || sub == "diff" || sub == "log" || sub == "show") { return .Some("git-$sub") }
+    if prog == "cargo" && (sub == "test" || sub == "build" || sub == "check" || sub == "clippy") { return .Some("cargo-$sub") }
+    if prog == "blood" && (sub == "test" || sub == "check" || sub == "lint" || sub == "build") { return .Some("blood-$sub") }
+    if prog == "pytest" || prog == "jest" || prog == "vitest" { return .Some("test-$prog") }
+    if prog == "go" && sub == "test" { return .Some("go-test") }
+    if (prog == "npm" || prog == "pnpm" || prog == "yarn" || prog == "bun") && (sub == "test" || sub == "run" || sub == "build" || sub == "install") { return .Some("pkg-$sub") }
+    if prog == "docker" && (sub == "logs" || sub == "ps" || sub == "images") { return .Some("docker-$sub") }
+    if prog == "find" || prog == "ls" { return .Some("fs-$prog") }
+    .None
+}
+
+pub fn is_failure_anchor(line: str) -> bool {
+    let l = ascii_lower(line)
+    l.contains("error") || l.contains("fail") || l.contains("panic") || l.contains("exception") ||
+    l.contains("traceback") || l.contains("assert") || l.contains("timeout") || l.contains("fatal") ||
+    l.contains("not ok") || l.contains("refused") || l.contains("warning:")
+}
+
+pub fn filter_cli_output(rule_id: str, raw: str, exit_code: i64, max_bytes: u64) -> str {
+    let clean = strip_ansi_and_progress(raw)
+    if clean.len() <= max_bytes { return clean }
+    let lines = clean.lines()
+    let out = std.bytes.Bytes.new()
+    if rule_id == "git-diff" {
+        let files = 0u64; let added = 0u64; let removed = 0u64; let preview = std.bytes.Bytes.new()
+        for l in lines {
+            if l.starts_with("diff --git ") { files += 1u64; if preview.len() + l.len() + 1u64 <= max_bytes / 2u64 { preview.push_str("$l\n") } }
+            else if l.starts_with("+") && !l.starts_with("+++") { added += 1u64 }
+            else if l.starts_with("-") && !l.starts_with("---") { removed += 1u64 }
+            else if l.starts_with("@@ ") && preview.len() + l.len() + 1u64 <= max_bytes / 2u64 { preview.push_str("$l\n") }
+        }
+        out.push_str("[git-diff summary: $files files, +$added -$removed lines]\n"); out.push_bytes(preview)
+        return truncate_utf8_bytes(out.into_str_lossy(), max_bytes)
+    }
+    if rule_id.starts_with("cargo-") || rule_id.starts_with("blood-") || rule_id.starts_with("test-") || rule_id == "go-test" || rule_id.starts_with("pkg-") {
+        let anchors: Vec<str> = []
+        for l in lines {
+            if !l.trim().is_empty() && (is_failure_anchor(l) || l.contains("passed") || l.contains("test result:") || l.contains("Ran ")) {
+                anchors.push(l.clone())
+            }
+        }
+        out.push_str("[filtered exit=$exit_code, ${lines.len()} lines, ${anchors.len()} key lines]\n")
+        let bud = if max_bytes > 200u64 { max_bytes - 160u64 } else { max_bytes }
+        for a in anchors { if out.len() + a.len() + 1u64 > bud { break }; out.push_str("$a\n") }
+        if out.len() + 64u64 < max_bytes {
+            out.push_str("--- tail ---\n")
+            let ts = if lines.len() > 25u64 { lines.len() - 25u64 } else { 0u64 }
+            for i in ts..lines.len() { if out.len() + lines[i].len() + 1u64 > max_bytes { break }; out.push_str("${lines[i]}\n") }
+        }
+        return truncate_utf8_bytes(out.into_str_lossy(), max_bytes)
+    }
+    let i = 0u64
+    while i < lines.len() {
+        let cur = lines[i]; let run = 1u64
+        while i + run < lines.len() && lines[i + run] == cur { run += 1u64 }
+        let entry = if run > 2u64 { "$cur [x$run]\n" } else { "$cur\n" }
+        if out.len() + entry.len() + 64u64 > max_bytes { out.push_str("... (+${lines.len() - i} lines omitted)\n"); break }
+        out.push_str(entry); i += run
+    }
+    truncate_utf8_bytes(out.into_str_lossy(), max_bytes)
+}
+
+pub fn extract_failure_excerpt(text: str, max_lines: u64, max_bytes: u64) -> str {
+    let out = std.bytes.Bytes.new(); let count = 0u64
+    for l in strip_ansi_and_progress(text).lines() {
+        if count >= max_lines { break }
+        let t = l.trim()
+        if !t.is_empty() && is_failure_anchor(t) {
+            if out.len() + t.len() + 1u64 > max_bytes { break }
+            out.push_str("$t\n"); count += 1u64
+        }
+    }
+    out.into_str_lossy().trim()
 }

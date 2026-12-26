@@ -1,0 +1,226 @@
+/// Atomic multi-file `apply_edits` with rollback, dryRun, inline verify, and concurrent `run_checks`.
+namespace agy_rt
+
+pub struct EditHunk { pub target: str, pub replacement: str, pub start_line: u64 = 0u64, pub end_line: u64 = 0u64, pub replace_all: bool = false }
+pub struct FileEdit { pub path: str, pub hunks: Vec<EditHunk> = [], pub create_content: Option<str> = .None, pub overwrite: bool = false }
+pub struct ApplyEditsOptions {
+    pub dry_run: bool = false, pub best_effort: bool = false, pub verify: str = "",
+    pub verify_timeout_sec: u64 = 60u64, pub max_verify_chars: u64 = 7500u64, pub redact: bool = true,
+}
+pub struct CheckCommand { pub name: str = "", pub command: str, pub cwd: str = "", pub timeout_sec: u64 = 0u64 }
+
+priv struct PlannedWrite { abs: str, rel: str, existed: bool, old_content: str, new_content: str, diff_patch: str, added: u64, removed: u64 }
+
+pub fn exit_code_i64(status: std.sys.Exit) -> i64 {
+    match status { .Code { code } => code.to_i64(), .Signal { number } => 128i64 + number.to_i64(), .Unknown => 1i64 }
+}
+
+pub fn run_apply_edits(ws: Workspace, edits: [FileEdit], opts: ApplyEditsOptions) -> (str, bool) needs { std.sys.Fs, std.sys.Process } {
+    if edits.is_empty() { return ("No edits provided.\n", false) }
+    if edits.len() > 50u64 { return ("error: at most 50 file edits per batch\n", false) }
+    let planned: Vec<PlannedWrite> = []; let by_abs: Map<str, u64> = Map.new(); let errors: Vec<str> = []
+    for e in edits {
+        let (abs, rel) = match ws.resolve_contained(e.path, e.create_content is .Some(_)) {
+            .Ok(pair) => pair,
+            .Err(msg) => {
+                errors.push("${e.path}: $msg")
+                if !opts.best_effort { return (abort_msg(errors, opts.redact), false) }
+                continue
+            }
+        }
+        let prev_idx = by_abs.lookup(abs)
+        let res = match prev_idx {
+            .Some(idx) => plan_over(planned[idx].abs, planned[idx].rel, planned[idx].existed, planned[idx].old_content, planned[idx].new_content, e),
+            .None => plan_initial(abs, rel, e),
+        }
+        match res {
+            .Ok(pw) => match prev_idx {
+                .Some(idx) => planned[idx] = pw,
+                .None => { by_abs.insert(abs, planned.len()); planned.push(pw) }
+            }
+            .Err(msg) => {
+                errors.push("${e.path}: $msg")
+                if !opts.best_effort { return (abort_msg(errors, opts.redact), false) }
+            }
+        }
+    }
+    let out = std.bytes.Bytes.new(); let written: Vec<PlannedWrite> = []
+    if opts.dry_run {
+        out.push_str("DRY RUN (${planned.len()} file(s) validated, 0 written)\n")
+        for er in errors { out.push_str("SKIPPED: $er\n") }
+        append_diffs(mut out, planned)
+    } else {
+        let write_err: Option<str> = .None
+        for pw in planned {
+            let parent_ok = match try { std.path.parent(pw.abs)? } {
+                .Ok(p) => p.is_empty() || (try { std.sys.Fs.exists(p)? }) is .Ok(true) || (try { std.sys.Fs.make_dir_all(p)? }) is .Ok,
+                .Err(_) => true,
+            }
+            if !parent_ok {
+                if opts.best_effort { errors.push("${pw.rel}: parent mkdir failed"); continue }
+                write_err = .Some("${pw.rel}: failed to create parent directory"); break
+            }
+            if (try { std.sys.write_text(pw.abs, pw.new_content.clone())? }) is .Ok(_) { written.push(pw.clone()) }
+            else if opts.best_effort { errors.push("${pw.rel}: write failed") }
+            else { write_err = .Some("${pw.rel}: write failed"); break }
+        }
+        if write_err is .Some(werr) && !opts.best_effort {
+            let rb_errs: Vec<str> = []
+            for w in written {
+                if w.existed { if (try { std.sys.write_text(w.abs, w.old_content)? }) is .Err(_) { rb_errs.push("${w.rel}: rollback write failed") } }
+                else if (try { std.sys.Fs.remove(w.abs)? }) is .Err(_) { rb_errs.push("${w.rel}: rollback remove failed") }
+            }
+            out.push_str("ERROR: rolled back ${written.len()} file(s) after $werr\n")
+            for re in rb_errs { out.push_str("ROLLBACK_ERROR: $re\n") }
+            return (agy_core.redact_secrets(agy_core.truncate_utf8_bytes(out.into_str_lossy(), agy_core.MAX_INLINE_BYTES), opts.redact).text, false)
+        }
+        out.push_str("Applied ${written.len()} file edit(s).\n")
+        for er in errors { out.push_str("SKIPPED: $er\n") }
+        append_diffs(mut out, written)
+    }
+    let verify_ok = true
+    if !opts.dry_run && !opts.verify.trim().is_empty() {
+        let vcap = agy_core.clamp_budget(opts.max_verify_chars, agy_core.MAX_VERIFY_BYTES, agy_core.MAX_VERIFY_BYTES)
+        let vt = if opts.verify_timeout_sec < 1u64 { 60u64 } else if opts.verify_timeout_sec > 170u64 { 170u64 } else { opts.verify_timeout_sec }
+        let cmd = std.sys.command("sh")
+        std.sys.in_dir(mut cmd, ws.root); std.sys.timeout(mut cmd, vt * 1000000000u64)
+        std.sys.arg(mut cmd, "-c"); std.sys.arg(mut cmd, opts.verify)
+        match try { std.sys.Process.run_status(cmd)? } {
+            .Ok(res) => {
+                let code = exit_code_i64(res.status); verify_ok = code == 0i64
+                let combined = if res.stderr.is_empty() { res.stdout } else { "${res.stdout}\n${res.stderr}" }
+                out.push_str("### verify (exit=$code)\n${agy_core.filter_cli_output("cargo-test", combined, code, vcap)}\n")
+            }
+            .Err(_) => { verify_ok = false; out.push_str("### verify failed to spawn or timed out\n") }
+        }
+    }
+    (agy_core.redact_secrets(agy_core.truncate_utf8_bytes(out.into_str_lossy(), agy_core.MAX_INLINE_BYTES), opts.redact).text, errors.is_empty() && verify_ok)
+}
+
+priv fn abort_msg(errors: [str], redact: bool) -> str {
+    let b = std.bytes.Bytes.new(); b.push_str("ERROR: edit batch aborted (0 files modified)\n")
+    for er in errors { b.push_str("- $er\n") }
+    agy_core.redact_secrets(agy_core.truncate_utf8_bytes(b.into_str_lossy(), agy_core.MAX_INLINE_BYTES), redact).text
+}
+
+priv fn append_diffs(mut out: std.bytes.Bytes, items: [PlannedWrite]) {
+    for pw in items {
+        out.push_str("### ${pw.rel} (+${pw.added} -${pw.removed})\n")
+        if !pw.diff_patch.is_empty() {
+            out.push_str(agy_core.truncate_utf8_bytes(pw.diff_patch, 1800u64))
+            if !pw.diff_patch.ends_with("\n") { out.push_byte('\n') }
+        }
+    }
+}
+
+priv fn plan_initial(abs: str, rel: str, e: FileEdit) -> Result<PlannedWrite, str> needs { std.sys.Fs } {
+    if e.create_content is .Some(_) {
+        let existed = (try { std.sys.Fs.exists(abs)? }) is .Ok(true)
+        if existed && !e.overwrite { return .Err("file already exists (pass overwrite: true)") }
+        let old = if existed {
+            let opt: Option<str> = try { std.sys.Fs.read_text(abs)? }
+            match opt { .Some(s) => s, .None => return .Err("unable to read existing file") }
+        } else { "" }
+        return plan_over(abs, rel, existed, old, old, e)
+    }
+    let old_opt: Option<str> = read_text_opt(abs)
+    let .Some(old) = old_opt else { return .Err("unable to read file") }
+    plan_over(abs, rel, true, old, old, e)
+}
+
+priv fn plan_over(abs: str, rel: str, existed: bool, old_content: str, base_content: str, e: FileEdit) -> Result<PlannedWrite, str> {
+    let next = if e.create_content is .Some(content) {
+        if !e.hunks.is_empty() { return .Err("specify either hunks or create, not both") }
+        if existed && !e.overwrite && old_content != base_content { return .Err("duplicate edit create requires overwrite: true") }
+        content.clone()
+    } else {
+        if e.hunks.is_empty() { return .Err("no hunks or create content provided") }
+        let cur = base_content.clone()
+        for hi in 0..e.hunks.len() {
+            if e.hunks[hi].target.is_empty() { return .Err("hunk ${hi + 1u64} has empty target") }
+            cur = apply_hunk(cur, e.hunks[hi])?
+        }
+        cur
+    }
+    let d = agy_core.unified_diff(old_content, next, "a/$rel", "b/$rel", 2u64, 1800u64)
+    .Ok(PlannedWrite { abs: abs.clone(), rel: rel.clone(), existed, old_content: old_content.clone(), new_content: next, diff_patch: d.patch, added: d.added, removed: d.removed })
+}
+
+priv fn apply_hunk(content: str, h: EditHunk) -> Result<str, str> {
+    let (lo, hi) = line_window_bytes(content, h.start_line, h.end_line)?
+    let win_v: view str = content[lo..hi]
+    let win_s = win_v.to_owned()
+    let hits: Vec<u64> = []; let pos = 0u64
+    while (try { win_s.find_from(h.target, pos)? }) is .Ok(hit) { hits.push(hit); pos = hit + h.target.len(); if pos > win_s.len() { break } }
+    if hits.is_empty() { return .Err("target not found") }
+    if hits.len() > 1u64 && !h.replace_all { return .Err("target matched ${hits.len()} times (use replaceAll or narrow startLine/endLine)") }
+    let out = std.bytes.Bytes.with_capacity(content.len() + h.replacement.len())
+    let pre: view str = content[0..lo]; out.push_str(pre)
+    let cur = 0u64; let raw: [u8] = win_s
+    for p in hits { out.push_bytes(raw[cur..p]); out.push_str(h.replacement); cur = p + h.target.len() }
+    out.push_bytes(raw[cur..raw.len()])
+    let post: view str = content[hi..content.len()]; out.push_str(post)
+    .Ok(out.into_str_lossy())
+}
+
+pub fn line_window_bytes(content: str, start_line: u64, end_line: u64) -> Result<(u64, u64), str> {
+    if start_line == 0u64 && end_line == 0u64 { return .Ok((0u64, content.len())) }
+    if start_line > 0u64 && end_line > 0u64 && end_line < start_line { return .Err("reversed line range: startLine=$start_line > endLine=$end_line") }
+    if content.is_empty() { return if start_line > 1u64 { .Err("startLine $start_line exceeds empty file") } else { .Ok((0u64, 0u64)) } }
+    let lo_line = if start_line < 1u64 { 1u64 } else { start_line }
+    let hi_line = if end_line == 0u64 { 1000000000u64 } else { end_line }
+    let cur_line = 1u64; let lo_byte = 0u64; let hi_byte = content.len(); let got_lo = lo_line == 1u64
+    for i in 0..content.len() {
+        if content.byte(i) == '\n' {
+            cur_line += 1u64
+            if !got_lo && cur_line == lo_line { lo_byte = i + 1u64; got_lo = true }
+            if cur_line > hi_line { hi_byte = i + 1u64; break }
+        }
+    }
+    if !got_lo { return .Err("startLine $start_line exceeds file line count ($cur_line)") }
+    if lo_byte > hi_byte { return .Err("empty line window") }
+    .Ok((lo_byte, hi_byte))
+}
+
+pub fn run_checks(ws: Workspace, commands: [CheckCommand], concurrency: u64, default_timeout_sec: u64, output_mode: str, max_chars: u64, redact: bool) -> (str, bool) needs { std.sys.Fs, std.sys.Process } {
+    if commands.is_empty() { return ("No commands provided.\n", false) }
+    let count = if commands.len() > 12u64 { 12u64 } else { commands.len() }
+    let width = if concurrency == 0u64 { 4u64 } else if concurrency > 8u64 { 8u64 } else { concurrency }
+    let def_to = if default_timeout_sec == 0u64 { 60u64 } else if default_timeout_sec > 170u64 { 170u64 } else { default_timeout_sec }
+    let cmds: Vec<std.sys.Command> = []; let labels: Vec<str> = []; let pre_err: Vec<Option<str>> = []; let bidx: Vec<Option<u64>> = []
+    let root_dir: view str = ws.root
+    let all_ok = true
+    for i in 0..count {
+        let cc = commands[i]
+        labels.push(if !cc.name.trim().is_empty() { cc.name.trim() } else { "check-${i + 1u64}" })
+        let dir = if !cc.cwd.trim().is_empty() {
+            match ws.resolve_contained(cc.cwd, false) {
+                .Ok((a, _)) => a,
+                .Err(m) => { all_ok = false; pre_err.push(.Some("invalid cwd '${cc.cwd}': $m")); bidx.push(.None); continue }
+            }
+        } else { root_dir.to_owned() }
+        let to = if cc.timeout_sec == 0u64 { def_to } else if cc.timeout_sec > 170u64 { 170u64 } else { cc.timeout_sec }
+        let c = std.sys.command("sh")
+        std.sys.in_dir(mut c, dir); std.sys.timeout(mut c, to * 1000000000u64)
+        std.sys.arg(mut c, "-c"); std.sys.arg(mut c, cc.command)
+        pre_err.push(.None); bidx.push(.Some(cmds.len())); cmds.push(c)
+    }
+    let outputs: Vec<std.sys.Output> = if cmds.is_empty() { [] } else {
+        match try { std.sys.run_batch(cmds, width)? } { .Ok(outs) => outs, .Err(_) => return ("ERROR: failed to execute check batch\n", false) }
+    }
+    let sections: Vec<str> = []
+    for i in 0..count {
+        let sec = if pre_err[i] is .Some(m) { "### ${labels[i]} [ERROR]\n$m\n" }
+            else if bidx[i] is .Some(bi) && bi < outputs.len() {
+                let o = outputs[bi]; let code = exit_code_i64(o.status)
+                if code != 0i64 || o.timed_out { all_ok = false }
+                let tag = if o.timed_out { "TIMEOUT" } else if code == 0i64 { "PASS" } else { "FAIL exit=$code" }
+                let comb = if o.stderr.is_empty() { o.stdout } else { "${o.stdout}\n${o.stderr}" }
+                let clean = agy_core.strip_ansi_and_progress(comb)
+                let body = if output_mode == "full" { clean } else { agy_core.filter_cli_output("cargo-test", clean, code, 2400u64) }
+                "### ${labels[i]} [$tag]\n$body\n"
+            } else { all_ok = false; "### ${labels[i]} [ERROR]\nmissing check output\n" }
+        sections.push(sec)
+    }
+    (agy_core.redact_secrets(agy_core.render_water_filled(sections, max_chars), redact).text, all_ok)
+}

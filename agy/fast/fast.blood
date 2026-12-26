@@ -1,9 +1,0 @@
-namespace agy_fast
-
-pub fn fast_version() -> str {
-    agy_store.store_version()
-}
-
-test "agy_fast smoke" {
-    assert fast_version() == "0.1.0"
-}

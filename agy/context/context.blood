@@ -1,9 +1,0 @@
-namespace agy_context
-
-pub fn context_version() -> str {
-    agy_fast.fast_version()
-}
-
-test "agy_context smoke" {
-    assert context_version() == "0.1.0"
-}

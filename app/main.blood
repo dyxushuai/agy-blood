@@ -10,104 +10,62 @@ pub fn main() -> u8 fails { std.sys.IoError } {
             std.sys.Stdio.write_out("agy-blood ${agy_core.VERSION}\nUsage: agy-blood <mcp fast|context|unified | hook <event> | cli-filter | audit <cache|safety> | install | doctor | uninstall | --version>\n")?
             return 0u8
         }
-        if args[0] == "--version" || args[0] == "-V" {
-            std.sys.Stdio.write_out("agy-blood ${agy_core.VERSION}\n")?
-            return 0u8
-        }
+        if args[0] == "--version" || args[0] == "-V" { std.sys.Stdio.write_out("agy-blood ${agy_core.VERSION}\n")?; return 0u8 }
         if args[0] == "mcp" && args.len() >= 2u64 {
-            if args[1] == "fast" {
-                return agy_mcp_host.run_fast_mcp_server(default_cwd, cfg.secret_redaction)
-            }
+            if args[1] == "fast" { return agy_rt.run_fast_mcp_server(default_cwd, cfg.secret_redaction) }
             if args[1] == "context" || args[1] == "unified" {
                 let db_path = cfg.effective_db_path(home)
-                let sid = std.sys.Env.var("ANTIGRAVITY_ROOT_CONVERSATION_ID")
-                    ?? std.sys.Env.var("ANTIGRAVITY_CONVERSATION_ID")
-                    ?? "default"
-                let include_fast = args[1] == "unified"
-                let fetch_cfg = http.ClientFetchConfig {
-                    allow_http: true,
-                    allow_private_ips: cfg.allow_private_urls,
-                }
+                let sid = std.sys.Env.var("ANTIGRAVITY_ROOT_CONVERSATION_ID") ?? std.sys.Env.var("ANTIGRAVITY_CONVERSATION_ID") ?? "default"
+                let fetch_cfg = http.ClientFetchConfig { allow_http: true, allow_private_ips: cfg.allow_private_urls }
                 return provide { http.DnsLookup, http.ClientFetch(fetch_cfg) } {
-                    agy_mcp_host.run_context_mcp_server(cfg, db_path, default_cwd, sid, include_fast)
+                    agy_rt.run_context_mcp_server(cfg, db_path, default_cwd, sid, args[1] == "unified")
                 }
             }
         }
         if args[0] == "audit" && args.len() >= 2u64 {
-            if args[1] == "cache" {
-                let explicit = if args.len() >= 3u64 { args[2] } else { "" }
-                std.sys.Stdio.write_out(agy_context.audit_cache(home, explicit, cfg))?
-                return 0u8
-            }
-            if args[1] == "safety" {
-                std.sys.Stdio.write_out(agy_context.audit_safety(cfg))?
-                return 0u8
-            }
+            if args[1] == "cache" { std.sys.Stdio.write_out(agy_rt.audit_cache(home, if args.len() >= 3u64 { args[2] } else { "" }, cfg))?; return 0u8 }
+            if args[1] == "safety" { std.sys.Stdio.write_out(agy_rt.audit_safety(cfg))?; return 0u8 }
         }
         if args[0] == "hook" && args.len() >= 2u64 {
             let db_path = cfg.effective_db_path(home)
-            let stdin_buf = std.bytes.Bytes.new()
-            let _ = try { std.sys.Stdio.read_in(mut stdin_buf)? }
-            let raw_stdin = stdin_buf.into_str_lossy()
-            let ev = args[1]
-            let out_json = if ev == "session-start" {
-                agy_hooks.handle_session_start(raw_stdin, cfg, db_path)
-            } else if ev == "pre-tool-use" {
-                let self_bin = match try { std.sys.Process.self_path()? } { .Ok(p) => p, .Err(_) => "" }
-                agy_hooks.handle_pre_tool_use(raw_stdin, cfg, db_path, self_bin)
-            } else if ev == "post-tool-use" {
-                agy_hooks.handle_post_tool_use(raw_stdin, cfg, db_path)
-            } else if ev == "pre-invocation" {
-                agy_hooks.handle_pre_invocation(raw_stdin, cfg, db_path)
-            } else if ev == "stop" {
-                agy_hooks.handle_stop(raw_stdin, db_path)
-            } else {
-                "{}"
-            }
-            std.sys.Stdio.write_out("$out_json\n")?
+            let buf = std.bytes.Bytes.new(); let _ = try { std.sys.Stdio.read_in(mut buf)? }
+            let raw = buf.into_str_lossy(); let ev = args[1]
+            let out = if ev == "session-start" { agy_rt.handle_session_start(raw, cfg, db_path) }
+                else if ev == "pre-tool-use" { agy_rt.handle_pre_tool_use(raw, cfg, db_path, match try { std.sys.Process.self_path()? } { .Ok(p) => p, .Err(_) => "" }) }
+                else if ev == "post-tool-use" { agy_rt.handle_post_tool_use(raw, cfg, db_path) }
+                else if ev == "pre-invocation" { agy_rt.handle_pre_invocation(raw, cfg, db_path) }
+                else if ev == "stop" { agy_rt.handle_stop(raw, db_path) }
+                else { "{}" }
+            std.sys.Stdio.write_out("$out\n")?
             return 0u8
         }
         if args[0] == "cli-filter" {
-            let db_path = cfg.effective_db_path(home)
             let rest: Vec<str> = []
             for i in 1..args.len() { rest.push(args[i].clone()) }
-            let (out, err_out, code) = agy_hooks.run_cli_filter(rest, cfg, db_path)
+            let (out, err_out, code) = agy_rt.run_cli_filter(rest, cfg, cfg.effective_db_path(home))
             std.sys.Stdio.write_out(out)?
-            if !err_out.is_empty() {
-                std.sys.Stdio.write_err_bytes(err_out)?
-            }
+            if !err_out.is_empty() { std.sys.Stdio.write_err_bytes(err_out)? }
             return code
         }
         if args[0] == "install" {
             let target = std.path.join(home, ".gemini/config/plugins/agy-dart")
-            let tool_loading = cfg.tool_loading.to_str()
-            let replace = false
-            let backup_dir = ""
-            let repo_root = "."
-            let i = 1u64
+            let tool_loading = cfg.tool_loading.to_str(); let replace = false; let backup_dir = ""; let repo_root = "."; let i = 1u64
             while i < args.len() {
-                let a = args[i]
-                if a == "--target" && i + 1u64 < args.len() { target = args[i + 1u64].clone(); i += 2u64 }
-                else if a == "--tool-loading" && i + 1u64 < args.len() { tool_loading = args[i + 1u64].clone(); i += 2u64 }
-                else if a == "--backup-dir" && i + 1u64 < args.len() { backup_dir = args[i + 1u64].clone(); i += 2u64 }
-                else if a == "--repo-root" && i + 1u64 < args.len() { repo_root = args[i + 1u64].clone(); i += 2u64 }
-                else if a == "--replace" { replace = true; i += 1u64 }
+                if i + 1u64 < args.len() && args[i] == "--target" { target = args[i + 1u64].clone(); i += 2u64 }
+                else if i + 1u64 < args.len() && args[i] == "--tool-loading" { tool_loading = args[i + 1u64].clone(); i += 2u64 }
+                else if i + 1u64 < args.len() && args[i] == "--backup-dir" { backup_dir = args[i + 1u64].clone(); i += 2u64 }
+                else if i + 1u64 < args.len() && args[i] == "--repo-root" { repo_root = args[i + 1u64].clone(); i += 2u64 }
+                else if args[i] == "--replace" { replace = true; i += 1u64 }
                 else { i += 1u64 }
             }
             return cmd_install(InstallArgs { target, tool_loading, replace, backup_dir }, repo_root)
         }
-        if args[0] == "doctor" {
-            let target = if args.len() >= 3u64 && args[1] == "--target" { args[2] } else { "" }
-            return cmd_doctor(home, cfg, target)
-        }
+        if args[0] == "doctor" { return cmd_doctor(home, cfg, if args.len() >= 3u64 && args[1] == "--target" { args[2] } else { "" }) }
         if args[0] == "uninstall" {
-            let target = std.path.join(home, ".gemini/config/plugins/agy-dart")
-            let restore = ""
-            let i = 1u64
+            let target = std.path.join(home, ".gemini/config/plugins/agy-dart"); let restore = ""; let i = 1u64
             while i < args.len() {
-                let a = args[i]
-                if a == "--target" && i + 1u64 < args.len() { target = args[i + 1u64].clone(); i += 2u64 }
-                else if a == "--restore-backup" && i + 1u64 < args.len() { restore = args[i + 1u64].clone(); i += 2u64 }
+                if i + 1u64 < args.len() && args[i] == "--target" { target = args[i + 1u64].clone(); i += 2u64 }
+                else if i + 1u64 < args.len() && args[i] == "--restore-backup" { restore = args[i + 1u64].clone(); i += 2u64 }
                 else { i += 1u64 }
             }
             return cmd_uninstall(target, restore)
@@ -119,53 +77,16 @@ pub fn main() -> u8 fails { std.sys.IoError } {
 
 priv fn load_runtime_config(home: str) -> agy_core.Config needs { std.sys.Fs, std.sys.Env } {
     let cfg = agy_core.Config.default()
-    let explicit_cfg = match std.sys.Env.var("AGY_DART_CONFIG_PATH") {
-        .Some(p) => p.trim(),
-        .None => "",
-    }
-    let cfg_path = if !explicit_cfg.is_empty() {
-        explicit_cfg
-    } else {
-        let blood_cfg = std.path.join(std.path.join(home, ".agy-blood"), "config.json")
-        if (try { std.sys.Fs.exists(blood_cfg)? }) is .Ok(true) {
-            blood_cfg
-        } else {
-            std.path.join(std.path.join(home, ".agy-dart"), "config.json")
-        }
-    }
+    let explicit = match std.sys.Env.var("AGY_DART_CONFIG_PATH") { .Some(p) => p.trim(), .None => "" }
+    let blood_cfg = std.path.join(std.path.join(home, ".agy-blood"), "config.json")
+    let cfg_path = if !explicit.is_empty() { explicit } else if (try { std.sys.Fs.exists(blood_cfg)? }) is .Ok(true) { blood_cfg } else { std.path.join(std.path.join(home, ".agy-dart"), "config.json") }
     let txt_opt: Option<str> = try { std.sys.Fs.read_text(cfg_path)? }
-    if txt_opt is .Some(txt) {
-        cfg.apply_json(txt)
-    }
-    let env_keys: [str; 18] = [
-        "AGY_BLOOD_DB_PATH",
-        "AGY_DART_DB_PATH",
-        "AGY_BLOOD_DEFAULT_CWD",
-        "AGY_DART_DEFAULT_CWD",
-        "AGY_DART_READ_HOOK",
-        "AGY_DART_READ_GUARD_MODE",
-        "AGY_DART_READ_DEDUP",
-        "AGY_DART_DIFF_READ",
-        "AGY_DART_CLI_FILTER",
-        "AGY_DART_NO_CLI_FILTER",
-        "AGY_DART_DISABLE_CLI_FILTER",
-        "AGY_DART_SECRET_REDACTION",
-        "AGY_DART_SENSITIVE_FILE_GUARD",
-        "AGY_DART_ALLOW_PRIVATE_URLS",
-        "AGY_DART_MAX_READ_BYTES",
-        "AGY_DART_EXEC_TIMEOUT_MS",
-        "AGY_DART_POST_COMPACT_AUTO_INJECT",
-        "AGY_DART_TOOL_LOADING",
-    ]
-    for i in 0..env_keys.len() {
-        let k = env_keys[i]
-        if std.sys.Env.var(k) is .Some(v) {
-            cfg.apply_env_pair(k, v)
-        }
-    }
+    if txt_opt is .Some(txt) { cfg.apply_json(txt) }
+    let keys: [str; 18] = ["AGY_BLOOD_DB_PATH","AGY_DART_DB_PATH","AGY_BLOOD_DEFAULT_CWD","AGY_DART_DEFAULT_CWD","AGY_DART_READ_HOOK","AGY_DART_READ_GUARD_MODE","AGY_DART_READ_DEDUP","AGY_DART_DIFF_READ","AGY_DART_CLI_FILTER","AGY_DART_NO_CLI_FILTER","AGY_DART_DISABLE_CLI_FILTER","AGY_DART_SECRET_REDACTION","AGY_DART_SENSITIVE_FILE_GUARD","AGY_DART_ALLOW_PRIVATE_URLS","AGY_DART_MAX_READ_BYTES","AGY_DART_EXEC_TIMEOUT_MS","AGY_DART_POST_COMPACT_AUTO_INJECT","AGY_DART_TOOL_LOADING"]
+    for i in 0..keys.len() { if std.sys.Env.var(keys[i]) is .Some(v) { cfg.apply_env_pair(keys[i], v) } }
     cfg
 }
 
 test "agy_cli smoke" {
-    assert agy_hooks.hooks_version() == agy_mcp_host.mcp_host_version()
+    assert agy_core.VERSION == "0.1.0"
 }
