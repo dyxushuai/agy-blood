@@ -13,7 +13,7 @@ TMP=""
 
 usage() {
     cat <<'EOF'
-Install prebuilt agy-blood binary and Antigravity plugin for Linux x86_64.
+Install prebuilt agy-blood binary and Antigravity plugin for Linux x86_64 and macOS arm64.
 Usage: install.sh [options]
   --version vX.Y.Z        Release tag to install (default: latest GitHub release)
   --prefix DIR            Binary destination directory (default: ~/.local/bin)
@@ -32,7 +32,7 @@ cleanup() {
 
 print_source_guidance() {
     cat >&2 <<EOF
-Prebuilt binaries are published only for Linux x86_64.
+Prebuilt binaries are published for Linux x86_64 and macOS arm64 (Apple Silicon).
 To build from source with Blood 0.0.23:
   git clone https://github.com/${REPO}.git && cd agy-blood
   export PATH="\$HOME/.blood/bin:\$PATH"
@@ -70,6 +70,17 @@ validate_archive_members() {
     # Reject symlinks/hardlinks/devices/fifos via verbose listing.
     if tar -tvzf "${archive_path}" | awk 'substr($1,1,1) !~ /^[-d]$/ { print; found=1 } END { exit(found ? 0 : 1) }'; then
         echo "error: archive contains non-regular member" >&2
+        exit 1
+    fi
+}
+
+verify_sha256() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum -c -
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 -c -
+    else
+        echo "error: neither sha256sum nor shasum is available" >&2
         exit 1
     fi
 }
@@ -123,16 +134,20 @@ fi
 
 OS="$(uname -s)"
 ARCH="$(uname -m)"
-if [ "${OS}" != "Linux" ] || [ "${ARCH}" != "x86_64" ]; then
-    echo "error: unsupported platform: ${OS} ${ARCH}" >&2
-    print_source_guidance
-    exit 1
-fi
+case "${OS} ${ARCH}" in
+    "Linux x86_64") PLATFORM="linux-x86_64" ;;
+    "Darwin arm64") PLATFORM="macos-arm64" ;;
+    *)
+        echo "error: unsupported platform: ${OS} ${ARCH}" >&2
+        print_source_guidance
+        exit 1
+        ;;
+esac
 
 [ -n "${VERSION}" ] || VERSION="$(fetch_latest_version)"
 validate_version "${VERSION}"
 
-TARBALL="agy-blood-${VERSION}-linux-x86_64.tar.gz"
+TARBALL="agy-blood-${VERSION}-${PLATFORM}.tar.gz"
 BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
 TARBALL_URL="${BASE_URL}/${TARBALL}"
 SUMS_URL="${BASE_URL}/SHA256SUMS.txt"
@@ -162,7 +177,7 @@ if [ -z "${SUM_LINE}" ]; then
     echo "error: checksum entry for ${TARBALL} missing from SHA256SUMS.txt" >&2
     exit 1
 fi
-(cd "${TMP}" && printf '%s\n' "${SUM_LINE}" | sha256sum -c -)
+(cd "${TMP}" && printf '%s\n' "${SUM_LINE}" | verify_sha256)
 
 validate_archive_members "${TMP}/${TARBALL}"
 tar -xzf "${TMP}/${TARBALL}" -C "${TMP}"

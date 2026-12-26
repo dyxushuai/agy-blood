@@ -7,20 +7,19 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Optional release tag (for example v0.1.0); defaults to github.ref_name'
+        description: 'Optional release tag (for example v0.1.1); defaults to github.ref_name'
         required: false
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
+  resolve:
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-
       - name: Resolve release tag
         id: meta
         env:
@@ -44,11 +43,36 @@ jobs:
           esac
           echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
 
-      - name: Install system toolchain dependencies
+  build:
+    needs: resolve
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x86_64
+            os: ubuntu-latest
+            blood_sha: 22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a
+          - platform: macos-arm64
+            os: macos-15
+            blood_sha: f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Verify host architecture and install toolchain dependencies
+        env:
+          PLATFORM: ${{ matrix.platform }}
         run: |
-          if ! command -v clang >/dev/null 2>&1 || ! command -v ld.lld >/dev/null 2>&1 || ! command -v rg >/dev/null 2>&1; then
-            sudo apt-get update -qq
-            sudo apt-get install -yqq --no-install-recommends clang lld ripgrep
+          set -euo pipefail
+          if [ "${PLATFORM}" = "macos-arm64" ]; then
+            test "$(uname -sm)" = "Darwin arm64"
+            command -v rg >/dev/null 2>&1 || brew install ripgrep
+          else
+            if ! command -v clang >/dev/null 2>&1 || ! command -v ld.lld >/dev/null 2>&1 || ! command -v rg >/dev/null 2>&1; then
+              sudo apt-get update -qq
+              sudo apt-get install -yqq --no-install-recommends clang lld ripgrep
+            fi
           fi
 
       - name: Set up Python
@@ -60,17 +84,20 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: ~/.blood/toolchains/v0.0.23
-          key: blood-0.0.23-linux-x86_64-22bc7b489660
+          key: blood-0.0.23-${{ matrix.platform }}-${{ matrix.blood_sha }}
 
       - name: Cache Blood package store
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: ~/.cache/blood
-          key: blood-cache-${{ runner.os }}-${{ hashFiles('workspace.blood', 'package.lock') }}
+          key: blood-cache-${{ matrix.platform }}-${{ hashFiles('workspace.blood', 'package.lock') }}
           restore-keys: |
-            blood-cache-${{ runner.os }}-
+            blood-cache-${{ matrix.platform }}-
 
       - name: Install Blood 0.0.23
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          BLOOD_SHA: ${{ matrix.blood_sha }}
         run: |
           set -euo pipefail
           BLOOD_VER="0.0.23"
@@ -80,8 +107,12 @@ jobs:
             ARCHIVE="$(mktemp)"
             TMP_DIR="$(mktemp -d)"
             trap 'rm -f "${ARCHIVE}"; rm -rf "${TMP_DIR}"' EXIT
-            curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VER}/blood-${BLOOD_VER}-linux-x86_64.tar.gz" -o "${ARCHIVE}"
-            echo "22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a  ${ARCHIVE}" | sha256sum -c -
+            curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VER}/blood-${BLOOD_VER}-${PLATFORM}.tar.gz" -o "${ARCHIVE}"
+            if command -v sha256sum >/dev/null 2>&1; then
+              echo "${BLOOD_SHA}  ${ARCHIVE}" | sha256sum -c -
+            else
+              echo "${BLOOD_SHA}  ${ARCHIVE}" | shasum -a 256 -c -
+            fi
             tar -xzf "${ARCHIVE}" -C "${TMP_DIR}"
             SRC_DIR="${TMP_DIR}"
             if [ ! -x "${SRC_DIR}/blood" ]; then
@@ -108,8 +139,17 @@ jobs:
         run: python3 scripts/build_llms_txt.py --check
 
       - name: Build release binary (LTO full)
+        env:
+          PLATFORM: ${{ matrix.platform }}
         run: |
+          set -euo pipefail
           blood build --release --lto full agy_cli.main -o target/agy-blood
+          if [ "${PLATFORM}" = "macos-arm64" ]; then
+            strip -x target/agy-blood
+            codesign --force --sign - --timestamp=none target/agy-blood
+            codesign --verify --verbose=2 target/agy-blood
+            otool -L target/agy-blood
+          fi
           ls -lh target/agy-blood
 
       - name: Run 8x5 concurrent SQLite WAL stress test
@@ -122,21 +162,24 @@ jobs:
           ./target/agy-blood install --target "$TMP_ROOT/plugin" --repo-root "$PWD"
           python3 scripts/dogfood-e2e.py --plugin-dir "$TMP_ROOT/plugin" --suite c
 
-      - name: Package archive, checksums, and smoke-test tarball
+      - name: Package archive and smoke-test tarball
         env:
-          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
+          PLATFORM: ${{ matrix.platform }}
         run: |
           set -euo pipefail
-          TARBALL="agy-blood-${RELEASE_TAG}-linux-x86_64.tar.gz"
+          TARBALL="agy-blood-${RELEASE_TAG}-${PLATFORM}.tar.gz"
           rm -rf dist
           mkdir -p dist/pkg
           cp target/agy-blood LICENSE README.md dist/pkg/
           cp -R plugin-assets dist/pkg/plugin-assets
           chmod 0755 dist/pkg/agy-blood
-          tar -C dist/pkg -czf "dist/${TARBALL}" agy-blood plugin-assets LICENSE README.md
-          (cd dist && sha256sum "${TARBALL}" > SHA256SUMS.txt)
+          if [ "${PLATFORM}" = "macos-arm64" ]; then
+            COPYFILE_DISABLE=1 tar --no-xattrs -C dist/pkg -czf "dist/${TARBALL}" agy-blood plugin-assets LICENSE README.md
+          else
+            tar -C dist/pkg -czf "dist/${TARBALL}" agy-blood plugin-assets LICENSE README.md
+          fi
           rm -rf dist/pkg
-          cat dist/SHA256SUMS.txt
 
           SMOKE="$(mktemp -d)"
           trap 'rm -rf "$SMOKE"' EXIT
@@ -145,14 +188,45 @@ jobs:
           "$SMOKE/agy-blood" install --target "$SMOKE/plugin" --repo-root "$SMOKE"
           "$SMOKE/plugin/bin/agy-blood" doctor --target "$SMOKE/plugin"
 
+      - name: Upload platform tarball artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tarball-${{ matrix.platform }}
+          path: dist/agy-blood-${{ needs.resolve.outputs.tag }}-${{ matrix.platform }}.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: [resolve, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release tarballs
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate unified SHA256SUMS.txt
+        env:
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          L="agy-blood-${RELEASE_TAG}-linux-x86_64.tar.gz"
+          M="agy-blood-${RELEASE_TAG}-macos-arm64.tar.gz"
+          test -f "dist/${L}" && test -f "dist/${M}"
+          (cd dist && sha256sum "${L}" "${M}" > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
         run: |
           set -euo pipefail
-          TARBALL="agy-blood-${RELEASE_TAG}-linux-x86_64.tar.gz"
+          L="agy-blood-${RELEASE_TAG}-linux-x86_64.tar.gz"
+          M="agy-blood-${RELEASE_TAG}-macos-arm64.tar.gz"
           if ! gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
             gh release create "${RELEASE_TAG}" --title "agy-blood ${RELEASE_TAG}" --target "${GITHUB_SHA}" --generate-notes
           fi
-          gh release upload "${RELEASE_TAG}" "dist/${TARBALL}" dist/SHA256SUMS.txt --clobber
+          gh release upload "${RELEASE_TAG}" "dist/${L}" "dist/${M}" dist/SHA256SUMS.txt --clobber

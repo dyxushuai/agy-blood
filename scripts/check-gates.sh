@@ -8,7 +8,7 @@ cd "$ROOT"
 echo "[gate] 1/6 checking line cap (<= 720 lines) on non-test .blood files"
 BAD_LOC=0
 while IFS= read -r -d '' f; do
-  lines=$(wc -l < "$f")
+  lines=$(wc -l < "$f" | tr -d ' ')
   if [ "$lines" -gt 720 ]; then
     echo "FAIL: $f has $lines lines (max 720)"
     BAD_LOC=1
