@@ -1,13 +1,13 @@
 ---
-name: agy-dart
+name: agy-blood
 description: Batch code work, filter logs, search indexed docs and diagnose context or cache usage.
 ---
 
-# agy-dart (agy-blood native runtime)
+# agy-blood
 
 ## Search, read, edit and verify
 
-In Antigravity, pass `cwd` + `toolSummary` on exposed `mcp_agy-dart_fast_*` tools (`fast-eager`), or `ServerName: "agy-dart_fast"` + `cwd` via `call_mcp_tool` (`lazy`; switch via `agy-blood install --replace --tool-loading lazy` and restart).
+In Antigravity, pass `cwd` + `toolSummary` on exposed `mcp_agy-blood_fast_*` tools (`fast-eager`), or `ServerName: "agy-blood_fast"` + `cwd` via `call_mcp_tool` (`lazy`; switch via `agy-blood install --replace --tool-loading lazy` and restart).
 
 | Tool | Common arguments |
 | --- | --- |
@@ -16,13 +16,13 @@ In Antigravity, pass `cwd` + `toolSummary` on exposed `mcp_agy-dart_fast_*` tool
 | `apply_edits` | `edits: [{path, hunks: [{target, replacement}]}]` or `create`; `dryRun` (preview), `verify` (post-write check), `bestEffort` (only if partial commits OK). |
 | `run_checks` | `commands: [{name, command, cwd?, timeoutSec?}]`; `>60s`/async (`WaitMsBeforeAsync <= 2000`, `IsDaemon: true`) -> native `run_command` + `manage_task`. |
 
-`agy-dart_fast` inline cap is `<=8.8 KB` UTF-8: oversized `maxChars` (`<=8800`) and `apply_edits.maxVerifyChars` (`<=7500`) soft-clamp instead of rejecting.
+`agy-blood_fast` inline cap is `<=8.8 KB` UTF-8: oversized `maxChars` (`<=8800`) and `apply_edits.maxVerifyChars` (`<=7500`) soft-clamp instead of rejecting.
 
 Read guard: 45 KiB source, 128 KiB patches, 16 KB noisy/minified (soft mode: 1 retry; prefer ranged reads).
 
 ## Filter large output
 
-`agy-dart_context` `ctx_execute`: pass `intent` first; inline `code` (`<=5` lines/~400 chars) supports `javascript`/`nodejs`, `python`, `shell`, `powershell` (when `pwsh` is installed). Pass longer scripts via `file` + `args` from `<Artifact Directory Path>/scratch/...` (or OS temp). Foreground commands filter to `<=8.8 KB` inline (exit code + redacted summary; oversized output indexed for `ctx_search`).
+`agy-blood_context` `ctx_execute`: pass `intent` first; inline `code` (`<=5` lines/~400 chars) supports `javascript`/`nodejs`, `python`, `shell`, `powershell` (when `pwsh` is installed). Pass longer scripts via `file` + `args` from `<Artifact Directory Path>/scratch/...` (or OS temp). Foreground commands filter to `<=8.8 KB` inline (exit code + redacted summary; oversized output indexed for `ctx_search`).
 
 ## Indexed retrieval and recovery
 
@@ -30,7 +30,7 @@ Index docs/dirs/URLs via `ctx_index({path|url|content, glob?, maxFiles?, label})
 
 ## Diagnostics & Config
 
-- Health check: `~/.gemini/config/plugins/agy-dart/bin/agy-blood doctor` (verifies binary, all 3 manifests, DB `integrity_check`, and WAL size).
+- Health check: `~/.gemini/config/plugins/agy-blood/bin/agy-blood doctor` (verifies binary, all 3 manifests, DB `integrity_check`, and WAL size).
 - KV-cache & safety audits: `agy-blood audit cache [transcript.jsonl]` and `agy-blood audit safety` (auto-discovers recent `~/.gemini/antigravity-cli/log/cli-*.log` tails).
 - In-session diagnostics: `ctx_doctor`, `ctx_stats` (`reset: true` purges session), `ctx_purge({scope: "stale", olderThanDays: 14, vacuum: true})`.
-- Config lookup (when `AGY_DART_CONFIG_PATH` is unset): `~/.agy-blood/config.json`, falling back to `~/.agy-dart/config.json`. DB defaults to `~/.agy-blood/context.db`. Env vars override file settings.
+- Config lookup (when `AGY_BLOOD_CONFIG_PATH` is unset): `~/.agy-blood/config.json`. DB defaults to `~/.agy-blood/context.db`. Env vars (`AGY_BLOOD_*`) override file settings.

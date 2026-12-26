@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Zero-dependency streaming JSONL/log error summarizer for agy-dart `ctx_execute`.
+"""Zero-dependency streaming JSONL/log error summarizer for agy-blood `ctx_execute`.
 
 Usage (via ctx_execute `file` + `args`, or directly from CLI):
   python ctx_trace_summary.py <trace.jsonl|app.log> [--top 10] [--max-bytes 8000]
 
 Streams arbitrarily large files line by line, aggregates error/warning signatures
-by frequency, and caps UTF-8 output safely within agy-dart's <= 8.8 KB inline budget.
+by frequency, and caps UTF-8 output safely within agy-blood's <= 8.8 KB inline budget.
 """
 
 from collections import Counter

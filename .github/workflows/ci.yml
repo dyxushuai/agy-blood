@@ -162,10 +162,10 @@ jobs:
           python-version: '3.12'
       - uses: astral-sh/setup-uv@v5
 
-      - name: Compile-check, lint Python scripts, and validate LLMEO artifacts
+      - name: Syntax-check, lint Python scripts, and validate LLMEO artifacts
         run: |
-          python3 -m py_compile scripts/*.py plugin-assets/skills/agy-dart/examples/ctx_trace_summary.py
-          uvx ruff check --select E9,F,B scripts plugin-assets/skills/agy-dart/examples/ctx_trace_summary.py
+          python3 -B -c "import ast, pathlib, sys; [ast.parse(pathlib.Path(p).read_text(encoding='utf-8'), filename=p) for p in sys.argv[1:]]" scripts/*.py plugin-assets/skills/agy-blood/examples/ctx_trace_summary.py
+          uvx ruff check --select E9,F,B scripts plugin-assets/skills/agy-blood/examples/ctx_trace_summary.py
           python3 scripts/build_llms_txt.py --check
 
   ci-pass:

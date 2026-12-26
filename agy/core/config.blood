@@ -106,21 +106,21 @@ pub fn Config.apply_json(mut cfg: Config, json_text: str) {
 
 pub fn Config.apply_env_pair(mut cfg: Config, key: str, value: str) {
     let v = value.trim()
-    if (key == "AGY_BLOOD_DB_PATH" || key == "AGY_DART_DB_PATH") && !v.is_empty() { cfg.db_path = v.clone() }
-    else if (key == "AGY_DART_DEFAULT_CWD" || key == "AGY_BLOOD_DEFAULT_CWD") && !v.is_empty() { cfg.default_cwd = v.clone() }
-    else if key == "AGY_DART_READ_HOOK" && parse_bool_flag(v) is .Some(b) { cfg.read_hook = b }
-    else if key == "AGY_DART_READ_GUARD_MODE" && parse_read_guard_mode(v) is .Some(m) { cfg.read_guard_mode = m }
-    else if key == "AGY_DART_READ_DEDUP" && parse_bool_flag(v) is .Some(b) { cfg.read_dedup = b }
-    else if key == "AGY_DART_DIFF_READ" && parse_bool_flag(v) is .Some(b) { cfg.diff_read = b }
-    else if key == "AGY_DART_CLI_FILTER" && parse_bool_flag(v) is .Some(b) { cfg.cli_filter = b }
-    else if (key == "AGY_DART_NO_CLI_FILTER" || key == "AGY_DART_DISABLE_CLI_FILTER") && parse_bool_flag(v) is .Some(b) { cfg.cli_filter = !b }
-    else if key == "AGY_DART_SECRET_REDACTION" && parse_bool_flag(v) is .Some(b) { cfg.secret_redaction = b }
-    else if key == "AGY_DART_SENSITIVE_FILE_GUARD" && parse_sensitive_guard_mode(v) is .Some(m) { cfg.sensitive_file_guard = m }
-    else if key == "AGY_DART_ALLOW_PRIVATE_URLS" && parse_bool_flag(v) is .Some(b) { cfg.allow_private_urls = b }
-    else if key == "AGY_DART_MAX_READ_BYTES" { let p: Option<u64> = try { std.num.parse_u64(v)? }; if p is .Some(n) && n >= 1024u64 { cfg.max_read_bytes = n } }
-    else if key == "AGY_DART_EXEC_TIMEOUT_MS" { let p: Option<u64> = try { std.num.parse_u64(v)? }; if p is .Some(n) && n >= 1000u64 { cfg.exec_timeout_ms = n } }
-    else if key == "AGY_DART_POST_COMPACT_AUTO_INJECT" && parse_bool_flag(v) is .Some(b) { cfg.post_compact_auto_inject = b }
-    else if key == "AGY_DART_TOOL_LOADING" && parse_tool_loading_mode(v) is .Some(m) { cfg.tool_loading = m }
+    if key == "AGY_BLOOD_DB_PATH" && !v.is_empty() { cfg.db_path = v.clone() }
+    else if key == "AGY_BLOOD_DEFAULT_CWD" && !v.is_empty() { cfg.default_cwd = v.clone() }
+    else if key == "AGY_BLOOD_READ_HOOK" && parse_bool_flag(v) is .Some(b) { cfg.read_hook = b }
+    else if key == "AGY_BLOOD_READ_GUARD_MODE" && parse_read_guard_mode(v) is .Some(m) { cfg.read_guard_mode = m }
+    else if key == "AGY_BLOOD_READ_DEDUP" && parse_bool_flag(v) is .Some(b) { cfg.read_dedup = b }
+    else if key == "AGY_BLOOD_DIFF_READ" && parse_bool_flag(v) is .Some(b) { cfg.diff_read = b }
+    else if key == "AGY_BLOOD_CLI_FILTER" && parse_bool_flag(v) is .Some(b) { cfg.cli_filter = b }
+    else if (key == "AGY_BLOOD_NO_CLI_FILTER" || key == "AGY_BLOOD_DISABLE_CLI_FILTER") && parse_bool_flag(v) is .Some(b) { cfg.cli_filter = !b }
+    else if key == "AGY_BLOOD_SECRET_REDACTION" && parse_bool_flag(v) is .Some(b) { cfg.secret_redaction = b }
+    else if key == "AGY_BLOOD_SENSITIVE_FILE_GUARD" && parse_sensitive_guard_mode(v) is .Some(m) { cfg.sensitive_file_guard = m }
+    else if key == "AGY_BLOOD_ALLOW_PRIVATE_URLS" && parse_bool_flag(v) is .Some(b) { cfg.allow_private_urls = b }
+    else if key == "AGY_BLOOD_MAX_READ_BYTES" { let p: Option<u64> = try { std.num.parse_u64(v)? }; if p is .Some(n) && n >= 1024u64 { cfg.max_read_bytes = n } }
+    else if key == "AGY_BLOOD_EXEC_TIMEOUT_MS" { let p: Option<u64> = try { std.num.parse_u64(v)? }; if p is .Some(n) && n >= 1000u64 { cfg.exec_timeout_ms = n } }
+    else if key == "AGY_BLOOD_POST_COMPACT_AUTO_INJECT" && parse_bool_flag(v) is .Some(b) { cfg.post_compact_auto_inject = b }
+    else if key == "AGY_BLOOD_TOOL_LOADING" && parse_tool_loading_mode(v) is .Some(m) { cfg.tool_loading = m }
 }
 pub fn Config.effective_db_path(cfg: Config, home: str) -> str {
     if !cfg.db_path.is_empty() { cfg.db_path.clone() } else { std.path.join(std.path.join(home, ".agy-blood"), "context.db") }

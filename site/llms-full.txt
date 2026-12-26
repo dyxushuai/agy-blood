@@ -13,9 +13,9 @@
 [![MCP: 12 tools + 5 hooks](https://img.shields.io/badge/MCP-12%20tools%20%2B%205%20hooks-0ea5e9.svg)](docs/cli-and-mcp.md)
 [![Blood: 0.0.23](https://img.shields.io/badge/Blood-0.0.23-334155.svg)](https://github.com/anomalyco/blood)
 
-`agy-blood` is a native [Blood](https://github.com/anomalyco/blood) (`0.0.23`) rewrite of the core runtime of [agy-dart](https://github.com/zou172866/Antigravity-agy-dart) for Google Antigravity. It compiles to one `9.7 MiB` multicall binary with zero Node.js runtime dependency, zero custom C FFI, and `caps: []` in `agy.core`.
+`agy-blood` is a self-contained native [Blood](https://github.com/anomalyco/blood) (`0.0.23`) MCP server, lifecycle-hook runtime, and audit CLI for Google Antigravity, Claude Code, Codex CLI, and Pi. It compiles to one `9.7 MiB` multicall binary with zero Node.js runtime dependency, zero custom C FFI, and `caps: []` in `agy.core`.
 
-All runtime state stays in `~/.agy-blood/context.db` (`PRAGMA wal_autocheckpoint = 200` with passive checkpointing), leaving Node `agy-dart`'s `~/.agy-dart/context.db` untouched. `agy-blood` exposes `12` stdio MCP tools, `5` lifecycle hooks, `cli-filter`, Antigravity `1.6.4` cache and safety audits, and staged plugin installation.
+All runtime state, configuration, and backups stay self-contained under `~/.agy-blood/` (`~/.agy-blood/context.db` with `PRAGMA wal_autocheckpoint = 200` and passive checkpointing, `~/.agy-blood/config.json`, and `~/.agy-blood/backups/`). `agy-blood` exposes `12` stdio MCP tools, `5` lifecycle hooks, `cli-filter`, Antigravity `1.6.4` cache and safety audits, and staged plugin installation (`install` auto-discovers `plugin-assets/` next to the binary or repo root).
 
 ```mermaid
 flowchart LR
@@ -32,8 +32,8 @@ Keep search, indexed context, and lifecycle hooks separated behind clear capabil
 
 | Surface | Entry point | Scope | Purpose |
 | --- | --- | --- | --- |
-| `agy-dart_fast` | `agy-blood mcp fast` | `4` stdio MCP tools | `batch_search`, `read_slices`, atomic `apply_edits`, and concurrent `run_checks` (`<= 8.8 KB` inline cap). |
-| `agy-dart_context` | `agy-blood mcp context` | `8` stdio MCP tools | `ctx_execute`, `ctx_batch`, `ctx_index`, `ctx_search` (FTS5 + BM25 + CJK RRF), `ctx_resume`, `ctx_stats`, `ctx_doctor`, `ctx_purge`. |
+| `agy-blood_fast` | `agy-blood mcp fast` | `4` stdio MCP tools | `batch_search`, `read_slices`, atomic `apply_edits`, and concurrent `run_checks` (`<= 8.8 KB` inline cap). |
+| `agy-blood_context` | `agy-blood mcp context` | `8` stdio MCP tools | `ctx_execute`, `ctx_batch`, `ctx_index`, `ctx_search` (FTS5 + BM25 + CJK RRF), `ctx_resume`, `ctx_stats`, `ctx_doctor`, `ctx_purge`. |
 | Hooks and CLI | `agy-blood hook\|audit\|install` | `5` hooks + CLI | `SessionStart`, `PreToolUse`, `PostToolUse`, `PreInvocation`, `Stop`, `cli-filter`, `audit cache`, `audit safety`, and staged `install`/`doctor`/`uninstall`. |
 
 ## Quickstart
@@ -46,7 +46,7 @@ In five steps you will build `agy-blood`, install it with a backup, validate the
 curl -fsSL https://raw.githubusercontent.com/dyxushuai/agy-blood/main/scripts/install.sh | sh
 ```
 
-	Pass `--version v0.1.1`, `--prefix DIR`, `--target DIR`, `--tool-loading lazy`, `--binary-only`, or `--dry-run` via `sh -s -- ...`. To build from source with Blood `0.0.23`, `clang`, `ld.lld` (Linux), and `ripgrep` instead:
+	Pass `--version v0.2.0`, `--prefix DIR`, `--target DIR`, `--tool-loading lazy`, `--binary-only`, or `--dry-run` via `sh -s -- ...`. To build from source with Blood `0.0.23`, `clang`, `ld.lld` (Linux), and `ripgrep` instead:
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
@@ -60,18 +60,18 @@ blood build --release --lto full agy_cli.main -o target/agy-blood
 
 ```sh
 ./target/agy-blood install --replace \
-  --target ~/.gemini/config/plugins/agy-dart \
-  --backup-dir ~/.agy-dart/backups/plugin-prev-$(date +%Y%m%d-%H%M%S) \
+  --target ~/.gemini/config/plugins/agy-blood \
+  --backup-dir ~/.agy-blood/backups/plugin-prev-$(date +%Y%m%d-%H%M%S) \
   --repo-root "$(pwd)"
 ```
 
-	You should see `Installed agy-blood plugin to .../plugins/agy-dart`.
+	You should see `Installed agy-blood plugin to .../plugins/agy-blood`.
 
 3. Verify manifests, database integrity, and WAL size:
 
 ```sh
-~/.gemini/config/plugins/agy-dart/bin/agy-blood doctor
-agy plugin validate ~/.gemini/config/plugins/agy-dart --strict --json
+~/.gemini/config/plugins/agy-blood/bin/agy-blood doctor
+agy plugin validate ~/.gemini/config/plugins/agy-blood --strict --json
 ```
 
 	`doctor` reports `manifests: ok` and `db (...): ok (... wal=...)`; `agy plugin validate` prints `"findings": []`.
@@ -79,8 +79,8 @@ agy plugin validate ~/.gemini/config/plugins/agy-dart --strict --json
 4. Inspect Antigravity `1.6.4` KV-cache and safety logs:
 
 ```sh
-~/.gemini/config/plugins/agy-dart/bin/agy-blood audit cache
-~/.gemini/config/plugins/agy-dart/bin/agy-blood audit safety
+~/.gemini/config/plugins/agy-blood/bin/agy-blood audit cache
+~/.gemini/config/plugins/agy-blood/bin/agy-blood audit safety
 ```
 
 	`audit cache` reads disjoint and inclusive token schemas from the newest `transcript.jsonl`; `audit safety` scans bounded `256 KiB` tails across recent `cli-*.log` files.
@@ -89,8 +89,8 @@ agy plugin validate ~/.gemini/config/plugins/agy-dart --strict --json
 
 ```sh
 ./target/agy-blood uninstall \
-  --target ~/.gemini/config/plugins/agy-dart \
-  --restore-backup ~/.agy-dart/backups/plugin-prev-<timestamp>
+  --target ~/.gemini/config/plugins/agy-blood \
+  --restore-backup ~/.agy-blood/backups/plugin-prev-<timestamp>
 ```
 
 	`uninstall` restores the backup directory atomically after checking `plugin.json`.
@@ -113,7 +113,7 @@ Cold hooks hit the Linux `fork+execve` floor (`~1.0-1.2 ms`). `ctx_index` lags C
 
 ## How agy-blood compares
 
-| Dimension | `agy-blood` (`0.1.1`) | Node `agy-dart` v1.22.13 | Antigravity without plugin |
+| Dimension | `agy-blood` (`0.2.0`) | Node `agy-dart` v1.22.13 | Antigravity without plugin |
 | --- | --- | --- | --- |
 | Runtime dependency | None (`9.7 MiB` binary) | Node.js runtime | None |
 | Custom C FFI | None (`pkg/diff` allowlist) | `node:sqlite` C binding | Not applicable |
@@ -182,9 +182,9 @@ See [README](../README.md), [CLI and MCP reference](cli-and-mcp.md), [Comparison
 
 # CLI, MCP, and configuration reference
 
-This reference lists every MCP tool, hook subcommand, CLI command, and environment variable implemented by `agy-blood` `0.1.1`.
+This reference lists every MCP tool, hook subcommand, CLI command, and environment variable implemented by `agy-blood` `0.2.0`.
 
-## `agy-dart_fast` MCP server (`4` tools)
+## `agy-blood_fast` MCP server (`4` tools)
 
 Launch directly with `agy-blood mcp fast`. Inline outputs soft-clamp to `8,800` UTF-8 bytes (`maxVerifyChars` soft-clamps to `7,500`).
 
@@ -195,7 +195,7 @@ Launch directly with `agy-blood mcp fast`. Inline outputs soft-clamp to `8,800` 
 | `apply_edits` | `edits` | `cwd`, `dryRun`, `verify`, `maxVerifyChars`, `bestEffort` | Applies multi-file hunks atomically with rollback on write error and optional inline `verify`. |
 | `run_checks` | `commands` | `cwd`, `concurrency`, `timeoutSec`, `outputMode`, `maxChars` | Executes shell commands concurrently and returns redacted, bounded summaries. |
 
-## `agy-dart_context` MCP server (`8` tools)
+## `agy-blood_context` MCP server (`8` tools)
 
 Launch directly with `agy-blood mcp context` (or `agy-blood mcp unified` to expose all 12 tools from one stdio server).
 
@@ -225,27 +225,27 @@ Launch directly with `agy-blood mcp context` (or `agy-blood mcp unified` to expo
 
 ## Configuration and environment variables
 
-When `AGY_DART_CONFIG_PATH` is unset, `agy-blood` reads `~/.agy-blood/config.json` and falls back to `~/.agy-dart/config.json`. Environment variables override JSON file values.
+When `AGY_BLOOD_CONFIG_PATH` is unset, `agy-blood` reads `~/.agy-blood/config.json`. Environment variables override JSON file values. `0.2.0` drops legacy `AGY_DART_*` aliases and `~/.agy-dart/config.json` fallback.
 
 | Variable | Effect |
 | --- | --- |
-| `AGY_DART_CONFIG_PATH` | Explicit JSON config file path. |
-| `AGY_BLOOD_DB_PATH` / `AGY_DART_DB_PATH` | Override SQLite database path (default `~/.agy-blood/context.db`). |
-| `AGY_BLOOD_DEFAULT_CWD` / `AGY_DART_DEFAULT_CWD` | Default workspace directory when `cwd` is omitted. |
-| `AGY_DART_READ_HOOK` | Enable or disable `PreToolUse` read guards. |
-| `AGY_DART_READ_GUARD_MODE` | Set read guard mode (`soft`, `strict`, or `off`). |
-| `AGY_DART_READ_DEDUP` | Enable or disable repeated-read deduplication. |
-| `AGY_DART_DIFF_READ` | Enable or disable diff-based re-read responses. |
-| `AGY_DART_CLI_FILTER` | Enable or disable `cli-filter` rewriting. |
-| `AGY_DART_NO_CLI_FILTER` / `AGY_DART_DISABLE_CLI_FILTER` | Disable `cli-filter` rewriting when true. |
-| `AGY_DART_SECRET_REDACTION` | Enable or disable secret redaction before output and indexing. |
-| `AGY_DART_SENSITIVE_FILE_GUARD` | Set sensitive file guard mode. |
-| `AGY_DART_ALLOW_PRIVATE_URLS` | Allow loopback and private-network URLs in `ctx_index` when true (default `false`). |
-| `AGY_DART_MAX_READ_BYTES` | Override max unguarded read size (minimum `1024`). |
-| `AGY_DART_EXEC_TIMEOUT_MS` | Override `ctx_execute` timeout in milliseconds (minimum `1000`). |
-| `AGY_DART_POST_COMPACT_AUTO_INJECT` | Enable or disable post-compact anchor injection in `PreInvocation`. |
-| `AGY_DART_TOOL_LOADING` | Switch MCP tool manifest mode (`fast-eager` or `lazy`). |
-| `AGY_DART_HOOK_PROTOCOL` | Force `claude-code` hook bridge output format. |
+| `AGY_BLOOD_CONFIG_PATH` | Explicit JSON config file path. |
+| `AGY_BLOOD_DB_PATH` | Override SQLite database path (default `~/.agy-blood/context.db`). |
+| `AGY_BLOOD_DEFAULT_CWD` | Default workspace directory when `cwd` is omitted. |
+| `AGY_BLOOD_READ_HOOK` | Enable or disable `PreToolUse` read guards. |
+| `AGY_BLOOD_READ_GUARD_MODE` | Set read guard mode (`soft`, `strict`, or `off`). |
+| `AGY_BLOOD_READ_DEDUP` | Enable or disable repeated-read deduplication. |
+| `AGY_BLOOD_DIFF_READ` | Enable or disable diff-based re-read responses. |
+| `AGY_BLOOD_CLI_FILTER` | Enable or disable `cli-filter` rewriting. |
+| `AGY_BLOOD_NO_CLI_FILTER` / `AGY_BLOOD_DISABLE_CLI_FILTER` | Disable `cli-filter` rewriting when true. |
+| `AGY_BLOOD_SECRET_REDACTION` | Enable or disable secret redaction before output and indexing. |
+| `AGY_BLOOD_SENSITIVE_FILE_GUARD` | Set sensitive file guard mode. |
+| `AGY_BLOOD_ALLOW_PRIVATE_URLS` | Allow loopback and private-network URLs in `ctx_index` when true (default `false`). |
+| `AGY_BLOOD_MAX_READ_BYTES` | Override max unguarded read size (minimum `1024`). |
+| `AGY_BLOOD_EXEC_TIMEOUT_MS` | Override `ctx_execute` timeout in milliseconds (minimum `1000`). |
+| `AGY_BLOOD_POST_COMPACT_AUTO_INJECT` | Enable or disable post-compact anchor injection in `PreInvocation`. |
+| `AGY_BLOOD_TOOL_LOADING` | Switch MCP tool manifest mode (`fast-eager` or `lazy`). |
+| `AGY_BLOOD_HOOK_PROTOCOL` | Force `claude-code` hook bridge output format. |
 | `ANTIGRAVITY_WORKSPACE_ROOT`, `ANTIGRAVITY_ROOT_CONVERSATION_ID`, `ANTIGRAVITY_PARENT_CONVERSATION_ID`, `ANTIGRAVITY_CONVERSATION_ID`, `ANTIGRAVITY_SUBAGENT`, `ANTIGRAVITY_SWARM_WORKER` | Host session, workspace, and subagent context inputs. |
 
 ---
@@ -258,7 +258,7 @@ Follow these procedures to install, upgrade, audit, switch tool-loading modes, a
 
 ## Prebuilt install (Linux x86_64 and macOS arm64)
 
-Download, verify SHA-256, install the binary to `~/.local/bin/agy-blood`, and stage-install the Antigravity plugin (backing up any existing directory under `~/.agy-dart/backups/`):
+Download, verify SHA-256, install the binary to `~/.local/bin/agy-blood`, and stage-install the Antigravity plugin (backing up any existing directory under `~/.agy-blood/backups/`):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/dyxushuai/agy-blood/main/scripts/install.sh | sh
@@ -286,8 +286,8 @@ blood build --release --lto full agy_cli.main -o target/agy-blood
 
 ```sh
 ./target/agy-blood install --replace \
-  --target ~/.gemini/config/plugins/agy-dart \
-  --backup-dir ~/.agy-dart/backups/plugin-prev-$(date +%Y%m%d-%H%M%S) \
+  --target ~/.gemini/config/plugins/agy-blood \
+  --backup-dir ~/.agy-blood/backups/plugin-prev-$(date +%Y%m%d-%H%M%S) \
   --repo-root "$(pwd)"
 ```
 
@@ -296,32 +296,32 @@ blood build --release --lto full agy_cli.main -o target/agy-blood
 3. Verify the installed plugin:
 
 ```sh
-~/.gemini/config/plugins/agy-dart/bin/agy-blood doctor
-agy plugin validate ~/.gemini/config/plugins/agy-dart --strict --json
+~/.gemini/config/plugins/agy-blood/bin/agy-blood doctor
+agy plugin validate ~/.gemini/config/plugins/agy-blood --strict --json
 ```
 
 	Confirm `manifests: ok`, `db (...): ok (... wal=...)`, and `"findings": []`. Restart open `agy` sessions so updated `SKILL.md` and MCP manifests load cleanly.
 
 ## Switch MCP tool loading mode
 
-Pass `--tool-loading lazy` (or set `AGY_DART_TOOL_LOADING=lazy`) during install to keep `agy-dart_fast` tools behind `call_mcp_tool` instead of eager top-level tools:
+Pass `--tool-loading lazy` (or set `AGY_BLOOD_TOOL_LOADING=lazy`) during install to keep `agy-blood_fast` tools behind `call_mcp_tool` instead of eager top-level tools:
 
 ```sh
 ./target/agy-blood install --replace \
   --tool-loading lazy \
-  --target ~/.gemini/config/plugins/agy-dart \
-  --backup-dir ~/.agy-dart/backups/plugin-prev-$(date +%Y%m%d-%H%M%S) \
+  --target ~/.gemini/config/plugins/agy-blood \
+  --backup-dir ~/.agy-blood/backups/plugin-prev-$(date +%Y%m%d-%H%M%S) \
   --repo-root "$(pwd)"
 ```
 
-Use `--tool-loading fast-eager` to restore direct `mcp_agy-dart_fast_*` tools.
+Use `--tool-loading fast-eager` to restore direct `mcp_agy-blood_fast_*` tools.
 
 ## Roll back to a saved backup
 
 ```sh
 ./target/agy-blood uninstall \
-  --target ~/.gemini/config/plugins/agy-dart \
-  --restore-backup ~/.agy-dart/backups/plugin-prev-<timestamp>
+  --target ~/.gemini/config/plugins/agy-blood \
+  --restore-backup ~/.agy-blood/backups/plugin-prev-<timestamp>
 ```
 
 The command verifies `plugin.json` inside the backup and refuses to remove directories that do not belong to `agy-blood`.
@@ -352,7 +352,7 @@ This page compares `agy-blood` with the Node.js `agy-dart` v1.22.13 runtime and 
 
 ## Side-by-side comparison
 
-| Dimension | `agy-blood` (`0.1.1`) | Node `agy-dart` v1.22.13 | Antigravity without plugin |
+| Dimension | `agy-blood` (`0.2.0`) | Node `agy-dart` v1.22.13 | Antigravity without plugin |
 | --- | --- | --- | --- |
 | Runtime dependency | None (single `9.7 MiB` binary) | Node.js runtime | None |
 | Custom C FFI | None (`pkg/diff` allowlisted callbacks only) | Native C `node:sqlite` binding | Not applicable |
@@ -409,39 +409,39 @@ Do not choose `agy-blood` if you depend on any of these items:
 
 # Frequently asked questions
 
-These concise answers explain what `agy-blood` provides, how it stays isolated from Node `agy-dart`, and where its technical limits lie.
+These concise answers explain what `agy-blood` provides, where it keeps state, and where its technical limits lie.
 
 ## What is agy-blood?
 
-`agy-blood` is a native Blood (`0.0.23`) rewrite of the core runtime of `agy-dart` for Google Antigravity. It compiles to one `9.7 MiB` multicall binary providing `12` stdio MCP tools (`4` fast and `8` context), `5` lifecycle hooks plus `cli-filter`, SQLite WAL storage with FTS5 and CJK trigram search, and Antigravity `1.6.4` cache and safety audits.
+`agy-blood` is a self-contained native Blood (`0.0.23`) MCP server, lifecycle-hook runtime, and audit CLI for Google Antigravity, Claude Code, Codex CLI, and Pi. It compiles to one `9.7 MiB` multicall binary providing `12` stdio MCP tools (`4` fast and `8` context), `5` lifecycle hooks plus `cli-filter`, SQLite WAL storage with FTS5 and CJK trigram search, and Antigravity `1.6.4` cache and safety audits.
 
 ## Does agy-blood require Node.js or custom C FFI?
 
 No. The compiled binary runs with zero Node.js runtime dependency and zero custom C FFI. The only FFI entry in `package.lock` is `pkg/diff` with `10` explicit allowlisted callbacks.
 
-## Will installing agy-blood overwrite my existing agy-dart database?
+## Where does agy-blood store state and configuration?
 
-No. `agy-blood` defaults to `~/.agy-blood/context.db` and leaves Node `agy-dart`'s `~/.agy-dart/context.db` untouched. When `AGY_DART_CONFIG_PATH` is unset, it reads `~/.agy-blood/config.json` and falls back to `~/.agy-dart/config.json`.
+Everything stays self-contained under `~/.agy-blood/`: database at `~/.agy-blood/context.db`, config at `~/.agy-blood/config.json`, and installer backups under `~/.agy-blood/backups/`. Set `AGY_BLOOD_CONFIG_PATH` or `AGY_BLOOD_DB_PATH` to override paths.
 
 ## How do I roll back safely if something breaks?
 
-Run `./target/agy-blood uninstall --target ~/.gemini/config/plugins/agy-dart --restore-backup <backup-dir>`. The installer stages and validates the binary and all 3 JSON manifests inside `${target}.agy-install-stage` before moving the existing plugin into `--backup-dir`.
+Run `./target/agy-blood uninstall --target ~/.gemini/config/plugins/agy-blood --restore-backup <backup-dir>`. The installer stages and validates the binary and all 3 JSON manifests inside `${target}.agy-install-stage` before moving the existing plugin into `--backup-dir`.
 
 ## Why do cold hooks stop around 1.2 ms?
 
 Linux `fork+execve` adds a `~1.0-1.2 ms` process-spawn floor per one-shot hook invocation. Going below one millisecond would require a persistent daemon instead of spawning the CLI on each hook event.
 
-## Why is ctx_index slower than Node agy-dart on 89 KiB documents?
+## Why is ctx_index slower than C SQLite on 89 KiB documents?
 
-Node `agy-dart` uses SQLite's C `node:sqlite` binding with native trigram tokenization. Because `pkg/bsqlite` lacks `tokenize='trigram'`, `agy-blood` maintains `chunk_trigrams` in pure Blood using 16-row batched prepared statements (`11.88 ms` vs `6.22 ms`).
+SQLite's C `node:sqlite` binding uses native trigram tokenization. Because `pkg/bsqlite` lacks `tokenize='trigram'`, `agy-blood` maintains `chunk_trigrams` in pure Blood using 16-row batched prepared statements (`11.88 ms` vs `6.22 ms`).
 
 ## What did formal verification and property testing catch?
 
 `everystate 0.4.13` checks 4 TLA+ specifications (`EXIT=0`) and 5 negative-control mutants (`EXIT=12`). Modeling uncovered and fixed 4 real defects: a 3-strike read-guard lockout when `bypass_armed` fell through, concurrent `PreInvocation` double-anchor races (fixed via transactional `Store.cas_meta`), cross-session same-ms `source_id` collisions, and non-staged plugin replacement crashes. Sixteen seeded property suites (`64` seeds each, `1,024` cases) guard those invariants continuously.
 
-## Which upstream agy-dart features are intentionally omitted?
+## What is intentionally out of scope for agy-blood?
 
-`agy-blood` omits the Sidecar web dashboard GUI, macOS and Windows Dynamic Island popouts, Stall Watchdog, and Memory Bank distillation. See [How agy-blood compares](comparison.md) for tradeoffs.
+`agy-blood` does not include a Sidecar web dashboard GUI, macOS and Windows Dynamic Island popouts, Stall Watchdog, or Memory Bank distillation. See [How agy-blood compares](comparison.md) for tradeoffs.
 
 ---
 
@@ -453,14 +453,14 @@ This document describes how `agy-blood` isolates local workspaces, prevents cred
 
 ## Network and SSRF boundaries
 
-- `agy-dart_fast` and the lifecycle hooks declare no outbound network requirement. Only `ctx_index` URL fetching performs HTTP or HTTPS requests.
+- `agy-blood_fast` and the lifecycle hooks declare no outbound network requirement. Only `ctx_index` URL fetching performs HTTP or HTTPS requests.
 - URL validation parses addresses with pure `std.sys.IpAddr.parse` in `agy/core/security.blood`, rejects obfuscated IP literals (hex, octal, decimal integer forms), and blocks loopback, private, link-local, multicast, and metadata ranges by default.
 - Private and loopback URLs are allowed only when you explicitly set `allowPrivateUrls: true` in config.
 - Pure-Blood HTML-to-text conversion strips `<script>` and `<style>` blocks before indexing fetched pages.
 
 ## Execution, filesystem, and secret boundaries
 
-- `agy-dart_fast` resolves requested paths inside the workspace root and blocks path-traversal escapes and missing parents.
+- `agy-blood_fast` resolves requested paths inside the workspace root and blocks path-traversal escapes and missing parents.
 - `ctx_execute` and `ctx_batch` run child processes with a stripped environment allowlist (`execEnvAllowlist`) so API keys and tokens in the parent shell are not inherited by default.
 - Output redaction uses hint-guarded linear scans across PEM private keys, Anthropic/OpenAI/`sk-` keys, GitHub tokens, AWS access keys, Google API keys, Slack tokens, JWTs, bearer headers, and credentialed database URLs before writing inline responses or SQLite rows.
 - `cli-filter` skips rewriting shell commands that contain unsafe shell metacharacters or redirections, falling back to unrewritten execution.
@@ -469,7 +469,7 @@ This document describes how `agy-blood` isolates local workspaces, prevents cred
 
 ## Database isolation
 
-- Default database path is `~/.agy-blood/context.db`, leaving Node `agy-dart`'s `~/.agy-dart/context.db` untouched.
+- All runtime state is self-contained under `~/.agy-blood/` (default database `~/.agy-blood/context.db`, config `~/.agy-blood/config.json`, backups `~/.agy-blood/backups/`).
 - File-backed SQLite stores enable `PRAGMA wal_autocheckpoint = 200` and execute passive WAL checkpointing on `purge` and daily TTL maintenance.
 - `hook stop` exits without creating a database when none exists.
 

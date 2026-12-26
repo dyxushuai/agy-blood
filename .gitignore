@@ -5,3 +5,5 @@
 *.bak
 decisions.tsv
 todo.md
+__pycache__/
+*.pyc

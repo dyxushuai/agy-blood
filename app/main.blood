@@ -48,7 +48,7 @@ pub fn main() -> u8 fails { std.sys.IoError } {
             return code
         }
         if args[0] == "install" {
-            let target = std.path.join(home, ".gemini/config/plugins/agy-dart")
+            let target = std.path.join(home, ".gemini/config/plugins/agy-blood")
             let tool_loading = cfg.tool_loading.to_str(); let replace = false; let backup_dir = ""; let repo_root = "."; let i = 1u64
             while i < args.len() {
                 if i + 1u64 < args.len() && args[i] == "--target" { target = args[i + 1u64].clone(); i += 2u64 }
@@ -62,7 +62,7 @@ pub fn main() -> u8 fails { std.sys.IoError } {
         }
         if args[0] == "doctor" { return cmd_doctor(home, cfg, if args.len() >= 3u64 && args[1] == "--target" { args[2] } else { "" }) }
         if args[0] == "uninstall" {
-            let target = std.path.join(home, ".gemini/config/plugins/agy-dart"); let restore = ""; let i = 1u64
+            let target = std.path.join(home, ".gemini/config/plugins/agy-blood"); let restore = ""; let i = 1u64
             while i < args.len() {
                 if i + 1u64 < args.len() && args[i] == "--target" { target = args[i + 1u64].clone(); i += 2u64 }
                 else if i + 1u64 < args.len() && args[i] == "--restore-backup" { restore = args[i + 1u64].clone(); i += 2u64 }
@@ -77,16 +77,15 @@ pub fn main() -> u8 fails { std.sys.IoError } {
 
 priv fn load_runtime_config(home: str) -> agy_core.Config needs { std.sys.Fs, std.sys.Env } {
     let cfg = agy_core.Config.default()
-    let explicit = match std.sys.Env.var("AGY_DART_CONFIG_PATH") { .Some(p) => p.trim(), .None => "" }
-    let blood_cfg = std.path.join(std.path.join(home, ".agy-blood"), "config.json")
-    let cfg_path = if !explicit.is_empty() { explicit } else if (try { std.sys.Fs.exists(blood_cfg)? }) is .Ok(true) { blood_cfg } else { std.path.join(std.path.join(home, ".agy-dart"), "config.json") }
+    let explicit = match std.sys.Env.var("AGY_BLOOD_CONFIG_PATH") { .Some(p) => p.trim(), .None => "" }
+    let cfg_path = if !explicit.is_empty() { explicit } else { std.path.join(std.path.join(home, ".agy-blood"), "config.json") }
     let txt_opt: Option<str> = try { std.sys.Fs.read_text(cfg_path)? }
     if txt_opt is .Some(txt) { cfg.apply_json(txt) }
-    let keys: [str; 18] = ["AGY_BLOOD_DB_PATH","AGY_DART_DB_PATH","AGY_BLOOD_DEFAULT_CWD","AGY_DART_DEFAULT_CWD","AGY_DART_READ_HOOK","AGY_DART_READ_GUARD_MODE","AGY_DART_READ_DEDUP","AGY_DART_DIFF_READ","AGY_DART_CLI_FILTER","AGY_DART_NO_CLI_FILTER","AGY_DART_DISABLE_CLI_FILTER","AGY_DART_SECRET_REDACTION","AGY_DART_SENSITIVE_FILE_GUARD","AGY_DART_ALLOW_PRIVATE_URLS","AGY_DART_MAX_READ_BYTES","AGY_DART_EXEC_TIMEOUT_MS","AGY_DART_POST_COMPACT_AUTO_INJECT","AGY_DART_TOOL_LOADING"]
+    let keys: [str; 16] = ["AGY_BLOOD_DB_PATH","AGY_BLOOD_DEFAULT_CWD","AGY_BLOOD_READ_HOOK","AGY_BLOOD_READ_GUARD_MODE","AGY_BLOOD_READ_DEDUP","AGY_BLOOD_DIFF_READ","AGY_BLOOD_CLI_FILTER","AGY_BLOOD_NO_CLI_FILTER","AGY_BLOOD_DISABLE_CLI_FILTER","AGY_BLOOD_SECRET_REDACTION","AGY_BLOOD_SENSITIVE_FILE_GUARD","AGY_BLOOD_ALLOW_PRIVATE_URLS","AGY_BLOOD_MAX_READ_BYTES","AGY_BLOOD_EXEC_TIMEOUT_MS","AGY_BLOOD_POST_COMPACT_AUTO_INJECT","AGY_BLOOD_TOOL_LOADING"]
     for i in 0..keys.len() { if std.sys.Env.var(keys[i]) is .Some(v) { cfg.apply_env_pair(keys[i], v) } }
     cfg
 }
 
 test "agy_cli smoke" {
-    assert agy_core.VERSION == "0.1.1"
+    assert agy_core.VERSION == "0.2.0"
 }

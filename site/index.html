@@ -3,15 +3,15 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>agy-blood | Native Blood Runtime for Google Antigravity agy-dart</title>
-  <meta name="description" content="Native Blood rewrite of the agy-dart Antigravity plugin: 12 stdio MCP tools, 1.2ms hooks, FTS5/CJK search, zero Node.js, and TLA+ proofs in one 9.7 MiB binary.">
+  <title>agy-blood | Self-Contained Native Blood Plugin for Coding Agents</title>
+  <meta name="description" content="Self-contained native Blood plugin for coding agents: 12 stdio MCP tools, 1.2ms hooks, FTS5/CJK search, zero Node.js, and TLA+ proofs in one 9.7 MiB binary.">
   <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1">
   <link rel="canonical" href="https://dyxushuai.github.io/agy-blood/">
   <link rel="alternate" type="text/plain" title="LLMs Context Index" href="llms.txt">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="agy-blood">
   <meta property="og:title" content="agy-blood: One native binary for Antigravity">
-  <meta property="og:description" content="Replace Node agy-dart with a 9.7 MiB compiled Blood binary. 12 stdio MCP tools, sub-2 ms hooks, half the memory, zero Node.js, and TLA+ proofs.">
+  <meta property="og:description" content="Self-contained 9.7 MiB native Blood plugin for coding agents. 12 stdio MCP tools, sub-2 ms hooks, half the memory, zero Node.js, and TLA+ proofs.">
   <meta property="og:url" content="https://dyxushuai.github.io/agy-blood/">
   <meta property="og:image" content="https://dyxushuai.github.io/agy-blood/og-image.png">
   <meta property="og:image:width" content="1280">
@@ -19,7 +19,7 @@
   <meta property="og:image:alt" content="agy-blood comparison showing faster hooks, faster search, and lower session memory than Node agy-dart">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="agy-blood: One native binary for Antigravity">
-  <meta name="twitter:description" content="Replace Node agy-dart with a compiled Blood binary. Sub-2 ms hooks, half the memory, and zero runtime dependencies.">
+  <meta name="twitter:description" content="Self-contained native Blood plugin for coding agents. Sub-2 ms hooks, half the memory, and zero runtime dependencies.">
   <meta name="twitter:image" content="https://dyxushuai.github.io/agy-blood/og-image.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -31,10 +31,10 @@
       {
         "@type": ["SoftwareApplication", "SoftwareSourceCode"],
         "name": "agy-blood",
-        "description": "Native Blood 0.0.23 rewrite of the core agy-dart runtime for Google Antigravity: single 9.7 MiB multicall binary with 12 stdio MCP tools, 5 lifecycle hooks, SQLite WAL FTS5 and CJK search, zero Node.js, zero custom C FFI, seeded property tests, and TLA+ proofs.",
+        "description": "Self-contained native Blood 0.0.23 MCP and lifecycle-hook plugin for coding agents: single 9.7 MiB multicall binary with 12 stdio MCP tools, 5 lifecycle hooks, SQLite WAL FTS5 and CJK search, zero Node.js, zero custom C FFI, seeded property tests, and TLA+ proofs.",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "Linux, macOS",
-        "softwareVersion": "0.1.1",
+        "softwareVersion": "0.2.0",
         "programmingLanguage": "Blood",
         "license": "https://spdx.org/licenses/MIT.html",
         "codeRepository": "https://github.com/dyxushuai/agy-blood",
@@ -46,8 +46,8 @@
         },
         "featureList": [
           "Single 9.7 MiB native multicall binary with zero Node.js and zero custom C FFI",
-          "agy-dart_fast stdio MCP server with batch_search, read_slices, apply_edits, and run_checks",
-          "agy-dart_context stdio MCP server with 8 ctx_* tools, stripped env execution, and SSRF protection",
+          "agy-blood_fast stdio MCP server with batch_search, read_slices, apply_edits, and run_checks",
+          "agy-blood_context stdio MCP server with 8 ctx_* tools, stripped env execution, and SSRF protection",
           "Five lifecycle hooks with 1.20 to 1.25 ms cold spawns and transactional cas_meta",
           "SQLite WAL FTS5 + pure-Blood Okapi BM25 + 16-row batched trigrams + 2-char CJK RRF",
           "Antigravity 1.6.4 cache audit and bounded 256 KiB safety log discovery",
@@ -68,13 +68,13 @@
             "@type": "HowToStep",
             "position": 2,
             "name": "Install using staged manifest validation and backup",
-            "text": "Run ./target/agy-blood install --replace --target ~/.gemini/config/plugins/agy-dart --backup-dir ~/.agy-dart/backups/plugin-prev --repo-root $(pwd)."
+            "text": "Run ./target/agy-blood install --replace --target ~/.gemini/config/plugins/agy-blood --backup-dir ~/.agy-blood/backups/plugin-prev --repo-root $(pwd)."
           },
           {
             "@type": "HowToStep",
             "position": 3,
             "name": "Verify manifests and SQLite WAL health",
-            "text": "Run ~/.gemini/config/plugins/agy-dart/bin/agy-blood doctor and agy plugin validate ~/.gemini/config/plugins/agy-dart --strict --json."
+            "text": "Run ~/.gemini/config/plugins/agy-blood/bin/agy-blood doctor and agy plugin validate ~/.gemini/config/plugins/agy-blood --strict --json."
           },
           {
             "@type": "HowToStep",
@@ -86,7 +86,7 @@
             "@type": "HowToStep",
             "position": 5,
             "name": "Roll back when needed",
-            "text": "Run ./target/agy-blood uninstall --target ~/.gemini/config/plugins/agy-dart --restore-backup <backup-dir>."
+            "text": "Run ./target/agy-blood uninstall --target ~/.gemini/config/plugins/agy-blood --restore-backup <backup-dir>."
           }
         ]
       },
@@ -98,7 +98,7 @@
             "name": "What is agy-blood?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "agy-blood is a native Blood 0.0.23 rewrite of the core agy-dart runtime for Google Antigravity. It ships as one 9.7 MiB multicall binary with 12 stdio MCP tools, 5 lifecycle hooks, SQLite WAL FTS5 and CJK search, and zero Node.js dependency."
+              "text": "agy-blood is a self-contained native Blood 0.0.23 MCP server, lifecycle-hook runtime, and audit CLI for Google Antigravity, Claude Code, Codex CLI, and Pi. It ships as one 9.7 MiB multicall binary with 12 stdio MCP tools, 5 lifecycle hooks, SQLite WAL FTS5 and CJK search, and zero Node.js dependency."
             }
           },
           {
@@ -111,10 +111,10 @@
           },
           {
             "@type": "Question",
-            "name": "Will installing agy-blood overwrite my existing agy-dart database?",
+            "name": "Where does agy-blood store state and configuration?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "No. agy-blood defaults to ~/.agy-blood/context.db and leaves ~/.agy-dart/context.db untouched. Config falls back from ~/.agy-blood/config.json to ~/.agy-dart/config.json."
+              "text": "Everything stays self-contained under ~/.agy-blood/: database at ~/.agy-blood/context.db, config at ~/.agy-blood/config.json, and installer backups under ~/.agy-blood/backups/."
             }
           },
           {
@@ -122,7 +122,7 @@
             "name": "How do I roll back safely if something breaks?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "Run ./target/agy-blood uninstall --target ~/.gemini/config/plugins/agy-dart --restore-backup <backup-dir>. The installer validates all 3 JSON manifests in a staging directory before replacing the previous install."
+              "text": "Run ./target/agy-blood uninstall --target ~/.gemini/config/plugins/agy-blood --restore-backup <backup-dir>. The installer validates all 3 JSON manifests in a staging directory before replacing the previous install."
             }
           },
           {
@@ -135,18 +135,18 @@
           },
           {
             "@type": "Question",
-            "name": "Why is ctx_index slower than Node agy-dart on 89 KiB documents?",
+            "name": "Why is ctx_index slower than C SQLite on 89 KiB documents?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "Node uses SQLite's C node:sqlite binding with native trigram tokenization. Because pkg/bsqlite lacks tokenize='trigram', agy-blood maintains chunk_trigrams in pure Blood (11.88 ms vs 6.22 ms)."
+              "text": "SQLite's C node:sqlite binding uses native trigram tokenization. Because pkg/bsqlite lacks tokenize='trigram', agy-blood maintains chunk_trigrams in pure Blood (11.88 ms vs 6.22 ms)."
             }
           },
           {
             "@type": "Question",
-            "name": "Which upstream agy-dart features are intentionally omitted?",
+            "name": "What is intentionally out of scope for agy-blood?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "agy-blood omits the Sidecar web dashboard GUI, macOS and Windows Dynamic Island popouts, Stall Watchdog, and Memory Bank distillation."
+              "text": "agy-blood does not include a Sidecar web dashboard GUI, macOS and Windows Dynamic Island popouts, Stall Watchdog, or Memory Bank distillation."
             }
           }
         ]
@@ -782,7 +782,7 @@
     <section class="hero">
       <div class="container">
         <h1>One native binary for Antigravity.</h1>
-        <p class="hero-copy">Replace Node agy-dart with a compiled Blood binary. Faster hooks, half the memory, and zero runtime dependencies.</p>
+        <p class="hero-copy">Self-contained native Blood plugin for coding agents. Faster hooks, half the memory, and zero runtime dependencies.</p>
         <a class="cta" href="#install">Install</a>
       </div>
     </section>
@@ -821,8 +821,8 @@
             <p>Fast repo search runs whole-file SIMD regex scanning, range reads, atomic multi-file edits with rollback, and concurrent checks. Context search combines FTS5 BM25 with batched trigrams and 2-char CJK ranking.</p>
           </div>
           <div class="editorial-item">
-            <h3>Isolated database and safe rollback</h3>
-            <p>State lives in <code>~/.agy-blood/context.db</code> with <code>wal_autocheckpoint = 200</code>, leaving <code>~/.agy-dart/context.db</code> untouched. Installing validates all three JSON manifests before moving the old directory to a backup.</p>
+            <h3>Self-contained state and safe rollback</h3>
+            <p>Database, config, and backups live under <code>~/.agy-blood/</code> with <code>wal_autocheckpoint = 200</code>. Installing validates all three JSON manifests before moving the old directory to a backup.</p>
           </div>
           <div class="editorial-item">
             <h3>Checked by proofs and property tests</h3>
@@ -881,31 +881,31 @@
         <div class="faq-list">
           <details open>
             <summary>What is agy-blood?</summary>
-            <div class="faq-body">agy-blood is a native Blood 0.0.23 rewrite of the core agy-dart runtime for Google Antigravity. It ships as one 9.7 MiB multicall binary with 12 stdio MCP tools, 5 lifecycle hooks, SQLite WAL FTS5 and CJK search, and zero Node.js dependency.</div>
+            <div class="faq-body">agy-blood is a self-contained native Blood 0.0.23 MCP server, lifecycle-hook runtime, and audit CLI for Google Antigravity, Claude Code, Codex CLI, and Pi. It ships as one 9.7 MiB multicall binary with 12 stdio MCP tools, 5 lifecycle hooks, SQLite WAL FTS5 and CJK search, and zero Node.js dependency.</div>
           </details>
           <details>
             <summary>Does agy-blood require Node.js or custom C FFI?</summary>
             <div class="faq-body">No. The compiled binary runs with zero Node.js dependency and zero custom C FFI. Only pkg/diff uses FFI, restricted to 10 explicit allowlisted callbacks.</div>
           </details>
           <details>
-            <summary>Will installing agy-blood overwrite my existing agy-dart database?</summary>
-            <div class="faq-body">No. agy-blood defaults to ~/.agy-blood/context.db and leaves ~/.agy-dart/context.db untouched. Config falls back from ~/.agy-blood/config.json to ~/.agy-dart/config.json.</div>
+            <summary>Where does agy-blood store state and configuration?</summary>
+            <div class="faq-body">Everything stays self-contained under ~/.agy-blood/: database at ~/.agy-blood/context.db, config at ~/.agy-blood/config.json, and installer backups under ~/.agy-blood/backups/.</div>
           </details>
           <details>
             <summary>How do I roll back safely if something breaks?</summary>
-            <div class="faq-body">Run ./target/agy-blood uninstall --target ~/.gemini/config/plugins/agy-dart --restore-backup &lt;backup-dir&gt;. The installer validates all 3 JSON manifests in a staging directory before replacing the previous install.</div>
+            <div class="faq-body">Run ./target/agy-blood uninstall --target ~/.gemini/config/plugins/agy-blood --restore-backup &lt;backup-dir&gt;. The installer validates all 3 JSON manifests in a staging directory before replacing the previous install.</div>
           </details>
           <details>
             <summary>Why do cold hooks stop around 1.2 ms?</summary>
             <div class="faq-body">Linux fork+execve adds roughly 1.0 to 1.2 ms per one-shot hook invocation. Going below one millisecond would require a persistent daemon.</div>
           </details>
           <details>
-            <summary>Why is ctx_index slower than Node agy-dart on 89 KiB documents?</summary>
-            <div class="faq-body">Node uses SQLite's C node:sqlite binding with native trigram tokenization. Because pkg/bsqlite lacks tokenize='trigram', agy-blood maintains chunk_trigrams in pure Blood (11.88 ms vs 6.22 ms).</div>
+            <summary>Why is ctx_index slower than C SQLite on 89 KiB documents?</summary>
+            <div class="faq-body">SQLite's C node:sqlite binding uses native trigram tokenization. Because pkg/bsqlite lacks tokenize='trigram', agy-blood maintains chunk_trigrams in pure Blood (11.88 ms vs 6.22 ms).</div>
           </details>
           <details>
-            <summary>Which upstream agy-dart features are intentionally omitted?</summary>
-            <div class="faq-body">agy-blood omits the Sidecar web dashboard GUI, macOS and Windows Dynamic Island popouts, Stall Watchdog, and Memory Bank distillation.</div>
+            <summary>What is intentionally out of scope for agy-blood?</summary>
+            <div class="faq-body">agy-blood does not include a Sidecar web dashboard GUI, macOS and Windows Dynamic Island popouts, Stall Watchdog, or Memory Bank distillation.</div>
           </details>
         </div>
       </div>
@@ -972,8 +972,8 @@
             "blood pkg fetch",
             "blood build --release --lto full agy_cli.main -o target/agy-blood",
             "./target/agy-blood install --replace \\",
-            "  --target ~/.gemini/config/plugins/agy-dart \\",
-            "  --backup-dir ~/.agy-dart/backups/plugin-prev-$(date +%Y%m%d-%H%M%S) \\",
+            "  --target ~/.gemini/config/plugins/agy-blood \\",
+            "  --backup-dir ~/.agy-blood/backups/plugin-prev-$(date +%Y%m%d-%H%M%S) \\",
             "  --repo-root \"$(pwd)\""
           ].join("\n")
         },
@@ -982,12 +982,12 @@
           code: [
             "{",
             "  \"mcpServers\": {",
-            "    \"agy-dart_fast\": {",
-            "      \"command\": \"/path/to/.gemini/config/plugins/agy-dart/bin/agy-blood\",",
+            "    \"agy-blood_fast\": {",
+            "      \"command\": \"/path/to/.gemini/config/plugins/agy-blood/bin/agy-blood\",",
             "      \"args\": [\"mcp\", \"fast\"]",
             "    },",
-            "    \"agy-dart_context\": {",
-            "      \"command\": \"/path/to/.gemini/config/plugins/agy-dart/bin/agy-blood\",",
+            "    \"agy-blood_context\": {",
+            "      \"command\": \"/path/to/.gemini/config/plugins/agy-blood/bin/agy-blood\",",
             "      \"args\": [\"mcp\", \"context\"]",
             "    }",
             "  }",
@@ -997,26 +997,26 @@
         codex: {
           note: "Update the MCP block in ~/.codex/config.toml and verify with codex mcp list --json.",
           code: [
-            "[mcp_servers.agy_dart_fast]",
-            "command = \"/path/to/.gemini/config/plugins/agy-dart/bin/agy-blood\"",
+            "[mcp_servers.agy_blood_fast]",
+            "command = \"/path/to/.gemini/config/plugins/agy-blood/bin/agy-blood\"",
             "args = [\"mcp\", \"fast\"]",
             "",
-            "[mcp_servers.agy_dart_context]",
-            "command = \"/path/to/.gemini/config/plugins/agy-dart/bin/agy-blood\"",
+            "[mcp_servers.agy_blood_context]",
+            "command = \"/path/to/.gemini/config/plugins/agy-blood/bin/agy-blood\"",
             "args = [\"mcp\", \"context\"]"
           ].join("\n")
         },
         pi: {
-          note: "Point agy-dart-fast and agy-dart-context in ~/.pi/agent/mcp.json to the installed agy-blood binary.",
+          note: "Point agy-blood-fast and agy-blood-context in ~/.pi/agent/mcp.json to the installed agy-blood binary.",
           code: [
             "{",
             "  \"mcpServers\": {",
-            "    \"agy-dart-fast\": {",
-            "      \"command\": \"/path/to/.gemini/config/plugins/agy-dart/bin/agy-blood\",",
+            "    \"agy-blood-fast\": {",
+            "      \"command\": \"/path/to/.gemini/config/plugins/agy-blood/bin/agy-blood\",",
             "      \"args\": [\"mcp\", \"fast\"]",
             "    },",
-            "    \"agy-dart-context\": {",
-            "      \"command\": \"/path/to/.gemini/config/plugins/agy-dart/bin/agy-blood\",",
+            "    \"agy-blood-context\": {",
+            "      \"command\": \"/path/to/.gemini/config/plugins/agy-blood/bin/agy-blood\",",
             "      \"args\": [\"mcp\", \"context\"],",
             "      \"timeout\": 310",
             "    }",

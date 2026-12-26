@@ -4,7 +4,7 @@ set -eu
 REPO="dyxushuai/agy-blood"
 VERSION=""
 PREFIX="${HOME}/.local/bin"
-TARGET="${HOME}/.gemini/config/plugins/agy-dart"
+TARGET="${HOME}/.gemini/config/plugins/agy-blood"
 BACKUP_DIR=""
 TOOL_LOADING=""
 BINARY_ONLY=0
@@ -17,7 +17,7 @@ Install prebuilt agy-blood binary and Antigravity plugin for Linux x86_64 and ma
 Usage: install.sh [options]
   --version vX.Y.Z        Release tag to install (default: latest GitHub release)
   --prefix DIR            Binary destination directory (default: ~/.local/bin)
-  --target DIR            Antigravity plugin directory (default: ~/.gemini/config/plugins/agy-dart)
+  --target DIR            Antigravity plugin directory (default: ~/.gemini/config/plugins/agy-blood)
   --backup-dir DIR        Backup path when replacing an existing plugin install
   --tool-loading MODE     MCP tool loading mode (fast-eager or lazy)
   --binary-only           Install only the agy-blood binary into --prefix
@@ -38,7 +38,7 @@ To build from source with Blood 0.0.23:
   export PATH="\$HOME/.blood/bin:\$PATH"
   blood pkg fetch
   blood build --release --lto full agy_cli.main -o target/agy-blood
-  ./target/agy-blood install --replace --target "${TARGET}" --backup-dir ~/.agy-dart/backups/plugin-prev --repo-root "\$(pwd)"
+  ./target/agy-blood install --replace --target "${TARGET}" --backup-dir ~/.agy-blood/backups/plugin-prev --repo-root "\$(pwd)"
 EOF
 }
 
@@ -153,7 +153,7 @@ TARBALL_URL="${BASE_URL}/${TARBALL}"
 SUMS_URL="${BASE_URL}/SHA256SUMS.txt"
 
 if [ -z "${BACKUP_DIR}" ]; then
-    BACKUP_DIR="${HOME}/.agy-dart/backups/plugin-prev-$(date +%Y%m%d-%H%M%S)"
+    BACKUP_DIR="${HOME}/.agy-blood/backups/plugin-prev-$(date +%Y%m%d-%H%M%S)"
 fi
 
 if [ "${DRY_RUN}" -eq 1 ]; then

@@ -4,7 +4,7 @@ Follow these procedures to install, upgrade, audit, switch tool-loading modes, a
 
 ## Prebuilt install (Linux x86_64 and macOS arm64)
 
-Download, verify SHA-256, install the binary to `~/.local/bin/agy-blood`, and stage-install the Antigravity plugin (backing up any existing directory under `~/.agy-dart/backups/`):
+Download, verify SHA-256, install the binary to `~/.local/bin/agy-blood`, and stage-install the Antigravity plugin (backing up any existing directory under `~/.agy-blood/backups/`):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/dyxushuai/agy-blood/main/scripts/install.sh | sh
@@ -32,8 +32,8 @@ blood build --release --lto full agy_cli.main -o target/agy-blood
 
 ```sh
 ./target/agy-blood install --replace \
-  --target ~/.gemini/config/plugins/agy-dart \
-  --backup-dir ~/.agy-dart/backups/plugin-prev-$(date +%Y%m%d-%H%M%S) \
+  --target ~/.gemini/config/plugins/agy-blood \
+  --backup-dir ~/.agy-blood/backups/plugin-prev-$(date +%Y%m%d-%H%M%S) \
   --repo-root "$(pwd)"
 ```
 
@@ -42,32 +42,32 @@ blood build --release --lto full agy_cli.main -o target/agy-blood
 3. Verify the installed plugin:
 
 ```sh
-~/.gemini/config/plugins/agy-dart/bin/agy-blood doctor
-agy plugin validate ~/.gemini/config/plugins/agy-dart --strict --json
+~/.gemini/config/plugins/agy-blood/bin/agy-blood doctor
+agy plugin validate ~/.gemini/config/plugins/agy-blood --strict --json
 ```
 
 	Confirm `manifests: ok`, `db (...): ok (... wal=...)`, and `"findings": []`. Restart open `agy` sessions so updated `SKILL.md` and MCP manifests load cleanly.
 
 ## Switch MCP tool loading mode
 
-Pass `--tool-loading lazy` (or set `AGY_DART_TOOL_LOADING=lazy`) during install to keep `agy-dart_fast` tools behind `call_mcp_tool` instead of eager top-level tools:
+Pass `--tool-loading lazy` (or set `AGY_BLOOD_TOOL_LOADING=lazy`) during install to keep `agy-blood_fast` tools behind `call_mcp_tool` instead of eager top-level tools:
 
 ```sh
 ./target/agy-blood install --replace \
   --tool-loading lazy \
-  --target ~/.gemini/config/plugins/agy-dart \
-  --backup-dir ~/.agy-dart/backups/plugin-prev-$(date +%Y%m%d-%H%M%S) \
+  --target ~/.gemini/config/plugins/agy-blood \
+  --backup-dir ~/.agy-blood/backups/plugin-prev-$(date +%Y%m%d-%H%M%S) \
   --repo-root "$(pwd)"
 ```
 
-Use `--tool-loading fast-eager` to restore direct `mcp_agy-dart_fast_*` tools.
+Use `--tool-loading fast-eager` to restore direct `mcp_agy-blood_fast_*` tools.
 
 ## Roll back to a saved backup
 
 ```sh
 ./target/agy-blood uninstall \
-  --target ~/.gemini/config/plugins/agy-dart \
-  --restore-backup ~/.agy-dart/backups/plugin-prev-<timestamp>
+  --target ~/.gemini/config/plugins/agy-blood \
+  --restore-backup ~/.agy-blood/backups/plugin-prev-<timestamp>
 ```
 
 The command verifies `plugin.json` inside the backup and refuses to remove directories that do not belong to `agy-blood`.

@@ -161,7 +161,7 @@ pub fn dispatch_context_tool(mut store: Store, name: str, args_raw: str, cfg: ag
 pub fn run_fast_mcp_server(default_cwd: str, redact: bool) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process } {
     try {
         let catalog = mcp.Catalog.new(mcp.Catalog.Spec { tools: register_fast_tools()? })?
-        let session = mcp.Session.new(mcp.Session.Config.new("agy-dart_fast", agy_core.VERSION.clone()), move catalog)?
+        let session = mcp.Session.new(mcp.Session.Config.new("agy-blood_fast", agy_core.VERSION.clone()), move catalog)?
         let runner = mcp.stdio.Runner.new()
         while runner.next(mut session)? is .Some(ev) {
             if move ev is .CallTool { call } {
@@ -186,7 +186,7 @@ pub fn run_context_mcp_server(app_cfg: agy_core.Config, db_path: str, default_cw
         let tools = register_context_tools()?
         if include_fast { for ft in move register_fast_tools()? { tools.push(move ft) } }
         let catalog = mcp.Catalog.new(mcp.Catalog.Spec { tools })?
-        let session = mcp.Session.new(mcp.Session.Config.new(if include_fast { "agy-blood_unified" } else { "agy-dart_context" }, agy_core.VERSION.clone()), move catalog)?
+        let session = mcp.Session.new(mcp.Session.Config.new(if include_fast { "agy-blood_unified" } else { "agy-blood_context" }, agy_core.VERSION.clone()), move catalog)?
         let runner = mcp.stdio.Runner.new()
         while runner.next(mut session)? is .Some(ev) {
             if move ev is .CallTool { call } {

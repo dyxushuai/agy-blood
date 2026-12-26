@@ -4,14 +4,14 @@ This document describes how `agy-blood` isolates local workspaces, prevents cred
 
 ## Network and SSRF boundaries
 
-- `agy-dart_fast` and the lifecycle hooks declare no outbound network requirement. Only `ctx_index` URL fetching performs HTTP or HTTPS requests.
+- `agy-blood_fast` and the lifecycle hooks declare no outbound network requirement. Only `ctx_index` URL fetching performs HTTP or HTTPS requests.
 - URL validation parses addresses with pure `std.sys.IpAddr.parse` in `agy/core/security.blood`, rejects obfuscated IP literals (hex, octal, decimal integer forms), and blocks loopback, private, link-local, multicast, and metadata ranges by default.
 - Private and loopback URLs are allowed only when you explicitly set `allowPrivateUrls: true` in config.
 - Pure-Blood HTML-to-text conversion strips `<script>` and `<style>` blocks before indexing fetched pages.
 
 ## Execution, filesystem, and secret boundaries
 
-- `agy-dart_fast` resolves requested paths inside the workspace root and blocks path-traversal escapes and missing parents.
+- `agy-blood_fast` resolves requested paths inside the workspace root and blocks path-traversal escapes and missing parents.
 - `ctx_execute` and `ctx_batch` run child processes with a stripped environment allowlist (`execEnvAllowlist`) so API keys and tokens in the parent shell are not inherited by default.
 - Output redaction uses hint-guarded linear scans across PEM private keys, Anthropic/OpenAI/`sk-` keys, GitHub tokens, AWS access keys, Google API keys, Slack tokens, JWTs, bearer headers, and credentialed database URLs before writing inline responses or SQLite rows.
 - `cli-filter` skips rewriting shell commands that contain unsafe shell metacharacters or redirections, falling back to unrewritten execution.
@@ -20,7 +20,7 @@ This document describes how `agy-blood` isolates local workspaces, prevents cred
 
 ## Database isolation
 
-- Default database path is `~/.agy-blood/context.db`, leaving Node `agy-dart`'s `~/.agy-dart/context.db` untouched.
+- All runtime state is self-contained under `~/.agy-blood/` (default database `~/.agy-blood/context.db`, config `~/.agy-blood/config.json`, backups `~/.agy-blood/backups/`).
 - File-backed SQLite stores enable `PRAGMA wal_autocheckpoint = 200` and execute passive WAL checkpointing on `purge` and daily TTL maintenance.
 - `hook stop` exits without creating a database when none exists.
 

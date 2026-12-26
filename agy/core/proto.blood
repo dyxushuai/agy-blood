@@ -127,7 +127,7 @@ pub fn build_post_compact_anchor(
 ) -> str {
     let safe_max = if max_bytes < 400u64 { 400u64 } else if max_bytes > 3000u64 { 3000u64 } else { max_bytes }
     let out = std.bytes.Bytes.new()
-    out.push_str("[agy-dart post-compact anchor]\n")
+    out.push_str("[agy-blood post-compact anchor]\n")
     if !modified_files.is_empty() {
         out.push_str("- Modified files: ")
         let lim = if modified_files.len() > 8u64 { 8u64 } else { modified_files.len() }

@@ -12,7 +12,7 @@ import tempfile
 import threading
 import time
 
-DEFAULT_PLUGIN_DIR = os.path.expanduser("~/.gemini/config/plugins/agy-dart")
+DEFAULT_PLUGIN_DIR = os.path.expanduser("~/.gemini/config/plugins/agy-blood")
 DEFAULT_AGY_BIN = shutil.which("agy") or os.path.expanduser("~/.local/bin/agy")
 DEFAULT_TRANSCRIPT = ""
 
@@ -75,7 +75,7 @@ def suite_a(plugin_dir, agy_bin):
     assert os.path.isfile(bin_path) and os.access(bin_path, os.X_OK), f"missing binary: {bin_path}"
 
     p, _ = run_cmd([agy_bin, "plugin", "list"])
-    assert p.returncode == 0 and "agy-dart (enabled" in p.stdout, f"plugin list failed: {p.stdout} {p.stderr}"
+    assert p.returncode == 0 and "agy-blood (enabled" in p.stdout, f"plugin list failed: {p.stdout} {p.stderr}"
 
     p, _ = run_cmd([agy_bin, "plugin", "validate", plugin_dir, "--strict", "--json"])
     assert p.returncode == 0, f"plugin validate rc={p.returncode}: {p.stdout} {p.stderr}"
@@ -87,7 +87,7 @@ def suite_a(plugin_dir, agy_bin):
     assert "integrity=" in p.stdout.lower() or "ok" in p.stdout.lower(), f"doctor missing DB check: {p.stdout}"
     assert "wal" in p.stdout.lower(), f"doctor missing WAL check: {p.stdout}"
 
-    skill_path = os.path.join(plugin_dir, "skills", "agy-dart", "SKILL.md")
+    skill_path = os.path.join(plugin_dir, "skills", "agy-blood", "SKILL.md")
     with open(skill_path, "r", encoding="utf-8") as f:
         skill = f.read()
     banned = [
@@ -159,7 +159,7 @@ def suite_b(plugin_dir, transcript_path):
         cfg_cw = os.path.join(tmp, "cfg.json")
         with open(cfg_cw, "w", encoding="utf-8") as f:
             json.dump({"cacheWatch": True, "windowTokens": 200000, "warnTokens": 120000, "criticalTokens": 180000}, f)
-        env_cw = {**env, "AGY_DART_CONFIG_PATH": cfg_cw}
+        env_cw = {**env, "AGY_BLOOD_CONFIG_PATH": cfg_cw}
         pay_cw = json.dumps({"conversationId": "dogfood-cw", "cwd": tmp, "transcriptPath": tx_cw})
         pc1, _ = run_cmd([bin_path, "hook", "pre-invocation"], input_text=pay_cw, env=env_cw)
         pc2, _ = run_cmd([bin_path, "hook", "pre-invocation"], input_text=pay_cw, env=env_cw)
@@ -204,8 +204,8 @@ def suite_c(plugin_dir):
             json.dump({"allowPrivateUrls": True, "readGuardMode": "soft"}, f)
 
         base_env = {**os.environ, "AGY_BLOOD_DB_PATH": db_path, "ANTIGRAVITY_WORKSPACE_ROOT": tmp}
-        env_block = {**base_env, "AGY_DART_CONFIG_PATH": cfg_block}
-        env_allow = {**base_env, "AGY_DART_CONFIG_PATH": cfg_allow}
+        env_block = {**base_env, "AGY_BLOOD_CONFIG_PATH": cfg_block}
+        env_allow = {**base_env, "AGY_BLOOD_CONFIG_PATH": cfg_allow}
 
         # Populate a git repo
         sample = os.path.join(tmp, "sample.txt")
@@ -345,7 +345,7 @@ def suite_c(plugin_dir):
         post_mcp = json.dumps({
             "conversationId": "hook-c",
             "cwd": tmp,
-            "toolCall": {"name": "call_mcp_tool", "args": {"ServerName": "agy-dart_fast", "ToolName": "apply_edits", "Arguments": {"edits": [{"path": sample}]}}},
+            "toolCall": {"name": "call_mcp_tool", "args": {"ServerName": "agy-blood_fast", "ToolName": "apply_edits", "Arguments": {"edits": [{"path": sample}]}}},
             "toolResponse": {"isError": False},
         })
         pm, _ = run_cmd([bin_path, "hook", "post-tool-use"], input_text=post_mcp, env=env_block)
@@ -419,11 +419,11 @@ def suite_d(agy_bin):
 
         log1 = os.path.join(tmp1, "agy-d1.log")
         prompt1 = (
-            f"Do these exact steps in workspace {tmp1}, using the agy-dart_fast MCP tools (pass cwd={tmp1!r}):\n"
-            f"1. Call mcp_agy-dart_fast_batch_search for text 'DOGFOOD_SEARCH_TAG'.\n"
-            f"2. Call mcp_agy-dart_fast_read_slices on '{f_alpha}:1-3'.\n"
-            f"3. Call mcp_agy-dart_fast_apply_edits to replace 'hello_before' with 'hello_after_dogfood' in '{f_alpha}' with verify=\"grep -q hello_after_dogfood alpha.txt\".\n"
-            f"4. Call mcp_agy-dart_fast_run_checks with command \"echo D1_CHECK_OK\".\n"
+            f"Do these exact steps in workspace {tmp1}, using the agy-blood_fast MCP tools (pass cwd={tmp1!r}):\n"
+            f"1. Call mcp_agy-blood_fast_batch_search for text 'DOGFOOD_SEARCH_TAG'.\n"
+            f"2. Call mcp_agy-blood_fast_read_slices on '{f_alpha}:1-3'.\n"
+            f"3. Call mcp_agy-blood_fast_apply_edits to replace 'hello_before' with 'hello_after_dogfood' in '{f_alpha}' with verify=\"grep -q hello_after_dogfood alpha.txt\".\n"
+            f"4. Call mcp_agy-blood_fast_run_checks with command \"echo D1_CHECK_OK\".\n"
             f"5. Call run_command with CommandLine=\"git status\" and WaitMsBeforeAsync=5000.\n"
             f"6. Try read_file on '{f_big}' (if denied once by read guard, use read_slices or stop retrying).\n"
             "Reply concisely with the word D1_DONE."
@@ -446,7 +446,7 @@ def suite_d(agy_bin):
             f.write("# Dogfood Retrieval Note\n\nSecret sentinel: ALPHA_RETRIEVAL_4242\n中文检索词：路由器安全基线\n")
         log2 = os.path.join(tmp2, "agy-d2.log")
         prompt2 = (
-            f"Do these exact steps in workspace {tmp2} using call_mcp_tool on ServerName='agy-dart_context' (pass cwd={tmp2!r}):\n"
+            f"Do these exact steps in workspace {tmp2} using call_mcp_tool on ServerName='agy-blood_context' (pass cwd={tmp2!r}):\n"
             "1. Call ctx_doctor and confirm the output mentions 'native Blood (zero Node.js)'.\n"
             f"2. Call ctx_index with path='{f_doc}' and label='dogfood-notes'.\n"
             "3. Call ctx_search with queries=['ALPHA_RETRIEVAL_4242', '路由器安全基线'].\n"

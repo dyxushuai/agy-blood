@@ -1,25 +1,25 @@
 cff-version: 1.2.0
 message: "If you use agy-blood in research or engineering workflows, please cite it using this metadata."
-title: "agy-blood: Native Blood rewrite of the core agy-dart runtime for Google Antigravity"
+title: "agy-blood: Self-contained native Blood MCP and lifecycle-hook plugin for coding agents"
 type: software
-version: 0.1.1
-date-released: 2026-12-26
+version: 0.2.0
+date-released: 2026-12-27
 license: MIT
 repository-code: "https://github.com/dyxushuai/agy-blood"
 url: "https://dyxushuai.github.io/agy-blood/"
 abstract: >-
-  agy-blood is a native Blood 0.0.23 rewrite of the core agy-dart runtime for
-  Google Antigravity. Compiled to a single 9.7 MiB multicall binary with zero
-  Node.js dependency and zero custom C FFI, it provides 12 stdio MCP tools, 5
-  lifecycle hooks with sub-2ms cold spawns, SQLite WAL storage with FTS5 and
-  CJK trigram search, hint-guarded secret redaction, SSRF protection, 16 seeded
-  property test suites, and 4 TLA+ specifications verified with everystate.
+  agy-blood is a self-contained native Blood 0.0.23 MCP server, lifecycle-hook
+  runtime, and audit CLI for Google Antigravity, Claude Code, Codex CLI, and Pi.
+  Compiled to a single 9.7 MiB multicall binary with zero Node.js dependency and
+  zero custom C FFI, it provides 12 stdio MCP tools, 5 lifecycle hooks with
+  sub-2ms cold spawns, SQLite WAL storage with FTS5 and CJK trigram search,
+  hint-guarded secret redaction, SSRF protection, 16 seeded property test
+  suites, and 4 TLA+ specifications verified with everystate.
 authors:
   - alias: dyxushuai
 keywords:
   - antigravity
   - agy
-  - agy-dart
   - blood-lang
   - mcp
   - mcp-server

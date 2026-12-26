@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tomllib
 
-DEFAULT_PLUGIN_DIR = os.path.expanduser("~/.gemini/config/plugins/agy-dart")
+DEFAULT_PLUGIN_DIR = os.path.expanduser("~/.gemini/config/plugins/agy-blood")
 DEFAULT_DB_PATH = os.path.expanduser("~/.agy-blood/context.db")
 DEFAULT_LOG_DIR = os.path.expanduser("~/.gemini/antigravity-cli/log")
 DEFAULT_HEALTH_LOG = os.path.expanduser("~/.agy-blood/dogfood-health.jsonl")
@@ -117,13 +117,13 @@ def _audit_clients(plugin_dir: str) -> tuple[bool, list[str], dict[str, str]]:
             if not isinstance(cfg, dict):
                 continue
             blob = json.dumps(cfg)
-            if any(m in blob for m in NODE_MARKERS):
+            if any(m in blob for m in NODE_MARKERS) or "agy-dart" in sname or "agy_dart" in sname:
                 stale.append(sname)
             elif "agy-blood" in blob:
                 blood.append(sname)
         if stale:
-            states[name] = f"stale_node({','.join(stale)})"
-            failures.append(f"client {name} still points to Node agy-dart: {stale}")
+            states[name] = f"stale_legacy({','.join(stale)})"
+            failures.append(f"client {name} still has legacy agy-dart entry: {stale}")
         elif blood:
             states[name] = f"agy-blood({len(blood)})"
         else:

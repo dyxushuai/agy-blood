@@ -47,9 +47,17 @@ priv fn stage_and_validate(stage: str, self_bin: str, tool_loading: str, repo_ro
     if (try { std.sys.write_text(std.path.join(stage, "plugin.json"), render_plugin_json())? }) is .Err(_) { return .Err("failed to write plugin.json") }
     if (try { std.sys.write_text(std.path.join(stage, "mcp_config.json"), render_mcp_config_json(tool_loading))? }) is .Err(_) { return .Err("failed to write mcp_config.json") }
     if (try { std.sys.write_text(std.path.join(stage, "hooks.json"), render_hooks_json())? }) is .Err(_) { return .Err("failed to write hooks.json") }
-    let assets = std.path.join(repo_root, "plugin-assets")
-    if (try { std.sys.Fs.exists(assets)? }) is .Ok(true) { copy_tree_contents(assets, stage)? }
+    let assets = resolve_assets_dir(repo_root, self_bin)
+    if !assets.is_empty() { copy_tree_contents(assets, stage)? }
     validate_manifest_dir(stage)
+}
+
+priv fn resolve_assets_dir(repo_root: str, self_bin: str) -> str needs { std.sys.Fs } {
+    let c0 = std.path.join(repo_root, "plugin-assets"); if (try { std.sys.Fs.exists(c0)? }) is .Ok(true) { return c0 }
+    if (try { std.path.parent(self_bin)? }) is .Ok(d1) && !d1.is_empty() {
+        let c1 = std.path.join(d1, "plugin-assets"); if (try { std.sys.Fs.exists(c1)? }) is .Ok(true) { return c1 }
+        if (try { std.path.parent(d1)? }) is .Ok(d2) && !d2.is_empty() { let c2 = std.path.join(d2, "plugin-assets"); if (try { std.sys.Fs.exists(c2)? }) is .Ok(true) { return c2 } }
+    }; ""
 }
 
 pub fn validate_manifest_dir(dir: str) -> Result<(), str> needs { std.sys.Fs } {
@@ -71,32 +79,24 @@ pub fn validate_manifest_dir(dir: str) -> Result<(), str> needs { std.sys.Fs } {
     }
     let hooks_txt = read_req(std.path.join(dir, "hooks.json"), "hooks.json")?
     let hooks_doc = try { std.json.Doc.parse(hooks_txt)? } catch { std.json.Bad { .. } => return .Err("invalid JSON in hooks.json") }
-    let .Some(lc) = hooks_doc.root().get("agy-dart-lifecycle") else { return .Err("hooks.json missing agy-dart-lifecycle") }
-    if !lc.is_object() { return .Err("hooks.json agy-dart-lifecycle must be an object") }
+    let .Some(lc) = hooks_doc.root().get("agy-blood-lifecycle") else { return .Err("hooks.json missing agy-blood-lifecycle") }
+    if !lc.is_object() { return .Err("hooks.json agy-blood-lifecycle must be an object") }
     let req: [str; 5] = ["SessionStart", "PreToolUse", "PostToolUse", "PreInvocation", "Stop"]
     for i in 0..5u64 { if lc.get(req[i]) is .None { return .Err("hooks.json missing lifecycle hook: ${req[i]}") } }
     .Ok(())
 }
 
-priv fn read_req(path: str, label: str) -> Result<str, str> needs { std.sys.Fs } {
-    let opt: Option<str> = try { std.sys.Fs.read_text(path)? }
-    match opt { .Some(t) => .Ok(t), .None => .Err("failed to read $label at $path") }
-}
+priv fn read_req(path: str, label: str) -> Result<str, str> needs { std.sys.Fs } { let o: Option<str> = try { std.sys.Fs.read_text(path)? }; match o { .Some(t) => .Ok(t), .None => .Err("failed to read $label at $path") } }
 
 priv fn copy_tree_contents(src: str, dst: str) -> Result<(), str> needs { std.sys.Fs } {
     let .Ok(entries) = (try { std.sys.Fs.list(src)? }) else { return .Err("failed to list $src") }
     for e in entries {
+        if e.name == "__pycache__" || e.name == ".DS_Store" || e.name.ends_with(".pyc") { continue }
         let sp = std.path.join(src, e.name); let dp = std.path.join(dst, e.name)
-        if e.kind == std.sys.FileKind.Dir {
-            if (try { std.sys.Fs.make_dir_all(dp)? }) is .Err(_) { return .Err("mkdir failed: $dp") }; copy_tree_contents(sp, dp)?
-        } else if e.kind == std.sys.FileKind.File {
-            if (try { std.sys.Fs.copy_file(sp, dp)? }) is .Err(_) { return .Err("copy failed: $sp") }
-        } else if e.kind == std.sys.FileKind.Symlink {
-            let .Ok(lt) = (try { std.sys.Fs.read_link(sp)? }) else { return .Err("read_link failed: $sp") }
-            if (try { std.sys.Fs.symlink(lt, dp)? }) is .Err(_) { return .Err("symlink failed: $dp") }
-        }
-    }
-    .Ok(())
+        if e.kind == std.sys.FileKind.Dir { if (try { std.sys.Fs.make_dir_all(dp)? }) is .Err(_) { return .Err("mkdir failed: $dp") }; copy_tree_contents(sp, dp)? }
+        else if e.kind == std.sys.FileKind.File { if (try { std.sys.Fs.copy_file(sp, dp)? }) is .Err(_) { return .Err("copy failed: $sp") } }
+        else if e.kind == std.sys.FileKind.Symlink { let .Ok(lt) = (try { std.sys.Fs.read_link(sp)? }) else { return .Err("read_link failed: $sp") }; if (try { std.sys.Fs.symlink(lt, dp)? }) is .Err(_) { return .Err("symlink failed: $dp") } }
+    }; .Ok(())
 }
 
 priv fn move_tree(src: str, dst: str) -> Result<(), str> needs { std.sys.Fs } {
@@ -116,7 +116,7 @@ priv fn is_agy_blood_install(dir: str) -> bool needs { std.sys.Fs } {
 }
 
 pub fn cmd_doctor(home: str, cfg: agy_core.Config, target: str) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
-    let dir = if !target.trim().is_empty() { target.trim() } else { std.path.join(home, ".gemini/config/plugins/agy-dart") }
+    let dir = if !target.trim().is_empty() { target.trim() } else { std.path.join(home, ".gemini/config/plugins/agy-blood") }
     let db_path = cfg.effective_db_path(home)
     let mres = validate_manifest_dir(dir)
     let mstat = match mres { .Ok(_) => "ok (binary + plugin.json + mcp_config.json + hooks.json parsed)", .Err(m) => "ERROR ($m)" }
@@ -154,7 +154,7 @@ pub fn cmd_uninstall(target: str, restore_backup: str) -> u8 needs { std.sys.Fs,
 }
 
 pub fn render_plugin_json() -> str {
-    r#"{"$schema":"https://antigravity.google/schemas/v1/plugin.json","name":"agy-dart","displayName":"agy-dart (agy-blood)","version":"0.1.1","description":"Native Blood runtime for agy-dart: batched code search/edits/checks, CLI output filtering, pure-Blood SQLite FTS5 + trigram context guard, and KV-cache diagnostics.","license":"MIT","keywords":["antigravity","prompt-caching","kv-cache","mcp","fts5","blood"],"logo":"assets/logo.svg","suggestedPrompts":["Search symbols across the codebase, outline large files, and apply multi-file edits with inline verification","Analyze a large build or server log locally and summarize only the root causes","Show agy-blood context savings report and verify plugin health"]}"#
+    r#"{"$schema":"https://antigravity.google/schemas/v1/plugin.json","name":"agy-blood","displayName":"agy-blood","version":"0.2.0","description":"Native Blood runtime for Google Antigravity: batched code search/edits/checks, CLI output filtering, pure-Blood SQLite FTS5 + trigram context guard, and KV-cache diagnostics.","license":"MIT","keywords":["antigravity","prompt-caching","kv-cache","mcp","fts5","blood"],"logo":"assets/logo.svg","suggestedPrompts":["Search symbols across the codebase, outline large files, and apply multi-file edits with inline verification","Analyze a large build or server log locally and summarize only the root causes","Show agy-blood context savings report and verify plugin health"]}"#
 }
 
 pub fn render_mcp_config_json(tool_loading: str) -> str {
@@ -164,10 +164,10 @@ pub fn render_mcp_config_json(tool_loading: str) -> str {
     "{\"mcpServers\":{\"fast\":{\"command\":\"sh\",\"args\":[\"-c\",\"exec \\\"$$1/bin/agy-blood\\\" mcp fast\",\"_\",\"$${PLUGIN_ROOT}\"]$fast_tools},\"context\":{\"command\":\"sh\",\"args\":[\"-c\",\"exec \\\"$$1/bin/agy-blood\\\" mcp context\",\"_\",\"$${PLUGIN_ROOT}\"],\"timeoutSeconds\":310$ctx_tools}}}\n"
 }
 
-priv fn hc(sub: str) -> str { "sh -c 'exec \"$${PLUGIN_ROOT:-$$HOME/.gemini/config/plugins/agy-dart}/bin/agy-blood\" hook $sub'" }
+priv fn hc(sub: str) -> str { "sh -c 'exec \"$${PLUGIN_ROOT:-$$HOME/.gemini/config/plugins/agy-blood}/bin/agy-blood\" hook $sub'" }
 
 pub fn render_hooks_json() -> str {
     let out = std.bytes.Bytes.new()
-    out.push_str("{\"agy-dart-lifecycle\":{\"SessionStart\":[{\"type\":\"command\",\"command\":"); std.json.push_str(mut out, hc("session-start")); out.push_str(",\"timeout\":8}],\"PreToolUse\":[{\"matcher\":\"run_command|read_file|view_file\",\"hooks\":[{\"type\":\"command\",\"command\":"); std.json.push_str(mut out, hc("pre-tool-use")); out.push_str(",\"timeout\":10}]}],\"PostToolUse\":[{\"matcher\":\"run_command|read_file|view_file|edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file|.*apply_edits|.*run_checks|.*ctx_resume|.*ctx_execute|.*ctx_index|.*ctx_batch|call_mcp_tool\",\"hooks\":[{\"type\":\"command\",\"command\":"); std.json.push_str(mut out, hc("post-tool-use")); out.push_str(",\"timeout\":5}]}],\"PreInvocation\":[{\"type\":\"command\",\"command\":"); std.json.push_str(mut out, hc("pre-invocation")); out.push_str(",\"timeout\":5}],\"Stop\":[{\"type\":\"command\",\"command\":"); std.json.push_str(mut out, hc("stop")); out.push_str(",\"timeout\":5}]}}\n")
+    out.push_str("{\"agy-blood-lifecycle\":{\"SessionStart\":[{\"type\":\"command\",\"command\":"); std.json.push_str(mut out, hc("session-start")); out.push_str(",\"timeout\":8}],\"PreToolUse\":[{\"matcher\":\"run_command|read_file|view_file\",\"hooks\":[{\"type\":\"command\",\"command\":"); std.json.push_str(mut out, hc("pre-tool-use")); out.push_str(",\"timeout\":10}]}],\"PostToolUse\":[{\"matcher\":\"run_command|read_file|view_file|edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file|.*apply_edits|.*run_checks|.*ctx_resume|.*ctx_execute|.*ctx_index|.*ctx_batch|call_mcp_tool\",\"hooks\":[{\"type\":\"command\",\"command\":"); std.json.push_str(mut out, hc("post-tool-use")); out.push_str(",\"timeout\":5}]}],\"PreInvocation\":[{\"type\":\"command\",\"command\":"); std.json.push_str(mut out, hc("pre-invocation")); out.push_str(",\"timeout\":5}],\"Stop\":[{\"type\":\"command\",\"command\":"); std.json.push_str(mut out, hc("stop")); out.push_str(",\"timeout\":5}]}}\n")
     out.into_str_lossy()
 }

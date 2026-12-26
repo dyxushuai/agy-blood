@@ -2,7 +2,7 @@ namespace agy_cli
 
 test "manifests parse as valid JSON and hooks escape quotes" {
     let p_doc = std.json.Doc.parse(render_plugin_json())?
-    assert p_doc.root().get("name") is .Some(n) && n.as_str() == .Some("agy-dart")
+    assert p_doc.root().get("name") is .Some(n) && n.as_str() == .Some("agy-blood")
 
     let m_doc = std.json.Doc.parse(render_mcp_config_json("fast-eager"))?
     let .Some(servers) = m_doc.root().get("mcpServers") else { assert false; return }
@@ -15,7 +15,7 @@ test "manifests parse as valid JSON and hooks escape quotes" {
 
     let h_raw = render_hooks_json()
     let h_doc = std.json.Doc.parse(h_raw)?
-    let .Some(lc) = h_doc.root().get("agy-dart-lifecycle") else { assert false; return }
+    let .Some(lc) = h_doc.root().get("agy-blood-lifecycle") else { assert false; return }
     assert lc.get("SessionStart") is .Some
     assert lc.get("PreToolUse") is .Some
     assert lc.get("PostToolUse") is .Some
@@ -41,10 +41,18 @@ test "install, doctor, backup collision refusal, replace, uninstall guards" {
         assert cmd_uninstall(unrelated, "") != 0u8
         assert std.sys.Fs.exists(std.path.join(unrelated, "keep.txt"))?
 
+        // Verify plugin-assets auto-discovery and __pycache__ / .pyc filtering
+        let junk_dir = std.path.join(root, "plugin-assets/skills/demo/__pycache__")
+        std.sys.Fs.make_dir_all(junk_dir)?
+        std.sys.write_text(std.path.join(junk_dir, "bad.pyc"), "junk")?
+        std.sys.write_text(std.path.join(root, "plugin-assets/skills/demo/SKILL.md"), "ok")?
+
         // Initial install + doctor
         let code1 = cmd_install(InstallArgs { target: target.clone(), tool_loading: "fast-eager" }, root)
         assert code1 == 0u8
         assert cmd_doctor(root, cfg, target) == 0u8
+        assert std.sys.Fs.exists(std.path.join(target, "skills/demo/SKILL.md"))?
+        assert !std.sys.Fs.exists(std.path.join(target, "skills/demo/__pycache__"))?
 
         // Colliding backup_dir must abort without touching target
         std.sys.Fs.make_dir_all(backup1)?

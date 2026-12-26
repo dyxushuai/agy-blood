@@ -15,7 +15,7 @@ test "seeded manifests valid across tool loading modes" (seed: u64) {
             assert s.get("args") is .Some(a) && a.encode().contains("$${PLUGIN_ROOT}")
         }
         let hdoc = std.json.Doc.parse(render_hooks_json())?
-        assert hdoc.root().get("agy-dart-lifecycle") is .Some
+        assert hdoc.root().get("agy-blood-lifecycle") is .Some
     }
 }
 

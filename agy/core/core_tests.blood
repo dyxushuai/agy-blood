@@ -31,7 +31,7 @@ test "config parses json and env overrides" {
     assert cfg.max_read_bytes == 32768u64
     assert cfg.exempt_extensions.len() == 1u64
     assert cfg.exempt_extensions[0] == ".pdf"
-    cfg.apply_env_pair("AGY_DART_READ_GUARD_MODE", "off")
+    cfg.apply_env_pair("AGY_BLOOD_READ_GUARD_MODE", "off")
     cfg.apply_env_pair("AGY_BLOOD_DB_PATH", "/tmp/custom.db")
     assert cfg.read_guard_mode == .Off
     assert cfg.effective_db_path("/home/u") == "/tmp/custom.db"

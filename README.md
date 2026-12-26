@@ -5,9 +5,9 @@
 [![MCP: 12 tools + 5 hooks](https://img.shields.io/badge/MCP-12%20tools%20%2B%205%20hooks-0ea5e9.svg)](docs/cli-and-mcp.md)
 [![Blood: 0.0.23](https://img.shields.io/badge/Blood-0.0.23-334155.svg)](https://github.com/anomalyco/blood)
 
-`agy-blood` is a native [Blood](https://github.com/anomalyco/blood) (`0.0.23`) rewrite of the core runtime of [agy-dart](https://github.com/zou172866/Antigravity-agy-dart) for Google Antigravity. It compiles to one `9.7 MiB` multicall binary with zero Node.js runtime dependency, zero custom C FFI, and `caps: []` in `agy.core`.
+`agy-blood` is a self-contained native [Blood](https://github.com/anomalyco/blood) (`0.0.23`) MCP server, lifecycle-hook runtime, and audit CLI for Google Antigravity, Claude Code, Codex CLI, and Pi. It compiles to one `9.7 MiB` multicall binary with zero Node.js runtime dependency, zero custom C FFI, and `caps: []` in `agy.core`.
 
-All runtime state stays in `~/.agy-blood/context.db` (`PRAGMA wal_autocheckpoint = 200` with passive checkpointing), leaving Node `agy-dart`'s `~/.agy-dart/context.db` untouched. `agy-blood` exposes `12` stdio MCP tools, `5` lifecycle hooks, `cli-filter`, Antigravity `1.6.4` cache and safety audits, and staged plugin installation.
+All runtime state, configuration, and backups stay self-contained under `~/.agy-blood/` (`~/.agy-blood/context.db` with `PRAGMA wal_autocheckpoint = 200` and passive checkpointing, `~/.agy-blood/config.json`, and `~/.agy-blood/backups/`). `agy-blood` exposes `12` stdio MCP tools, `5` lifecycle hooks, `cli-filter`, Antigravity `1.6.4` cache and safety audits, and staged plugin installation (`install` auto-discovers `plugin-assets/` next to the binary or repo root).
 
 ```mermaid
 flowchart LR
@@ -24,8 +24,8 @@ Keep search, indexed context, and lifecycle hooks separated behind clear capabil
 
 | Surface | Entry point | Scope | Purpose |
 | --- | --- | --- | --- |
-| `agy-dart_fast` | `agy-blood mcp fast` | `4` stdio MCP tools | `batch_search`, `read_slices`, atomic `apply_edits`, and concurrent `run_checks` (`<= 8.8 KB` inline cap). |
-| `agy-dart_context` | `agy-blood mcp context` | `8` stdio MCP tools | `ctx_execute`, `ctx_batch`, `ctx_index`, `ctx_search` (FTS5 + BM25 + CJK RRF), `ctx_resume`, `ctx_stats`, `ctx_doctor`, `ctx_purge`. |
+| `agy-blood_fast` | `agy-blood mcp fast` | `4` stdio MCP tools | `batch_search`, `read_slices`, atomic `apply_edits`, and concurrent `run_checks` (`<= 8.8 KB` inline cap). |
+| `agy-blood_context` | `agy-blood mcp context` | `8` stdio MCP tools | `ctx_execute`, `ctx_batch`, `ctx_index`, `ctx_search` (FTS5 + BM25 + CJK RRF), `ctx_resume`, `ctx_stats`, `ctx_doctor`, `ctx_purge`. |
 | Hooks and CLI | `agy-blood hook\|audit\|install` | `5` hooks + CLI | `SessionStart`, `PreToolUse`, `PostToolUse`, `PreInvocation`, `Stop`, `cli-filter`, `audit cache`, `audit safety`, and staged `install`/`doctor`/`uninstall`. |
 
 ## Quickstart
@@ -38,7 +38,7 @@ In five steps you will build `agy-blood`, install it with a backup, validate the
 curl -fsSL https://raw.githubusercontent.com/dyxushuai/agy-blood/main/scripts/install.sh | sh
 ```
 
-	Pass `--version v0.1.1`, `--prefix DIR`, `--target DIR`, `--tool-loading lazy`, `--binary-only`, or `--dry-run` via `sh -s -- ...`. To build from source with Blood `0.0.23`, `clang`, `ld.lld` (Linux), and `ripgrep` instead:
+	Pass `--version v0.2.0`, `--prefix DIR`, `--target DIR`, `--tool-loading lazy`, `--binary-only`, or `--dry-run` via `sh -s -- ...`. To build from source with Blood `0.0.23`, `clang`, `ld.lld` (Linux), and `ripgrep` instead:
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
@@ -52,18 +52,18 @@ blood build --release --lto full agy_cli.main -o target/agy-blood
 
 ```sh
 ./target/agy-blood install --replace \
-  --target ~/.gemini/config/plugins/agy-dart \
-  --backup-dir ~/.agy-dart/backups/plugin-prev-$(date +%Y%m%d-%H%M%S) \
+  --target ~/.gemini/config/plugins/agy-blood \
+  --backup-dir ~/.agy-blood/backups/plugin-prev-$(date +%Y%m%d-%H%M%S) \
   --repo-root "$(pwd)"
 ```
 
-	You should see `Installed agy-blood plugin to .../plugins/agy-dart`.
+	You should see `Installed agy-blood plugin to .../plugins/agy-blood`.
 
 3. Verify manifests, database integrity, and WAL size:
 
 ```sh
-~/.gemini/config/plugins/agy-dart/bin/agy-blood doctor
-agy plugin validate ~/.gemini/config/plugins/agy-dart --strict --json
+~/.gemini/config/plugins/agy-blood/bin/agy-blood doctor
+agy plugin validate ~/.gemini/config/plugins/agy-blood --strict --json
 ```
 
 	`doctor` reports `manifests: ok` and `db (...): ok (... wal=...)`; `agy plugin validate` prints `"findings": []`.
@@ -71,8 +71,8 @@ agy plugin validate ~/.gemini/config/plugins/agy-dart --strict --json
 4. Inspect Antigravity `1.6.4` KV-cache and safety logs:
 
 ```sh
-~/.gemini/config/plugins/agy-dart/bin/agy-blood audit cache
-~/.gemini/config/plugins/agy-dart/bin/agy-blood audit safety
+~/.gemini/config/plugins/agy-blood/bin/agy-blood audit cache
+~/.gemini/config/plugins/agy-blood/bin/agy-blood audit safety
 ```
 
 	`audit cache` reads disjoint and inclusive token schemas from the newest `transcript.jsonl`; `audit safety` scans bounded `256 KiB` tails across recent `cli-*.log` files.
@@ -81,8 +81,8 @@ agy plugin validate ~/.gemini/config/plugins/agy-dart --strict --json
 
 ```sh
 ./target/agy-blood uninstall \
-  --target ~/.gemini/config/plugins/agy-dart \
-  --restore-backup ~/.agy-dart/backups/plugin-prev-<timestamp>
+  --target ~/.gemini/config/plugins/agy-blood \
+  --restore-backup ~/.agy-blood/backups/plugin-prev-<timestamp>
 ```
 
 	`uninstall` restores the backup directory atomically after checking `plugin.json`.
@@ -105,7 +105,7 @@ Cold hooks hit the Linux `fork+execve` floor (`~1.0-1.2 ms`). `ctx_index` lags C
 
 ## How agy-blood compares
 
-| Dimension | `agy-blood` (`0.1.1`) | Node `agy-dart` v1.22.13 | Antigravity without plugin |
+| Dimension | `agy-blood` (`0.2.0`) | Node `agy-dart` v1.22.13 | Antigravity without plugin |
 | --- | --- | --- | --- |
 | Runtime dependency | None (`9.7 MiB` binary) | Node.js runtime | None |
 | Custom C FFI | None (`pkg/diff` allowlist) | `node:sqlite` C binding | Not applicable |

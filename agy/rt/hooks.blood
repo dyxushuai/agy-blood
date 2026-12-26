@@ -35,7 +35,7 @@ priv fn open_store_opt(path: str) -> Option<Store> needs { std.sys.Fs, std.sys.C
 pub fn handle_session_start(raw_stdin: str, cfg: agy_core.Config, db_path: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let .Some(doc) = parse_root(raw_stdin) else { return "{}" }
     let root = doc.root()
-    let proto = agy_core.detect_hook_protocol(root, std.sys.Env.var("AGY_DART_HOOK_PROTOCOL") ?? "")
+    let proto = agy_core.detect_hook_protocol(root, std.sys.Env.var("AGY_BLOOD_HOOK_PROTOCOL") ?? "")
     let is_sub = agy_core.is_subagent_payload(root, std.sys.Env.var("ANTIGRAVITY_PARENT_CONVERSATION_ID") ?? "", std.sys.Env.var("ANTIGRAVITY_SUBAGENT") ?? "", std.sys.Env.var("ANTIGRAVITY_SWARM_WORKER") ?? "")
     let ws_dir = agy_core.find_str_nested(root, "cwd") ?? agy_core.find_str_nested(root, "workspaceRoot") ?? std.sys.Env.var("ANTIGRAVITY_WORKSPACE_ROOT") ?? ""
     let db_ok = (try { std.sys.Fs.exists(db_path)? }) is .Ok(true)
@@ -75,13 +75,13 @@ pub fn handle_session_start(raw_stdin: str, cfg: agy_core.Config, db_path: str) 
             }
         }
     }
-    agy_core.encode_session_start_output(proto, if snap.is_empty() { "agy-dart active: workspace context" } else { "agy-dart active: workspace context\n$snap" })
+    agy_core.encode_session_start_output(proto, if snap.is_empty() { "agy-blood active: workspace context" } else { "agy-blood active: workspace context\n$snap" })
 }
 
 pub fn handle_pre_tool_use(raw_stdin: str, cfg: agy_core.Config, db_path: str, self_bin: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let .Some(doc) = parse_root(raw_stdin) else { return "{\"decision\":\"allow\"}" }
     let root = doc.root()
-    let proto = agy_core.detect_hook_protocol(root, std.sys.Env.var("AGY_DART_HOOK_PROTOCOL") ?? "")
+    let proto = agy_core.detect_hook_protocol(root, std.sys.Env.var("AGY_BLOOD_HOOK_PROTOCOL") ?? "")
     let (tool_name, args_json) = extract_tool_call(root)
     if tool_name != "read_file" && tool_name != "view_file" && tool_name != "run_command" { return agy_core.encode_pre_tool_allow(proto) }
     let .Ok(args_doc) = (try { std.json.Doc.parse(args_json)? }) else { return agy_core.encode_pre_tool_allow(proto) }
@@ -131,7 +131,7 @@ priv fn evaluate_read_tool(proto: agy_core.HookProtocol, tool_name: str, args: s
             let blocked = (try { store.cas_meta("sens_warn:$session_id:$abs", "1")? }) is .Ok(true)
             if !blocked { let _ = try { store.set_meta("sens_warn:$session_id:$abs", "0")? } }
             Store.close(move store)
-            if blocked { return agy_core.encode_pre_tool_deny(proto, "[agy-dart sensitive-file] '$raw_path' (${sens.reason}). Retry $tool_name once to inspect.") }
+            if blocked { return agy_core.encode_pre_tool_deny(proto, "[agy-blood sensitive-file] '$raw_path' (${sens.reason}). Retry $tool_name once to inspect.") }
         }
     }
     let ext = agy_core.ext_of_path(abs)
@@ -378,7 +378,7 @@ pub fn handle_pre_invocation(raw_stdin: str, cfg: agy_core.Config, db_path: str)
     if !has_compact {
         let won = (try { store.cas_meta("cache_watch_$watch:$direct_conv", "1")? }) is .Ok(true)
         if !won { return "{}" }
-        return agy_core.encode_pre_invocation_anchor("[agy-dart cache-watch] Context at ${metrics.last_context_tokens}/${cfg.window_tokens} tokens ($watch). Consider /compact soon.")
+        return agy_core.encode_pre_invocation_anchor("[agy-blood cache-watch] Context at ${metrics.last_context_tokens}/${cfg.window_tokens} tokens ($watch). Consider /compact soon.")
     }
     let won = (try { store.cas_meta("compact_anchor_injected:$direct_conv", metrics.last_compaction_id)? }) is .Ok(true)
     if !won { return "{}" }

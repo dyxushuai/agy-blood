@@ -3,7 +3,7 @@
   <rect x="0" y="0" width="1280" height="8" fill="#c81e1e"/>
 
   <text x="88" y="138" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="84" font-weight="700" fill="#111318" letter-spacing="-3.5">agy-blood<tspan fill="#c81e1e">.</tspan></text>
-  <text x="88" y="196" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="28" font-weight="400" fill="#4b5563">Native Blood rewrite of agy-dart for Google Antigravity.</text>
+  <text x="88" y="196" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="28" font-weight="400" fill="#4b5563">Self-contained native Blood plugin for coding agents.</text>
   <text x="88" y="234" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="28" font-weight="400" fill="#4b5563">9.7 MiB binary. Zero Node.js. Zero custom C FFI.</text>
 
   <line x1="88" y1="286" x2="1192" y2="286" stroke="#e2e5ea" stroke-width="1.5"/>

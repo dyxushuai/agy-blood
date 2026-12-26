@@ -447,7 +447,7 @@ def check_install_suite():
             with open(os.path.join(target, fname)) as f:
                 json.load(f)
         with open(os.path.join(target, "hooks.json")) as f:
-            hooks = json.load(f)["agy-dart-lifecycle"]
+            hooks = json.load(f)["agy-blood-lifecycle"]
         hook_env = {**os.environ, "PLUGIN_ROOT": target, "AGY_BLOOD_DB_PATH": os.path.join(tmp, "h.db")}
         for ev, entries in hooks.items():
             for entry in entries:
