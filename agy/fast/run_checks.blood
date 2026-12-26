@@ -1,0 +1,80 @@
+/// `run_checks`: concurrent shell check execution via `std.sys.run_batch` with `<= 8800B` budget.
+namespace agy_fast
+
+pub struct CheckCommand {
+    pub name: str = ""
+    pub command: str
+    pub cwd: str = ""
+    pub timeout_sec: u64 = 0u64
+}
+
+/// Runs 1-12 shell checks concurrently (width 1-8) and returns secret-redacted Markdown `<= 8800B`.
+pub fn run_checks(
+    ws: Workspace,
+    commands: [CheckCommand],
+    concurrency: u64,
+    default_timeout_sec: u64,
+    output_mode: str,
+    max_chars: u64,
+    redact: bool,
+) -> (str, bool) needs { std.sys.Fs, std.sys.Process } {
+    if commands.is_empty() { return ("No commands provided.\n", false) }
+    let count = if commands.len() > 12u64 { 12u64 } else { commands.len() }
+    let width = if concurrency == 0u64 { 4u64 } else if concurrency > 8u64 { 8u64 } else { concurrency }
+    let def_to = if default_timeout_sec == 0u64 { 60u64 } else if default_timeout_sec > 170u64 { 170u64 } else { default_timeout_sec }
+    let cmds: Vec<std.sys.Command> = []
+    let labels: Vec<str> = []
+    let ws_root: view str = ws.root
+    for i in 0..count {
+        let cc = commands[i]
+        let label = if !cc.name.trim().is_empty() { cc.name.trim() } else { "check-${i + 1u64}" }
+        labels.push(label)
+        let dir = if !cc.cwd.trim().is_empty() {
+            match ws.resolve_contained(cc.cwd, false) {
+                .Ok((abs, _)) => abs,
+                .Err(_) => ws_root.to_owned(),
+            }
+        } else {
+            ws_root.to_owned()
+        }
+        let to = if cc.timeout_sec == 0u64 { def_to } else if cc.timeout_sec > 170u64 { 170u64 } else { cc.timeout_sec }
+        let c = std.sys.command("sh")
+        std.sys.in_dir(mut c, dir)
+        std.sys.timeout(mut c, to * 1000000000u64)
+        std.sys.arg(mut c, "-c")
+        std.sys.arg(mut c, cc.command)
+        cmds.push(c)
+    }
+    let outputs = match try { std.sys.run_batch(cmds, width)? } {
+        .Ok(outs) => outs,
+        .Err(_) => return ("ERROR: failed to execute check batch\n", false),
+    }
+    let budget = agy_core.clamp_budget(max_chars, agy_core.DEFAULT_MAX_CHARS, agy_core.MAX_INLINE_BYTES)
+    let sections: Vec<str> = []
+    let sizes: Vec<u64> = []
+    let all_ok = true
+    for i in 0..outputs.len() {
+        let o = outputs[i]
+        let code = exit_code_i64(o.status)
+        if code != 0i64 || o.timed_out { all_ok = false }
+        let status_tag = if o.timed_out { "TIMEOUT" } else if code == 0i64 { "PASS" } else { "FAIL exit=$code" }
+        let combined = if o.stderr.is_empty() { o.stdout } else { "${o.stdout}\n${o.stderr}" }
+        let clean = agy_core.strip_ansi_and_progress(combined)
+        let body = if output_mode == "full" {
+            clean
+        } else {
+            agy_core.filter_cli_output("cargo-test", clean, code, 2400u64)
+        }
+        let sec = "### ${labels[i]} [$status_tag]\n$body\n"
+        sizes.push(sec.len())
+        sections.push(sec)
+    }
+    let allocs = agy_core.water_fill_budgets(sizes, budget)
+    let out = std.bytes.Bytes.new()
+    for i in 0..sections.len() {
+        let part = agy_core.truncate_with_suffix(sections[i], allocs[i], "\n... [truncated]\n")
+        if out.len() + part.len() > budget { break }
+        out.push_str(part)
+    }
+    (agy_core.redact_secrets(agy_core.truncate_utf8_bytes(out.into_str_lossy(), agy_core.MAX_INLINE_BYTES), redact).text, all_ok)
+}

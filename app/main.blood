@@ -3,13 +3,59 @@ namespace agy_cli
 pub fn main() -> u8 fails { std.sys.IoError } {
     provide { std.sys.Host } {
         let args = std.os.args()
-        if args.len() > 0 && (args[0] == "--version" || args[0] == "-V") {
+        let home = std.sys.Env.var("HOME") ?? "."
+        let cfg = load_runtime_config(home)
+        let default_cwd = if !cfg.default_cwd.is_empty() { cfg.default_cwd } else { std.sys.Env.var("ANTIGRAVITY_WORKSPACE_ROOT") ?? "." }
+        if args.len() == 0u64 || args[0] == "--help" || args[0] == "-h" {
+            std.sys.Stdio.write_out("agy-blood ${agy_core.VERSION}\nUsage: agy-blood <mcp fast|context|unified | hook <event> | cli-filter | audit <cache|safety> | install | doctor | uninstall | --version>\n")?
+            return 0u8
+        }
+        if args[0] == "--version" || args[0] == "-V" {
             std.sys.Stdio.write_out("agy-blood ${agy_core.VERSION}\n")?
             return 0u8
         }
-        std.sys.Stdio.write_out("agy-blood ${agy_core.VERSION}\n")?
-        0u8
+        if args[0] == "mcp" && args.len() >= 2u64 {
+            if args[1] == "fast" {
+                return agy_mcp_host.run_fast_mcp_server(default_cwd, cfg.secret_redaction)
+            }
+        }
+        std.sys.Stdio.eprintln("agy-blood: unknown or unimplemented command")
+        1u8
     }
+}
+
+priv fn load_runtime_config(home: str) -> agy_core.Config needs { std.sys.Fs, std.sys.Env } {
+    let cfg = agy_core.Config.default()
+    let cfg_path = match std.sys.Env.var("AGY_DART_CONFIG_PATH") {
+        .Some(p) => if !p.trim().is_empty() { p.trim() } else { std.path.join(std.path.join(home, ".agy-blood"), "config.json") },
+        .None => std.path.join(std.path.join(home, ".agy-blood"), "config.json"),
+    }
+    let txt_opt: Option<str> = try { std.sys.Fs.read_text(cfg_path)? }
+    if txt_opt is .Some(txt) {
+        cfg.apply_json(txt)
+    }
+    let env_keys: [str; 13] = [
+        "AGY_BLOOD_DB_PATH",
+        "AGY_DART_DB_PATH",
+        "AGY_DART_DEFAULT_CWD",
+        "AGY_DART_READ_HOOK",
+        "AGY_DART_READ_GUARD_MODE",
+        "AGY_DART_READ_DEDUP",
+        "AGY_DART_DIFF_READ",
+        "AGY_DART_CLI_FILTER",
+        "AGY_DART_NO_CLI_FILTER",
+        "AGY_DART_SECRET_REDACTION",
+        "AGY_DART_SENSITIVE_FILE_GUARD",
+        "AGY_DART_ALLOW_PRIVATE_URLS",
+        "AGY_DART_TOOL_LOADING",
+    ]
+    for i in 0..env_keys.len() {
+        let k = env_keys[i]
+        if std.sys.Env.var(k) is .Some(v) {
+            cfg.apply_env_pair(k, v)
+        }
+    }
+    cfg
 }
 
 test "agy_cli smoke" {

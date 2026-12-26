@@ -1,0 +1,256 @@
+/// `batch_search`: 1-20 workspace text, regex, glob, fuzzy-path, and read-only git queries.
+namespace agy_fast
+
+pub struct SearchQuery {
+    pub qtype: str
+    pub pattern: str
+    pub path: str = ""
+    pub glob_filter: str = ""
+    pub case_sensitive: bool = false
+    pub file_type: str = ""
+    pub multiline: bool = false
+    pub output_mode: str = "content"
+    pub sort_by: str = "path"
+    pub context_lines: u64 = 0u64
+    pub max_results: u64 = 50u64
+}
+
+/// Executes 1-20 search queries in order and water-fills Markdown output to `<= max_chars` (capped 8800B).
+pub fn run_batch_search(
+    ws: Workspace,
+    queries: [SearchQuery],
+    max_chars: u64,
+    redact: bool,
+) -> str needs { std.sys.Fs, std.sys.Process } {
+    if queries.is_empty() { return "No queries provided.\n" }
+    let cap = if queries.len() > 20u64 { 20u64 } else { queries.len() }
+    let budget = agy_core.clamp_budget(max_chars, agy_core.DEFAULT_MAX_CHARS, agy_core.MAX_INLINE_BYTES)
+    let sections: Vec<str> = []
+    let sizes: Vec<u64> = []
+    for i in 0..cap {
+        let q = queries[i]
+        let body = run_one_query(ws, q)
+        let header = "## Query ${i + 1u64} [${q.qtype}]\n"
+        let full = "$header$body"
+        sizes.push(full.len())
+        sections.push(full)
+    }
+    let allocs = agy_core.water_fill_budgets(sizes, budget)
+    let out = std.bytes.Bytes.new()
+    for i in 0..sections.len() {
+        let part = agy_core.truncate_with_suffix(sections[i], allocs[i], "\n... [truncated]\n")
+        if out.len() + part.len() > budget {
+            let rem = if budget > out.len() { budget - out.len() } else { 0u64 }
+            if rem > 32u64 {
+                out.push_str(agy_core.truncate_utf8_bytes(part, rem))
+            }
+            break
+        }
+        out.push_str(part)
+        if !part.ends_with("\n") { out.push_byte('\n') }
+    }
+    let text = agy_core.truncate_utf8_bytes(out.into_str_lossy(), agy_core.MAX_INLINE_BYTES)
+    agy_core.redact_secrets(text, redact).text
+}
+
+priv fn run_one_query(ws: Workspace, q: SearchQuery) -> str needs { std.sys.Fs, std.sys.Process } {
+    if q.pattern.trim().is_empty() { return "error: empty pattern\n" }
+    if q.qtype == "git" { return run_readonly_git(ws, q.pattern, q.max_results) }
+    let start_dir = if !q.path.trim().is_empty() {
+        match ws.resolve_contained(q.path, false) {
+            .Ok((abs, _)) => abs,
+            .Err(msg) => return "error: $msg\n",
+        }
+    } else {
+        ws.root.clone()
+    }
+    let files = collect_workspace_files(ws, start_dir, q.glob_filter, q.file_type, 2000u64)
+    if q.qtype == "glob" {
+        return run_glob_query(files, q.pattern, q.max_results)
+    }
+    if q.qtype == "fuzzy" {
+        return run_fuzzy_query(files, q.pattern, q.max_results)
+    }
+    if q.qtype == "text" || q.qtype == "regex" {
+        return run_content_query(ws, files, q)
+    }
+    "error: unsupported query type '${q.qtype}'\n"
+}
+
+/// Walks files strictly inside `start_dir`, honoring `.antigravityignore`, default ignored dirs, and sensitive guard.
+pub fn collect_workspace_files(
+    ws: Workspace,
+    start_dir: str,
+    glob_filter: str,
+    file_type: str,
+    max_files: u64,
+) -> Vec<(str, str)> needs { std.sys.Fs } {
+    let opts = walk.Options.new([start_dir.clone()])
+    let w = walk.Walk.new(opts)
+    let out: Vec<(str, str)> = []
+    loop {
+        let .Some(entry) = w.next() else { break }
+        if entry.kind != std.sys.FileKind.File { continue }
+        let rel = relative_to_root(entry.path, ws.root)
+        if is_skipped_rel(rel) || ws.ignore.is_ignored(rel, false) { continue }
+        if agy_core.detect_sensitive_file(entry.path).matched { continue }
+        if agy_core.is_binary_or_exempt_ext(agy_core.ext_of_path(rel)) { continue }
+        if !file_type.trim().is_empty() && !agy_core.file_type_matches(rel, file_type) { continue }
+        if !glob_filter.trim().is_empty() {
+            let gf = glob_filter.trim()
+            if gf.starts_with("!") {
+                let pat: view str = gf[1..gf.len()]
+                if agy_core.glob_match(pat.to_owned(), rel) { continue }
+            } else if !agy_core.glob_match(gf, rel) && !agy_core.glob_match(gf, entry.name) {
+                continue
+            }
+        }
+        out.push((entry.path, rel))
+        if out.len() >= max_files { break }
+    }
+    out
+}
+
+priv fn is_skipped_rel(rel: str) -> bool {
+    for seg in rel.split("/") {
+        if agy_core.is_default_ignored_dir(seg) { return true }
+    }
+    false
+}
+
+priv fn run_glob_query(files: Vec<(str, str)>, pattern: str, max_results: u64) -> str {
+    let cap = clamp_max_results(max_results)
+    let out = std.bytes.Bytes.new()
+    let hits = 0u64
+    for i in 0..files.len() {
+        let (_, rel) = files[i]
+        if agy_core.glob_match(pattern, rel) || agy_core.glob_match(pattern, path_leaf(rel)) {
+            out.push_str("$rel\n")
+            hits += 1u64
+            if hits >= cap { break }
+        }
+    }
+    if hits == 0u64 { return "(no matching files)\n" }
+    out.into_str_lossy()
+}
+
+priv fn run_fuzzy_query(files: Vec<(str, str)>, pattern: str, max_results: u64) -> str {
+    let cap = clamp_max_results(max_results)
+    let rels: Vec<str> = []
+    for i in 0..files.len() {
+        let (_, rel) = files[i]
+        rels.push(rel.clone())
+    }
+    let m = fuzzy.Matcher.new(.Smart)
+    let ranked = m.rank_lines(pattern, rels, cap, .Fuzzy)
+    if ranked.is_empty() { return "(no fuzzy matches)\n" }
+    let out = std.bytes.Bytes.new()
+    for r in ranked {
+        out.push_str("${rels[r.index]}\n")
+    }
+    out.into_str_lossy()
+}
+
+priv fn run_content_query(ws: Workspace, files: Vec<(str, str)>, q: SearchQuery) -> str needs { std.sys.Fs } {
+    let cap = clamp_max_results(q.max_results)
+    let compiled: Option<regex.Matcher> = if q.qtype == "regex" {
+        let pat = if q.case_sensitive { q.pattern.clone() } else { "(?i)${q.pattern}" }
+        match try { regex.Matcher.compile(pat, regex.CompileOptions {})? } {
+            .Ok(m) => .Some(m),
+            .Err(_) => return "error: invalid or unsupported regex pattern\n",
+        }
+    } else {
+        .None
+    }
+    let needle = if q.case_sensitive { q.pattern.clone() } else { agy_core.ascii_lower(q.pattern) }
+    let out = std.bytes.Bytes.new()
+    let total_hits = 0u64
+    let ctx = if q.context_lines > 5u64 { 5u64 } else { q.context_lines }
+    let _ = ws
+    for i in 0..files.len() {
+        if total_hits >= cap { break }
+        let (abs, rel) = files[i]
+        let txt_opt: Option<str> = try { std.sys.Fs.read_text(abs)? }
+        let .Some(txt) = txt_opt else { continue }
+        let lines = txt.lines()
+        let file_hits = 0u64
+        for li in 0..lines.len() {
+            let line = lines[li]
+            let matched = match compiled {
+                .Some(m) => regex.is_match(m, line),
+                .None => {
+                    let hay = if q.case_sensitive { line } else { agy_core.ascii_lower(line) }
+                    hay.contains(needle)
+                }
+            }
+            if !matched { continue }
+            file_hits += 1u64
+            total_hits += 1u64
+            if q.output_mode == "files_with_matches" {
+                out.push_str("$rel\n")
+                break
+            }
+            if q.output_mode == "content" {
+                if ctx > 0u64 {
+                    let lo = if li > ctx { li - ctx } else { 0u64 }
+                    let hi = if li + ctx + 1u64 < lines.len() { li + ctx + 1u64 } else { lines.len() }
+                    for j in lo..hi {
+                        let sep = if j == li { ":" } else { "-" }
+                        out.push_str("${rel}${sep}${j + 1u64}${sep} ${agy_core.truncate_utf8_bytes(lines[j], 200u64)}\n")
+                    }
+                } else {
+                    out.push_str("${rel}:${li + 1u64}: ${agy_core.truncate_utf8_bytes(line, 200u64)}\n")
+                }
+            }
+            if total_hits >= cap { break }
+        }
+        if q.output_mode == "count" && file_hits > 0u64 {
+            out.push_str("${rel}:${file_hits}\n")
+        }
+    }
+    if total_hits == 0u64 { return "(no matches)\n" }
+    out.into_str_lossy()
+}
+
+priv fn run_readonly_git(ws: Workspace, pattern: str, max_results: u64) -> str needs { std.sys.Process } {
+    let raw_args = pattern.trim().split(" ")
+    let args: Vec<str> = []
+    for a in raw_args {
+        if !a.trim().is_empty() { args.push(a.trim()) }
+    }
+    if args.is_empty() { return "error: empty git arguments\n" }
+    let sub = args[0]
+    let allowed = sub == "status" || sub == "log" || sub == "diff" || sub == "show" ||
+        sub == "rev-parse" || sub == "ls-files" || sub == "branch" || sub == "tag" ||
+        sub == "blame" || sub == "grep" || sub == "shortlog" || sub == "describe"
+    if !allowed {
+        return "error: disallowed git subcommand '$sub' (read-only allowlist)\n"
+    }
+    let cmd = std.sys.command("git")
+    std.sys.in_dir(mut cmd, ws.root)
+    std.sys.timeout(mut cmd, 15u64 * 1000000000u64)
+    std.sys.arg(mut cmd, "--no-optional-locks")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, "core.fsmonitor=false")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, "core.hooksPath=")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, "diff.external=")
+    for a in args { std.sys.arg(mut cmd, a) }
+    let res = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { .. } => return "error: failed to execute git\n",
+    }
+    let combined = if res.stderr.is_empty() { res.stdout } else { "${res.stdout}\n${res.stderr}" }
+    let _ = max_results
+    if combined.trim().is_empty() { "(empty git output)\n" } else { "$combined\n" }
+}
+
+priv fn clamp_max_results(v: u64) -> u64 {
+    if v == 0u64 { 50u64 } else if v > 200u64 { 200u64 } else { v }
+}
+
+priv fn path_leaf(p: str) -> str {
+    let segs = p.split("/")
+    if segs.is_empty() { return p.clone() }
+    segs[segs.len() - 1u64].clone()
+}

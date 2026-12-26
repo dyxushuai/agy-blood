@@ -1,0 +1,80 @@
+/// Workspace resolution, strict containment checks, `.antigravityignore` loading, and sensitive file blocking.
+namespace agy_fast
+
+pub struct Workspace {
+    pub root: str
+    pub ignore: agy_core.IgnoreSet
+}
+
+/// Resolves the canonical workspace root and loads `.antigravityignore` if present.
+pub fn Workspace.open(raw_root: str) -> Workspace needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let candidate = if !raw_root.trim().is_empty() {
+        raw_root.trim()
+    } else if std.sys.Env.var("ANTIGRAVITY_WORKSPACE_ROOT") is .Some(v) && !v.trim().is_empty() {
+        v.trim()
+    } else {
+        "."
+    }
+    let resolved = std.sys.Fs.resolve(candidate)?
+    let ig_path = std.path.join(resolved, ".antigravityignore")
+    let ig_opt: Option<str> = try { std.sys.Fs.read_text(ig_path)? }
+    let ig = match ig_opt {
+        .Some(txt) => agy_core.IgnoreSet.parse(txt),
+        .None => agy_core.IgnoreSet.empty(),
+    }
+    Workspace { root: resolved, ignore: ig }
+}
+
+/// Resolves `raw_path` strictly inside `ws.root`, rejecting traversal, external symlinks, and sensitive files.
+pub fn Workspace.resolve_contained(ws: Workspace, raw_path: str, allow_missing: bool) -> Result<(str, str), str> needs { std.sys.Fs } {
+    let clean = raw_path.trim()
+    if clean.is_empty() { return .Err("empty path") }
+    let joined = if clean.starts_with("/") { clean.clone() } else { std.path.join(ws.root, clean) }
+    let norm = std.path.normalize(joined)
+    let resolved = match try { std.sys.Fs.resolve(norm)? } {
+        .Ok(r) => r,
+        .Err(_) => {
+            if !allow_missing { return .Err("path not found: $raw_path") }
+            // Verify parent exists inside workspace
+            match try { std.path.parent(norm)? } {
+                .Ok(parent) => match try { std.sys.Fs.resolve(parent)? } {
+                    .Ok(rp) => {
+                        if !is_inside_root(rp, ws.root) {
+                            return .Err("path escapes workspace: $raw_path")
+                        }
+                        norm
+                    }
+                    .Err(_) => norm,
+                }
+                .Err(_) => return .Err("invalid path: $raw_path"),
+            }
+        }
+    }
+    if !is_inside_root(resolved, ws.root) {
+        return .Err("path escapes workspace: $raw_path")
+    }
+    let sens = agy_core.detect_sensitive_file(resolved)
+    if sens.matched {
+        return .Err("blocked sensitive file (${sens.reason}): $raw_path")
+    }
+    let rel = relative_to_root(resolved, ws.root)
+    .Ok((resolved, rel))
+}
+
+/// Checks whether `abs_path` is equal to or a strict descendant of canonical `root`.
+pub fn is_inside_root(abs_path: str, root: str) -> bool {
+    if abs_path == root { return true }
+    if root == "/" { return abs_path.starts_with("/") }
+    abs_path.starts_with("$root/")
+}
+
+/// Computes workspace-relative path for `abs_path` inside `root`.
+pub fn relative_to_root(abs_path: str, root: str) -> str {
+    if abs_path == root { return "." }
+    let prefix = if root == "/" { "/" } else { "$root/" }
+    if abs_path.starts_with(prefix) {
+        let tail: view str = abs_path[prefix.len()..abs_path.len()]
+        return tail.to_owned()
+    }
+    abs_path.clone()
+}

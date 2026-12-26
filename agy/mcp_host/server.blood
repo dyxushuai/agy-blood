@@ -1,0 +1,26 @@
+/// Stdio MCP server runner for `fast` (using `pkg/mcp` + `pkg/mcp/stdio`).
+namespace agy_mcp_host
+
+/// Runs the `agy-dart_fast` stdio MCP server loop until EOF or broken pipe.
+pub fn run_fast_mcp_server(default_cwd: str, redact: bool) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    try {
+        let tools = register_fast_tools()?
+        let catalog = mcp.Catalog.new(mcp.Catalog.Spec { tools })?
+        let cfg = mcp.Session.Config.new("agy-dart_fast", agy_core.VERSION.clone())
+        let session = mcp.Session.new(move cfg, move catalog)?
+        let runner = mcp.stdio.Runner.new()
+        while runner.next(mut session)? is .Some(event) {
+            match move event {
+                .CallTool { call } => {
+                    let result = dispatch_fast_tool(call.name, call.arguments_raw, default_cwd, redact)
+                    let _ = session.reply_tool(call.id, move result)
+                }
+                _ => ()
+            }
+        }
+        0u8
+    } catch {
+        mcp.Error { message, .. } => { std.sys.Stdio.eprintln("agy-blood fast mcp: $message"); 1u8 }
+        mcp.stdio.Error { message, .. } => { std.sys.Stdio.eprintln("agy-blood fast mcp: $message"); 1u8 }
+    }
+}

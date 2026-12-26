@@ -1,0 +1,126 @@
+/// `read_slices`: batched symbol outlines (with optional outline_cache) and 1-based line ranges.
+namespace agy_fast
+
+@derive(Copy)
+pub struct LineRange {
+    pub start_line: u64
+    pub end_line: u64
+}
+
+pub struct SliceRequest {
+    pub path: str
+    pub ranges: Vec<LineRange>
+}
+
+/// Parses shorthand `"path:1-5,9-12"` into a `SliceRequest`.
+pub fn parse_line_range_spec(spec: str) -> Result<SliceRequest, str> {
+    let s = spec.trim()
+    let colon = 0u64
+    let found = false
+    for i in 0..s.len() {
+        if s.byte(i) == ':' { colon = i; found = true }
+    }
+    if !found || colon == 0u64 || colon + 1u64 >= s.len() {
+        return .Err("invalid lineRange spec '$spec' (expected path:start-end)")
+    }
+    let p_v: view str = s[0..colon]
+    let r_v: view str = s[(colon + 1u64)..s.len()]
+    let ranges: Vec<LineRange> = []
+    for part in r_v.to_owned().split(",") {
+        let seg = part.trim()
+        if seg.is_empty() { continue }
+        if (try { seg.find("-")? }) is .Ok(dash) {
+            let lo_v: view str = seg[0..dash]
+            let hi_v: view str = seg[(dash + 1u64)..seg.len()]
+            let lo = try { std.num.parse_u64(lo_v.trim())? } catch { std.Malformed { .. } | std.Overflow { .. } => return .Err("bad start line in '$spec'") }
+            let hi = try { std.num.parse_u64(hi_v.trim())? } catch { std.Malformed { .. } | std.Overflow { .. } => return .Err("bad end line in '$spec'") }
+            if lo < 1u64 || hi < lo { return .Err("invalid range '$seg' in '$spec'") }
+            ranges.push(LineRange { start_line: lo, end_line: hi })
+        } else {
+            let line = try { std.num.parse_u64(seg)? } catch { std.Malformed { .. } | std.Overflow { .. } => return .Err("bad line number in '$spec'") }
+            if line < 1u64 { return .Err("line must be >= 1 in '$spec'") }
+            ranges.push(LineRange { start_line: line, end_line: line })
+        }
+    }
+    if ranges.is_empty() { return .Err("no line ranges parsed in '$spec'") }
+    .Ok(SliceRequest { path: p_v.trim(), ranges })
+}
+
+/// Runs batched outline and slice reads, secret-redacted and water-filled to `<= max_chars` (capped 8800B).
+pub fn run_read_slices(
+    ws: Workspace,
+    outlines: [str],
+    slices: [SliceRequest],
+    line_ranges: [str],
+    max_chars: u64,
+    redact: bool,
+) -> str needs { std.sys.Fs } {
+    let budget = agy_core.clamp_budget(max_chars, agy_core.DEFAULT_MAX_CHARS, agy_core.MAX_INLINE_BYTES)
+    let blocks: Vec<str> = []
+    let sizes: Vec<u64> = []
+    let o_cap = if outlines.len() > 40u64 { 40u64 } else { outlines.len() }
+    for i in 0..o_cap {
+        let p = outlines[i]
+        let rendered = match ws.resolve_contained(p, false) {
+            .Ok((abs, rel)) => {
+                let txt_opt: Option<str> = try { std.sys.Fs.read_text(abs)? }
+                match txt_opt {
+                    .Some(txt) => {
+                        let syms = agy_core.extract_outline_symbols(rel, txt)
+                        agy_core.render_outline(rel, agy_core.count_lines(txt), syms, 4000u64)
+                    }
+                    .None => "### $p\nerror: unreadable file\n",
+                }
+            }
+            .Err(msg) => "### $p\nerror: $msg\n",
+        }
+        sizes.push(rendered.len())
+        blocks.push(rendered)
+    }
+    let all_slices: Vec<SliceRequest> = []
+    for s in slices {
+        if all_slices.len() < 30u64 { all_slices.push(s.clone()) }
+    }
+    for spec in line_ranges {
+        if all_slices.len() >= 30u64 { break }
+        match parse_line_range_spec(spec) {
+            .Ok(sr) => all_slices.push(sr),
+            .Err(msg) => {
+                let err = "### $spec\nerror: $msg\n"
+                sizes.push(err.len())
+                blocks.push(err)
+            }
+        }
+    }
+    for sr in all_slices {
+        let rendered = render_slice_request(ws, sr)
+        sizes.push(rendered.len())
+        blocks.push(rendered)
+    }
+    if blocks.is_empty() { return "No outlines or ranges requested.\n" }
+    let allocs = agy_core.water_fill_budgets(sizes, budget)
+    let out = std.bytes.Bytes.new()
+    for i in 0..blocks.len() {
+        let part = agy_core.truncate_with_suffix(blocks[i], allocs[i], "\n... [truncated]\n")
+        if out.len() + part.len() > budget { break }
+        out.push_str(part)
+        if !part.ends_with("\n") { out.push_byte('\n') }
+    }
+    agy_core.redact_secrets(agy_core.truncate_utf8_bytes(out.into_str_lossy(), agy_core.MAX_INLINE_BYTES), redact).text
+}
+
+priv fn render_slice_request(ws: Workspace, sr: SliceRequest) -> str needs { std.sys.Fs } {
+    let (abs, rel) = match ws.resolve_contained(sr.path, false) {
+        .Ok(pair) => pair,
+        .Err(msg) => return "### ${sr.path}\nerror: $msg\n",
+    }
+    let txt_opt: Option<str> = try { std.sys.Fs.read_text(abs)? }
+    let .Some(txt) = txt_opt else { return "### $rel\nerror: unreadable file\n" }
+    let out = std.bytes.Bytes.new()
+    out.push_str("### $rel\n")
+    for r in sr.ranges {
+        out.push_str("#### L${r.start_line}-${r.end_line}\n")
+        out.push_str(agy_core.slice_lines_numbered(txt, r.start_line, r.end_line, 4000u64))
+    }
+    out.into_str_lossy()
+}
