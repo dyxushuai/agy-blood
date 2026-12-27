@@ -33,11 +33,10 @@ blood build --release --lto full agy_cli.main -o target/agy-blood
 ```sh
 ./target/agy-blood install --replace \
   --target ~/.gemini/config/plugins/agy-blood \
-  --backup-dir ~/.agy-blood/backups/plugin-prev-$(date +%Y%m%d-%H%M%S) \
-  --repo-root "$(pwd)"
+  --backup-dir ~/.agy-blood/backups/plugin-prev-$(date +%Y%m%d-%H%M%S)
 ```
 
-	`install` builds the binary and all 3 JSON manifests inside `${target}.agy-install-stage` and validates every manifest before moving the previous install to `--backup-dir`.
+	`install` auto-discovers `plugin-assets/` next to the binary or repo root, builds the binary and all 3 JSON manifests inside `${target}.agy-install-stage`, and validates every manifest before moving the previous install to `--backup-dir`.
 
 3. Verify the installed plugin:
 
@@ -56,8 +55,7 @@ Pass `--tool-loading lazy` (or set `AGY_BLOOD_TOOL_LOADING=lazy`) during install
 ./target/agy-blood install --replace \
   --tool-loading lazy \
   --target ~/.gemini/config/plugins/agy-blood \
-  --backup-dir ~/.agy-blood/backups/plugin-prev-$(date +%Y%m%d-%H%M%S) \
-  --repo-root "$(pwd)"
+  --backup-dir ~/.agy-blood/backups/plugin-prev-$(date +%Y%m%d-%H%M%S)
 ```
 
 Use `--tool-loading fast-eager` to restore direct `mcp_agy-blood_fast_*` tools.
@@ -83,7 +81,8 @@ The command verifies `plugin.json` inside the backup and refuses to remove direc
 ```sh
 bash scripts/check-gates.sh
 blood test -k 'seeded' --seeds 0:64
-python3 scripts/diff-parity.py --suite all --node-plugin ~/.agy-dart/backups/plugin-node-<timestamp>
 python3 scripts/stress-test.py
 python3 scripts/dogfood-e2e.py --suite all
+# Optional historical parity suite against a Node agy-dart checkout:
+python3 scripts/diff-parity.py --suite all --node-plugin <path-to-node-plugin>
 ```

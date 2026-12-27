@@ -53,11 +53,10 @@ blood build --release --lto full agy_cli.main -o target/agy-blood
 ```sh
 ./target/agy-blood install --replace \
   --target ~/.gemini/config/plugins/agy-blood \
-  --backup-dir ~/.agy-blood/backups/plugin-prev-$(date +%Y%m%d-%H%M%S) \
-  --repo-root "$(pwd)"
+  --backup-dir ~/.agy-blood/backups/plugin-prev-$(date +%Y%m%d-%H%M%S)
 ```
 
-	You should see `Installed agy-blood plugin to .../plugins/agy-blood`.
+	`install` auto-discovers `plugin-assets/` next to the binary or repo root. You should see `Installed agy-blood plugin to .../plugins/agy-blood`.
 
 3. Verify manifests, database integrity, and WAL size:
 
@@ -121,7 +120,7 @@ Read the full breakdown and when not to use `agy-blood` in [How agy-blood compar
 - [CLI, MCP, and configuration reference](docs/cli-and-mcp.md): All `12` MCP tools, `5` hooks, CLI commands, and environment variables.
 - [How agy-blood compares](docs/comparison.md): Tradeoffs against Node `agy-dart`, full benchmark tables, and when not to use `agy-blood`.
 - [Frequently asked questions](docs/faq.md): Concise answers on dependencies, isolation, rollback, benchmarks, and formal proofs.
-- [Architecture and design](docs/architecture.md): 3-package DAG (`3,662` non-test LOC), pure-Blood BM25 + batched trigrams, SIMD search, and TLA+ invariants.
+- [Architecture and design](docs/architecture.md): 3-package DAG (`3,665` non-test LOC), pure-Blood BM25 + batched trigrams, SIMD search, and TLA+ invariants.
 - [Operations guide](docs/operations.md): Staged install, `--tool-loading` switching, rollback, audits, WAL checks, and test suites.
 - [Contributing](CONTRIBUTING.md), [Security](SECURITY.md), [CITATION.cff](CITATION.cff), and [codemeta.json](codemeta.json).
 

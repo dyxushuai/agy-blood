@@ -21,7 +21,7 @@ blood test -k 'seeded' --seeds 0:64
 blood build --release --lto full agy_cli.main -o target/agy-blood
 python3 scripts/stress-test.py
 TMP_ROOT="$(mktemp -d)"
-./target/agy-blood install --target "$TMP_ROOT/plugin" --repo-root "$PWD"
+./target/agy-blood install --target "$TMP_ROOT/plugin"
 python3 scripts/dogfood-e2e.py --plugin-dir "$TMP_ROOT/plugin" --suite c
 rm -rf "$TMP_ROOT"
 for f in formal/*.tla; do everystate -deadlock -config "${f%.tla}.cfg" "$f"; done
