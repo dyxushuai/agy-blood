@@ -1,0 +1,71 @@
+namespace agy_cli
+
+test "daemon 3-endpoint HTTP (/health, /rpc, /mcp), auth, origin, and old REST removed" {
+    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        let td = std.r#test.TempDir.with_prefix("agy-daemon-rpc")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = td.path()
+        let db_path = std.path.join(root, "h.db")
+        let cfg = agy_core.Config.default()
+        cfg.daemon_token = "secret-tok"
+        let st = agy_rt.DaemonState.open(cfg, db_path, root, root)?
+        defer agy_rt.DaemonState.close(move st)
+        // /health: GET=200, POST=405 (with auth), external Origin=403
+        assert agy_rt.call_daemon_http(mut st, "GET", "/health", "", "").status == 200u16
+        assert agy_rt.call_daemon_http(mut st, "POST", "/health", "", "").status == 401u16
+        assert agy_rt.call_daemon_http(mut st, "GET", "/health", "Origin: https://evil.example.com\r\n", "").status == 403u16
+        // Removed REST endpoints return 404
+        let auth = "Authorization: Bearer secret-tok\r\n"
+        assert agy_rt.call_daemon_http(mut st, "POST", "/health", auth, "").status == 405u16
+        assert agy_rt.call_daemon_http(mut st, "GET", "/stats", auth, "").status == 404u16
+        assert agy_rt.call_daemon_http(mut st, "POST", "/hook/stop", auth, "{}").status == 404u16
+        assert agy_rt.call_daemon_http(mut st, "GET", "/api/keepalive", auth, "").status == 404u16
+        // /rpc: GET=405, missing auth=401
+        assert agy_rt.call_daemon_http(mut st, "GET", "/rpc", auth, "").status == 405u16
+        assert agy_rt.call_daemon_http(mut st, "POST", "/rpc", "", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"daemon.stats\"}").status == 401u16
+        // All 7 /rpc methods + invalid param + unknown method
+        assert agy_rt.call_daemon_http(mut st, "POST", "/rpc", auth, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"daemon.stats\"}").status == 200u16
+        assert agy_rt.call_daemon_http(mut st, "POST", "/rpc", auth, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"hook.dispatch\",\"params\":{\"event\":\"stop\",\"raw\":\"{\\\"conversationId\\\":\\\"c1\\\"}\",\"envConv\":\"c1\"}}").status == 200u16
+        assert agy_rt.call_daemon_http(mut st, "POST", "/rpc", auth, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"keepalive.status\"}").status == 200u16
+        assert agy_rt.call_daemon_http(mut st, "POST", "/rpc", auth, "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"keepalive.set\",\"params\":{\"enabled\":true,\"conversationId\":\"c1\"}}").status == 200u16
+        let bad_ka = agy_rt.call_daemon_http(mut st, "POST", "/rpc", auth, "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"keepalive.set\",\"params\":{\"enabled\":true,\"conversationId\":\"../bad\"}}")
+        assert bad_ka.status == 200u16 && (match bad_ka.body { .Text(s) => s, _ => "" }).contains("-32602")
+        assert agy_rt.call_daemon_http(mut st, "POST", "/rpc", auth, "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"cli_filter.record\",\"params\":{\"sessionId\":\"c1\",\"worktree\":\"$root\",\"rule\":\"cargo\",\"origCmd\":\"cargo test\",\"content\":\"truncated payload\",\"ok\":true,\"exitCode\":0,\"rawBytes\":9000,\"returnedBytes\":500,\"truncated\":true}}").status == 200u16
+        let unk = agy_rt.call_daemon_http(mut st, "POST", "/rpc", auth, "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"no.such\"}")
+        assert unk.status == 200u16 && (match unk.body { .Text(s) => s, _ => "" }).contains("-32601")
+        assert agy_rt.call_daemon_http(mut st, "POST", "/rpc", auth, "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"daemon.shutdown\"}").status == 200u16
+        assert st.shutdown_requested
+        // /mcp Streamable HTTP full lifecycle
+        assert agy_rt.call_daemon_http(mut st, "GET", "/mcp", auth, "").status == 405u16
+        assert agy_rt.call_daemon_http(mut st, "POST", "/mcp", auth, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}").status == 400u16
+        let init_body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"test\",\"version\":\"1.0\"}}}"
+        let r_init = agy_rt.call_daemon_http(mut st, "POST", "/mcp", auth, init_body)
+        assert r_init.status == 200u16
+        let .Some(sid) = r_init.header("Mcp-Session-Id") else { assert false; return }
+        let shdr = "${auth}Mcp-Session-Id: $sid\r\n"
+        assert agy_rt.call_daemon_http(mut st, "POST", "/mcp", shdr, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}").status == 202u16
+        assert agy_rt.call_daemon_http(mut st, "POST", "/mcp", shdr, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}").status == 200u16
+        assert agy_rt.call_daemon_http(mut st, "POST", "/mcp", shdr, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"ctx_index\",\"arguments\":{\"content\":\"纯CS缓存保活文档\",\"label\":\"cs-doc\"}}}").status == 200u16
+        assert agy_rt.call_daemon_http(mut st, "POST", "/mcp", shdr, "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"ctx_search\",\"arguments\":{\"queries\":[\"缓存保活\"]}}}").status == 200u16
+        assert agy_rt.call_daemon_http(mut st, "DELETE", "/mcp", shdr, "").status == 204u16
+        assert agy_rt.call_daemon_http(mut st, "POST", "/mcp", shdr, "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/list\"}").status == 404u16
+        // Unknown non-deleted session ID (post-restart client) auto-rehydrates seamlessly
+        let rh_hdr = "${auth}Mcp-Session-Id: mcp_stale_from_prev_proc\r\n"
+        assert agy_rt.call_daemon_http(mut st, "POST", "/mcp/fast", rh_hdr, "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/list\"}").status == 200u16
+        assert st.metrics.session_rehydrates == 1u64
+    }
+}
+
+test "cli global flags, url parser, and non-loopback auth guard" {
+    let base = agy_core.Config.default()
+    let g = match parse_global_flags(["daemon", "status", "--url", "http://127.0.0.1:49001", "--json"], base.clone()) { .Ok(v) => v, .Err(_) => { assert false; return } }
+    assert g.json_mode && !g.help && g.cfg.daemon_host == "127.0.0.1" && g.cfg.daemon_port == 49001u64 && g.rest.len() == 2u64
+    assert parse_global_flags(["daemon", "--port", "99999"], base.clone()) is .Err(_)
+    assert parse_global_flags(["daemon", "--url", "ftp://127.0.0.1:80"], base.clone()) is .Err(_)
+    assert parse_global_flags(["daemon", "--port"], base.clone()) is .Err(_)
+    let g_help = match parse_global_flags(["keepalive", "--help"], base.clone()) { .Ok(v) => v, .Err(_) => { assert false; return } }
+    assert g_help.help && g_help.rest.len() == 1u64 && g_help.rest[0] == "keepalive"
+    assert validate_daemon_bind_security(base.clone()) is .Ok(())
+    assert validate_daemon_bind_security(agy_core.Config { daemon_host: "0.0.0.0", ..base.clone() }) is .Err(_)
+    assert validate_daemon_bind_security(agy_core.Config { daemon_host: "0.0.0.0", daemon_token: "tok", ..base }) is .Ok(())
+}

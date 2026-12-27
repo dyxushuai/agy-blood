@@ -1,0 +1,53 @@
+namespace agy_core
+
+test "model_profile and keepalive_guards" {
+    let g4 = resolve_model_profile("gemini-4-neon-high")
+    assert g4.window_tokens == 512000u64 && g4.roi_min_tokens == 10000u64 && g4.min_turn_delta == 2050u64
+    let cl = resolve_model_profile("claude-sonnet-4-1m")
+    assert cl.window_tokens == 1000000u64 && cl.roi_min_tokens == 4000u64
+    let cfg = Config.default()
+    let base = KeepaliveInput { enabled: true, idle_anchor_ms: 1000i64, last_context_tokens: 50000u64, model_id: "gemini-4-neon" }
+    let now_due = 1000i64 + 270_000i64
+    assert evaluate_keepalive(KeepaliveInput { is_subagent: true, ..base.clone() }, cfg, now_due) is .Skip { reason: "subagent" }
+    assert evaluate_keepalive(KeepaliveInput { is_running: true, ..base.clone() }, cfg, now_due) is .Skip { reason: "active_run" }
+    assert evaluate_keepalive(KeepaliveInput { is_archived: true, ..base.clone() }, cfg, now_due) is .Skip { reason: "archived" }
+    assert evaluate_keepalive(KeepaliveInput { stop_reason: "USER_CANCELED", ..base.clone() }, cfg, now_due) is .Skip { reason: "ineligible_stop_reason" }
+    assert evaluate_keepalive(KeepaliveInput { pending_ack: true, last_sent_ms: now_due - 5000i64, ..base.clone() }, cfg, now_due) is .Skip { reason: "pending_ack" }
+    assert evaluate_keepalive(KeepaliveInput { last_sent_ms: now_due - 5000i64, ..base.clone() }, cfg, now_due) is .Skip { reason: "cooldown" }
+    assert evaluate_keepalive(KeepaliveInput { enabled: false, ..base.clone() }, cfg, now_due) is .Skip { reason: "disabled" }
+    assert evaluate_keepalive(KeepaliveInput { pings_used: 3u64, ..base.clone() }, cfg, now_due) is .Skip { reason: "max_pings" }
+    assert evaluate_keepalive(KeepaliveInput { last_context_tokens: 8000u64, ..base.clone() }, cfg, now_due) is .Skip { reason: "below_roi_tokens" }
+    assert evaluate_keepalive(base.clone(), cfg, 1000i64 + 310_000i64) is .Skip { reason: "expired" }
+    assert evaluate_keepalive(base.clone(), cfg, 1000i64 + 60_000i64) is .Skip { reason: "not_due" }
+    assert evaluate_keepalive(base.clone(), cfg, now_due) is .Fire { .. }
+    assert evaluate_keepalive(KeepaliveInput { enabled: false, manual: true, last_context_tokens: 0u64, ..base.clone() }, cfg, 1000i64) is .Fire { .. }
+}
+
+test "transcript_delta_parity doom_loop and loopback_origin" {
+    let l1 = "{\"model\":\"gemini-4-neon\",\"input_tokens\":1000,\"cache_read_tokens\":4000,\"output_tokens\":50}\n"
+    let l2 = "{\"type\":\"CHECKPOINT\",\"step_index\":7}\n{\"tool\":\"edit_file\"}\n{\"exit_code\":1}\n"
+    let full = analyze_transcript_jsonl("$l1$l2")
+    let (m1, d1, mod1, a1) = analyze_transcript_delta(CacheMetrics {}, DoomLoopState {}, "", l1)
+    let (m2, d2, mod2, a2) = analyze_transcript_delta(m1, d1, mod1, l2)
+    assert m2.total_input_tokens == full.total_input_tokens && m2.cached_input_tokens == full.cached_input_tokens
+    assert m2.compactions == full.compactions && m2.last_compaction_id == "step:7"
+    assert mod2 == "gemini-4-neon" && a1 is .None && a2 is .None && d2.edit_fail_cycles == 1u64
+    let (_, d3, _, a3) = analyze_transcript_delta(m2, d2, mod2, "{\"tool\":\"edit_file\"}\n{\"exit_code\":1}\n{\"tool\":\"edit_file\"}\n{\"exit_code\":1}\n")
+    assert a3 is .Some(_) && d3.alerted_level == 2u64
+    let (_, d4, _, _) = analyze_transcript_delta(m2, d3, mod2, "{\"exit_code\":0}\n")
+    assert d4.consecutive_failures == 0u64 && d4.edit_fail_cycles == 0u64 && d4.alerted_level == 0u64
+    let (_, d_fp, _, a_fp) = analyze_transcript_delta(m2, DoomLoopState {}, mod2, "{\"type\":\"GENERIC\",\"status\":\"DONE\",\"content\":\"error: failed in file body\"}\n")
+    assert d_fp.consecutive_failures == 0u64 && d_fp.edit_fail_cycles == 0u64 && a_fp is .None
+    let (_, d_tc, _, _) = analyze_transcript_delta(m2, DoomLoopState {}, mod2, "{\"type\":\"PLANNER_RESPONSE\",\"tool_calls\":[{\"name\":\"mcp_agy-blood_fast_apply_edits\"}]}\n{\"exit_code\":1}\n")
+    assert d_tc.edit_fail_cycles == 1u64 && d_tc.consecutive_failures == 1u64
+    assert parse_loopback_addr("127.0.0.1:47891") is .Some(("127.0.0.1", 47891u16))
+    assert parse_loopback_addr("[::1]:8080") is .Some(("::1", 8080u16))
+    assert parse_loopback_addr("localhost:3000") is .Some(("localhost", 3000u16))
+    assert parse_loopback_addr("10.0.0.1:8080") is .None
+    assert parse_loopback_addr("http://127.0.0.1:8080") is .None
+    assert is_allowed_loopback_origin("")
+    assert is_allowed_loopback_origin("http://127.0.0.1:47891")
+    assert is_allowed_loopback_origin("http://localhost:3000")
+    assert !is_allowed_loopback_origin("https://evil.example.com")
+    assert !is_allowed_loopback_origin("http://127.0.0.1.evil.com")
+}

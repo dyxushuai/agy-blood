@@ -21,6 +21,10 @@ pub struct Config {
     pub sensitive_file_guard: SensitiveGuardMode = .Off, pub allow_private_urls: bool = false, pub safety_audit: bool = true,
     pub safety_window_hours: u64 = 5u64, pub safety_precheck_warn_count: u64 = 3500u64, pub safety_precheck_limit: u64 = 4400u64,
     pub safety_log_paths: Vec<str> = [], pub tool_loading: ToolLoadingMode = .FastEager, pub parse_error: Option<str> = .None,
+    pub daemon_host: str = "127.0.0.1", pub daemon_port: u64 = 47891u64, pub daemon_token: str = "",
+    pub daemon_tick_ms: u64 = 500u64, pub async_trigram_index: bool = true,
+    pub keepalive_enabled: bool = false, pub keepalive_ttl_sec: u64 = 300u64, pub keepalive_trigger_lead_sec: u64 = 45u64,
+    pub keepalive_min_tokens: u64 = 10000u64, pub keepalive_max_pings: u64 = 3u64, pub keepalive_cooldown_ms: u64 = 15000u64,
 }
 
 pub fn Config.default() -> Config { Config {} }
@@ -102,6 +106,14 @@ pub fn Config.apply_json(mut cfg: Config, json_text: str) {
     if ju64(r, "safetyPrecheckLimit") is .Some(v) { cfg.safety_precheck_limit = v }; if jstr(r, "toolLoading") is .Some(v) && parse_tool_loading_mode(v) is .Some(m) { cfg.tool_loading = m }
     if opt_str_list(r, "exemptExtensions", true) is .Some(l) { cfg.exempt_extensions = l }; if opt_str_list(r, "exemptPaths", false) is .Some(l) { cfg.exempt_paths = l }
     if opt_str_list(r, "execEnvAllowlist", false) is .Some(l) { cfg.exec_env_allowlist = l }; if opt_str_list(r, "safetyLogPaths", false) is .Some(l) { cfg.safety_log_paths = l }
+    if jstr(r, "daemonHost") is .Some(v) { cfg.daemon_host = v }; if ju64(r, "daemonPort") is .Some(v) && v >= 1u64 && v <= 65535u64 { cfg.daemon_port = v }
+    if jstr(r, "daemonToken") is .Some(v) { cfg.daemon_token = v }; if ju64(r, "daemonTickMs") is .Some(v) && v >= 50u64 && v <= 10000u64 { cfg.daemon_tick_ms = v }
+    if jbool(r, "asyncTrigramIndex") is .Some(v) { cfg.async_trigram_index = v }
+    if jbool(r, "keepaliveEnabled") is .Some(v) { cfg.keepalive_enabled = v }; if ju64(r, "keepaliveTtlSec") is .Some(v) && v >= 30u64 && v <= 3600u64 { cfg.keepalive_ttl_sec = v }
+    if ju64(r, "keepaliveTriggerLeadSec") is .Some(v) && v >= 5u64 && v <= 300u64 { cfg.keepalive_trigger_lead_sec = v }
+    if ju64(r, "keepaliveMinTokens") is .Some(v) { cfg.keepalive_min_tokens = v }
+    if ju64(r, "keepaliveMaxPings") is .Some(v) && v <= 50u64 { cfg.keepalive_max_pings = v }
+    if ju64(r, "keepaliveCooldownMs") is .Some(v) { cfg.keepalive_cooldown_ms = v }
 }
 
 pub fn Config.apply_env_pair(mut cfg: Config, key: str, value: str) {
@@ -121,7 +133,16 @@ pub fn Config.apply_env_pair(mut cfg: Config, key: str, value: str) {
     else if key == "AGY_BLOOD_EXEC_TIMEOUT_MS" { let p: Option<u64> = try { std.num.parse_u64(v)? }; if p is .Some(n) && n >= 1000u64 { cfg.exec_timeout_ms = n } }
     else if key == "AGY_BLOOD_POST_COMPACT_AUTO_INJECT" && parse_bool_flag(v) is .Some(b) { cfg.post_compact_auto_inject = b }
     else if key == "AGY_BLOOD_TOOL_LOADING" && parse_tool_loading_mode(v) is .Some(m) { cfg.tool_loading = m }
+    else if key == "AGY_BLOOD_DAEMON_HOST" && !v.is_empty() { cfg.daemon_host = v.clone() }
+    else if key == "AGY_BLOOD_DAEMON_PORT" { let p: Option<u64> = try { std.num.parse_u64(v)? }; if p is .Some(n) && n >= 1u64 && n <= 65535u64 { cfg.daemon_port = n } }
+    else if key == "AGY_BLOOD_DAEMON_TOKEN" { cfg.daemon_token = v.clone() }
+    else if key == "AGY_BLOOD_ASYNC_TRIGRAM_INDEX" && parse_bool_flag(v) is .Some(b) { cfg.async_trigram_index = b }
+    else if key == "AGY_BLOOD_KEEPALIVE_ENABLED" && parse_bool_flag(v) is .Some(b) { cfg.keepalive_enabled = b }
+    else if key == "AGY_BLOOD_KEEPALIVE_TTL_SEC" { let p: Option<u64> = try { std.num.parse_u64(v)? }; if p is .Some(n) && n >= 30u64 && n <= 3600u64 { cfg.keepalive_ttl_sec = n } }
+    else if key == "AGY_BLOOD_KEEPALIVE_MIN_TOKENS" { let p: Option<u64> = try { std.num.parse_u64(v)? }; if p is .Some(n) { cfg.keepalive_min_tokens = n } }
+    else if key == "AGY_BLOOD_KEEPALIVE_MAX_PINGS" { let p: Option<u64> = try { std.num.parse_u64(v)? }; if p is .Some(n) && n <= 50u64 { cfg.keepalive_max_pings = n } }
 }
+pub fn Config.daemon_base_url(cfg: Config) -> str { "http://${cfg.daemon_host}:${cfg.daemon_port}" }
 pub fn Config.effective_db_path(cfg: Config, home: str) -> str {
     if !cfg.db_path.is_empty() { cfg.db_path.clone() } else { std.path.join(std.path.join(home, ".agy-blood"), "context.db") }
 }

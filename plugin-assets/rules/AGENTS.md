@@ -1,11 +1,10 @@
 # agy-blood
 
-Follow workspace and user global rules first. Use startup snapshot; call exposed tools (pass `toolSummary`) or `call_mcp_tool`:
+Follow user and workspace rules. Use the startup snapshot. Pass toolSummary to exposed tools or use call_mcp_tool.
 
-- `agy-blood_fast` (`cwd`, <=8.8 KB): >=2 searches (`batch_search`), edits+`verify` (`apply_edits`), short checks (`run_checks`); `run_command` for >60s/async (`WaitMsBeforeAsync <= 2000`).
-- Reads: ranged `read_file` (<=45 KiB/800 lines, `allowed_tool`, 0 review) for single/external; `read_slices({ outlines })` for workspace batches; delegate huge reviews.
-- `agy-blood_context`: `ctx_index`+`ctx_search` (long docs/URLs);
-  - `ctx_execute`: `{intent?, language?, code?, file?, args?, cwd?, timeoutSec?: 1..300}` (>16 KB logs/JSON/CSV/API): intent first; <=5 lines inline, else `file` + `args` in `<Artifact Directory Path>/scratch/...` (`<appDataDir>/brain/<conversation-id>/scratch/...`) or OS temp.
-- Parallelize independent work (`agy-blood_fast` over `&&` only for in-workspace read-only searches/short checks, not external worktrees/build-test chains); skip duplicate reads/checks (except independent verify/review); fix errors first, never skip checks.
+- For workspace batches use agy-blood_fast (cwd, 8.8 KB inline). Use batch_search for independent queries, read_slices for multiple known ranges, outlines before exploring unfamiliar modules. Use ranged read_file for a single or external file (45 KiB/800 lines). Reuse unchanged results.
+- Use apply_edits with verify for grouped changes and run_checks for independent short checks. Keep dependent builds and tests in order. Check each exit status.
+- Use run_command for one-offs, interactive work or native long jobs (>60s, WaitMsBeforeAsync <= 2000). Prefer oneshell when shell state must persist across calls, for cross-shell checks or tracked shell jobs. Use the originating tool to monitor jobs.
+- Filter large logs or structured output (>16 KB) with agy-blood_context ctx_execute (intent first, <=5 inline lines, else file + args from scratch or temp). Use ctx_index and ctx_search for repeated document queries.
 
-Never pause mid-task for `/compact`; post-compact call `ctx_resume` (`sessionId` on shared hosts) only for full checkpoint/FTS5 handles beyond `[agy-blood post-compact anchor]`. >150k tok: delegate images; hand off fresh window after push/PR/browser/escalation chains.
+For long tasks keep goal, verified results and next step at milestones. Use the active model's reported remaining context when available. Treat configured thresholds as estimates. Narrow reads as space shrinks. Never pause mid-task for /compact. After compaction use the anchor first, then ctx_resume only for missing checkpoint data or search handles (sessionId on shared hosts).

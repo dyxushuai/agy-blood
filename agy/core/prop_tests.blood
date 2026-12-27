@@ -180,3 +180,81 @@ test "antigravity 1.6.4 transcript tokens, stable compaction id, and safety toke
     let s = analyze_safety_logs("I1226 agy_tool_safety allowed\nW1226 sir_flash_lite\nE1226 hydrogen-sonar escalated\n", 10u64, 20u64)
     assert s.precheck_hits >= 2u64 && s.escalation_hits == 1u64 && s.status == "alert"
 }
+
+// 17. Doom-loop ignores prose mentioning errors/exit!=0 and trips only on structured failures
+test "seeded doom_loop ignores prose error words and trips on structured failures" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let words: [str; 5] = ["error:", "failed", "exit_code: 1", "is_error: true", "traceback"]
+    for _ in 0..16 {
+        let w = words[t.pick(5u64)]
+        let prose = "{\"type\":\"PLANNER_RESPONSE\",\"status\":\"done\",\"text\":\"Discussing $w in user logs\"}\n"
+        let (_, d1, _, a1) = analyze_transcript_delta(CacheMetrics {}, DoomLoopState {}, "", prose)
+        assert d1.consecutive_failures == 0u64 && a1 is .None
+        let fails = "{\"type\":\"tool_result\",\"is_error\":true}\n{\"type\":\"tool_result\",\"exit_code\":1}\n{\"type\":\"tool_result\",\"ok\":false}\n{\"type\":\"tool_result\",\"status\":\"failed\"}\n"
+        let (_, d2, _, a2) = analyze_transcript_delta(CacheMetrics {}, DoomLoopState {}, "", fails)
+        assert d2.consecutive_failures >= 4u64 && a2 is .Some(_)
+    }
+}
+
+// 18. Keepalive FSM never pings ineligible sessions and respects max_pings & cooldown
+test "seeded keepalive fsm never pings ineligible sessions and enforces bounds" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let cfg = Config.default()
+    let now = 1_000_000_000i64
+    let reasons: [str; 4] = ["user_canceled", "aborted", "error", "stale_turn"]
+    for _ in 0..24 {
+        let mode = t.pick(6u64)
+        let r_str = if mode == 3u64 { reasons[t.pick(4u64)].clone() } else { "end_turn" }
+        let base = KeepaliveInput {
+            enabled: true, is_subagent: mode == 0u64, is_running: mode == 1u64, is_archived: mode == 2u64,
+            stop_reason: r_str,
+            idle_anchor_ms: now - 250_000i64,
+            last_sent_ms: if mode == 4u64 { now - 10_000i64 } else { 0i64 },
+            pending_ack: mode == 4u64,
+            pings_used: if mode == 5u64 { cfg.keepalive_max_pings } else { 0u64 },
+            last_context_tokens: 150_000u64, model_id: "claude-sonnet",
+        }
+        assert evaluate_keepalive(base, cfg, now) is .Skip { .. }
+        let ok_in = KeepaliveInput {
+            enabled: true, idle_anchor_ms: now - 260_000i64,
+            last_context_tokens: 150_000u64, model_id: "claude-sonnet",
+        }
+        assert evaluate_keepalive(ok_in, cfg, now) is .Fire { .. }
+    }
+}
+
+// 19. Incremental transcript delta matches single-pass parse across arbitrary line splits
+test "seeded incremental transcript delta matches single-pass parse" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    for _ in 0..16 {
+        let l1 = "{\"step_index\":1,\"type\":\"PLANNER_RESPONSE\",\"input_tokens\":${t.uint_span(100u64, 900u64)},\"cache_read_tokens\":${t.uint_span(1000u64, 5000u64)},\"output_tokens\":${t.uint_span(10u64, 200u64)}}\n"
+        let l2 = "{\"step_index\":2,\"type\":\"CHECKPOINT\",\"created_at\":\"2026-12-27T01:02:03Z\",\"input_tokens\":${t.uint_span(100u64, 900u64)},\"cache_read_tokens\":${t.uint_span(1000u64, 5000u64)},\"output_tokens\":${t.uint_span(10u64, 200u64)}}\n"
+        let l3 = "{\"step_index\":3,\"type\":\"PLANNER_RESPONSE\",\"input_tokens\":${t.uint_span(100u64, 900u64)},\"cache_read_tokens\":${t.uint_span(1000u64, 5000u64)},\"output_tokens\":${t.uint_span(10u64, 200u64)}}\n"
+        let full = "$l1$l2$l3"
+        let whole = analyze_transcript_jsonl(full)
+        let (m1, d1, mod1, _) = analyze_transcript_delta(CacheMetrics {}, DoomLoopState {}, "", l1)
+        let (m2, d2, mod2, _) = analyze_transcript_delta(m1, d1, mod1, "$l2$l3")
+        assert m2.steps == whole.steps
+        assert m2.total_input_tokens == whole.total_input_tokens
+        assert m2.cached_input_tokens == whole.cached_input_tokens
+        assert m2.output_tokens == whole.output_tokens
+        assert m2.compactions == whole.compactions
+        assert m2.last_compaction_id == whole.last_compaction_id
+        assert d2.consecutive_failures == 0u64 && mod2.is_empty()
+    }
+}
+
+// 20. Loopback origin and address parsers reject spoofing hosts
+test "seeded loopback origin and addr parsers reject spoofing hosts" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let bad_hosts: [str; 5] = ["127.0.0.1.evil.com", "localhost.attacker.io", "evil-localhost", "192.168.1.1", "10.0.0.1"]
+    for _ in 0..20 {
+        let h = bad_hosts[t.pick(5u64)]
+        let port = t.uint_span(1024u64, 65000u64)
+        assert !is_allowed_loopback_origin("http://$h:$port")
+        assert parse_loopback_addr("$h:$port") is .None
+        assert is_allowed_loopback_origin("http://127.0.0.1:$port")
+        assert is_allowed_loopback_origin("http://localhost:$port")
+        assert parse_loopback_addr("127.0.0.1:$port") is .Some(_)
+    }
+}

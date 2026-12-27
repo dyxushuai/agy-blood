@@ -25,7 +25,9 @@ pub fn redact_secrets(text: str, enabled: bool) -> RedactResult {
     let cur = text.clone(); let total = 0u64
     for i in 0..rules.len() {
         let (hint, pat, repl) = rules[i]
-        let has_hint = if i == 4u64 { cur.contains("ghp_") || cur.contains("gho_") || cur.contains("ghu_") || cur.contains("ghs_") || cur.contains("ghr_") } else { cur.contains(hint) }
+        let has_hint = if i == 4u64 { cur.contains("ghp_") || cur.contains("gho_") || cur.contains("ghu_") || cur.contains("ghs_") || cur.contains("ghr_") }
+            else if i == 12u64 { cur.contains("postgres") || cur.contains("mysql://") || cur.contains("mongodb://") || cur.contains("redis://") }
+            else { cur.contains(hint) }
         if !has_hint { continue }
         let (next, hits) = replace_regex_all(cur, pat, repl)
         if hits > 0u64 { cur = next; total += hits }

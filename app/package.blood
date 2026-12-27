@@ -1,11 +1,11 @@
 /// `agy-blood`: single multicall binary implementing the native Blood MCP and hook runtime.
 Package {
     name: "agy-blood"
-    version: "0.2.0"
+    version: "0.3.0"
     src: "."
     entry: "agy_cli.main"
-    caps: [.Stdio, .Env, .Fs, .Clock, .Net, .Process, .Random, .Scheduler]
-    test_caps: [.Stdio, .Env, .Fs, .Clock, .Net, .Process, .Random, .Scheduler]
+    caps: [.Stdio, .Env, .Fs, .Clock, .Net, .Process, .Random, .Scheduler, .Tty]
+    test_caps: [.Stdio, .Env, .Fs, .Clock, .Net, .Process, .Random, .Scheduler, .Tty]
     deps: [
         Dep { name: "agy.core", source: .Path { path: "../agy/core" }, caps: [] }
         Dep { name: "agy.rt", source: .Path { path: "../agy/rt" }, caps: [.Stdio, .Env, .Fs, .Clock, .Net, .Process, .Random, .Scheduler], allow_ffi: true }

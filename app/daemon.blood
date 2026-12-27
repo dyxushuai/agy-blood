@@ -1,0 +1,287 @@
+/// Daemon lifecycle CLI (`daemon serve|start|stop|restart|status`) and keepalive CLI (`keepalive status|enable|disable|warm`).
+namespace agy_cli
+
+pub struct GlobalCli {
+    pub cfg: agy_core.Config,
+    pub json_mode: bool = false,
+    pub help: bool = false,
+    pub rest: Vec<str>,
+}
+
+pub fn parse_ipv4_u32(host: str) -> u32 {
+    let h = host.trim()
+    if h == "127.0.0.1" || h == "localhost" { return http.LOOPBACK }
+    if h == "0.0.0.0" { return http.ANY_ADDR }
+    let parts = h.split(".")
+    if parts.len() != 4u64 { return http.LOOPBACK }
+    let acc = 0u32
+    for i in 0..4u64 {
+        let p_opt: Option<u64> = try { std.num.parse_u64(parts[i])? }
+        let .Some(v) = p_opt else { return http.LOOPBACK }
+        if v > 255u64 { return http.LOOPBACK }
+        acc = (acc << 8u32) | v.to_u32()
+    }
+    acc
+}
+
+pub fn parse_url_host_port(raw: str) -> Result<(str, u64), str> {
+    let t = raw.trim()
+    if !t.starts_with("http://") { return .Err("invalid --url (expected http://host[:port]): $raw") }
+    let rest_v: view str = t[7..t.len()]
+    let end = match try { rest_v.find("/")? } { .Ok(i) => i, .Err(_) => rest_v.len() }
+    let hp_v: view str = rest_v[0..end]
+    let hp = hp_v.to_owned()
+    if hp.is_empty() { return .Err("invalid --url (empty host): $raw") }
+    if hp.starts_with("[") {
+        let Ok(cl) = (try { hp.find("]")? }) else { return .Err("invalid IPv6 --url: $raw") }
+        let hv: view str = hp[1..cl]; let host = hv.to_owned()
+        if cl + 1u64 == hp.len() { return .Ok((host, 80u64)) }
+        if hp.byte(cl + 1u64) != ':' { return .Err("invalid IPv6 --url port: $raw") }
+        let pv: view str = hp[(cl + 2u64)..hp.len()]
+        let p_opt: Option<u64> = try { std.num.parse_u64(pv.to_owned())? }
+        let .Some(port) = p_opt else { return .Err("invalid --url port: $raw") }
+        if port < 1u64 || port > 65535u64 { return .Err("invalid --url port (1..65535): $raw") }
+        return .Ok((host, port))
+    }
+    match try { hp.find(":")? } {
+        .Ok(ci) => {
+            let hv: view str = hp[0..ci]; let host = hv.to_owned()
+            let pv: view str = hp[(ci + 1u64)..hp.len()]
+            if host.is_empty() { return .Err("invalid --url (empty host): $raw") }
+            let p_opt: Option<u64> = try { std.num.parse_u64(pv.to_owned())? }
+            let .Some(port) = p_opt else { return .Err("invalid --url port: $raw") }
+            if port < 1u64 || port > 65535u64 { return .Err("invalid --url port (1..65535): $raw") }
+            .Ok((host, port))
+        }
+        .Err(_) => .Ok((hp, 80u64)),
+    }
+}
+
+pub fn parse_global_flags(args: [str], cfg_in: agy_core.Config) -> Result<GlobalCli, str> {
+    let cfg = cfg_in.clone(); let json_mode = false; let help = false; let rest: Vec<str> = []
+    let i = 0u64; let stop_flags = false
+    while i < args.len() {
+        let a = args[i]
+        if stop_flags { rest.push(a.clone()); i += 1u64; continue }
+        if a == "--" { stop_flags = true; i += 1u64; continue }
+        if a == "--json" { json_mode = true; i += 1u64; continue }
+        if a == "-h" || a == "--help" { help = true; i += 1u64; continue }
+        if a == "--host" {
+            if i + 1u64 >= args.len() { return .Err("missing value for --host") }
+            cfg.daemon_host = args[i + 1u64].clone(); i += 2u64; continue
+        }
+        if a == "--port" {
+            if i + 1u64 >= args.len() { return .Err("missing value for --port") }
+            let p_opt: Option<u64> = try { std.num.parse_u64(args[i + 1u64])? }
+            let .Some(p) = p_opt else { return .Err("invalid --port: ${args[i + 1u64]}") }
+            if p < 1u64 || p > 65535u64 { return .Err("invalid --port (1..65535): $p") }
+            cfg.daemon_port = p; i += 2u64; continue
+        }
+        if a == "--token" {
+            if i + 1u64 >= args.len() { return .Err("missing value for --token") }
+            cfg.daemon_token = args[i + 1u64].clone(); i += 2u64; continue
+        }
+        if a == "--url" {
+            if i + 1u64 >= args.len() { return .Err("missing value for --url") }
+            let (h, p) = parse_url_host_port(args[i + 1u64])?
+            cfg.daemon_host = h; cfg.daemon_port = p; i += 2u64; continue
+        }
+        rest.push(a.clone()); i += 1u64
+    }
+    .Ok(GlobalCli { cfg, json_mode, help, rest })
+}
+
+pub fn validate_daemon_bind_security(cfg: agy_core.Config) -> Result<(), str> {
+    let h = agy_core.ascii_lower(cfg.daemon_host.trim())
+    if h == "127.0.0.1" || h == "localhost" || h == "::1" { return .Ok(()) }
+    if !cfg.daemon_token.trim().is_empty() { return .Ok(()) }
+    .Err("refusing to bind non-loopback host '${cfg.daemon_host}' without --token or AGY_BLOOD_DAEMON_TOKEN")
+}
+
+priv fn daemon_pid_path(home: str) -> str { std.path.join(std.path.join(home, ".agy-blood"), "daemon.json") }
+priv fn daemon_log_path(home: str) -> str { std.path.join(std.path.join(home, ".agy-blood"), "daemon.log") }
+
+pub fn write_daemon_meta(home: str, host: str, port: u16, started_ms: i64) needs { std.sys.Fs } {
+    let dir = std.path.join(home, ".agy-blood")
+    let _ = try { std.sys.Fs.make_dir_all(dir)? }
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"host\":"); std.json.push_str(mut b, host)
+    b.push_str(",\"port\":$port,\"version\":"); std.json.push_str(mut b, agy_core.VERSION)
+    b.push_str(",\"startedAtMs\":$started_ms}\n")
+    let _ = try { std.sys.write_text(daemon_pid_path(home), b.into_str_lossy())? }
+}
+
+pub fn remove_daemon_meta(home: str) needs { std.sys.Fs } {
+    let _ = try { std.sys.Fs.remove(daemon_pid_path(home))? }
+}
+
+priv fn j_str(o: std.json.DocNode, k: str) -> str { if o.get(k) is .Some(n) && n.as_str() is .Some(s) { s } else { "" } }
+priv fn j_u64(o: std.json.DocNode, k: str) -> u64 { if o.get(k) is .Some(n) && n.as_u64() is .Some(v) { v } else { 0u64 } }
+priv fn j_bool(o: std.json.DocNode, k: str) -> bool { if o.get(k) is .Some(n) && n.as_bool() is .Some(b) { b } else { false } }
+
+priv fn sleep_ms(ms: u64) {
+    let f = std.sync.WaitFlag.new(); defer std.sync.WaitFlag.close(move f); let _ = f.wait_timeout(ms * 1_000_000u64)
+}
+
+@derive(Copy, Eq)
+priv enum StopOutput { Text, Json, Quiet }
+
+priv fn do_daemon_stop(cfg: agy_core.Config, out: StopOutput) -> u8 needs { std.sys.Stdio, http.Client } {
+    if agy_rt.daemon_health_get(cfg) is .Err(_) {
+        if out == .Json { let _ = try { std.sys.Stdio.write_out("{\"ok\":true,\"stopped\":true,\"alreadyStopped\":true}\n")? } }
+        else if out == .Text { std.sys.Stdio.eprintln("daemon already stopped") }
+        return 0u8
+    }
+    if agy_rt.daemon_rpc_call(cfg, "daemon.shutdown", "{}") is .Err(e) {
+        std.sys.Stdio.eprintln("daemon stop failed: $e"); return 1u8
+    }
+    let tries = 0u64
+    while tries < 30u64 {
+        sleep_ms(100u64)
+        if agy_rt.daemon_health_get(cfg) is .Err(_) {
+            if out == .Json { let _ = try { std.sys.Stdio.write_out("{\"ok\":true,\"stopped\":true}\n")? } }
+            else if out == .Text { let _ = try { std.sys.Stdio.write_out("daemon stopped\n")? } }
+            return 0u8
+        }
+        tries += 1u64
+    }
+    std.sys.Stdio.eprintln("daemon stop: timed out waiting for shutdown at ${cfg.daemon_base_url()}")
+    1u8
+}
+
+priv fn do_daemon_start(home: str, cfg: agy_core.Config, json_mode: bool) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, http.Client } {
+    if validate_daemon_bind_security(cfg) is .Err(msg) { std.sys.Stdio.eprintln("daemon start: $msg"); return 2u8 }
+    if agy_rt.daemon_health_get(cfg) is .Ok(_) {
+        if json_mode { let _ = try { std.sys.Stdio.write_out("{\"ok\":true,\"url\":\"${cfg.daemon_base_url()}\",\"alreadyRunning\":true}\n")? } }
+        else { let _ = try { std.sys.Stdio.write_out("daemon already running at ${cfg.daemon_base_url()}\n")? } }
+        return 0u8
+    }
+    let .Ok(self_bin) = (try { std.sys.Process.self_path()? }) else { std.sys.Stdio.eprintln("daemon start: cannot resolve self binary path"); return 1u8 }
+    let _ = try { std.sys.Fs.make_dir_all(std.path.join(home, ".agy-blood"))? }
+    let log_path = daemon_log_path(home)
+    let cmd = std.sys.command("sh")
+    std.sys.arg(mut cmd, "-c")
+    if !cfg.daemon_token.is_empty() {
+        std.sys.arg(mut cmd, "if command -v setsid >/dev/null 2>&1; then AGY_BLOOD_DAEMON_TOKEN=\"$5\" setsid \"$1\" daemon serve --host \"$2\" --port \"$3\" >>\"$4\" 2>&1 </dev/null & else AGY_BLOOD_DAEMON_TOKEN=\"$5\" nohup \"$1\" daemon serve --host \"$2\" --port \"$3\" >>\"$4\" 2>&1 </dev/null & fi")
+    } else {
+        std.sys.arg(mut cmd, "if command -v setsid >/dev/null 2>&1; then setsid \"$1\" daemon serve --host \"$2\" --port \"$3\" >>\"$4\" 2>&1 </dev/null & else nohup \"$1\" daemon serve --host \"$2\" --port \"$3\" >>\"$4\" 2>&1 </dev/null & fi")
+    }
+    std.sys.arg(mut cmd, "_"); std.sys.arg(mut cmd, self_bin); std.sys.arg(mut cmd, cfg.daemon_host)
+    std.sys.arg(mut cmd, std.text.show(cfg.daemon_port)); std.sys.arg(mut cmd, log_path)
+    if !cfg.daemon_token.is_empty() { std.sys.arg(mut cmd, cfg.daemon_token) }
+    let _ = try { std.sys.Process.run_status(cmd)? }
+    let tries = 0u64
+    while tries < 20u64 {
+        sleep_ms(100u64)
+        if agy_rt.daemon_health_get(cfg) is .Ok(_) {
+            if json_mode { let _ = try { std.sys.Stdio.write_out("{\"ok\":true,\"url\":\"${cfg.daemon_base_url()}\",\"log\":\"$log_path\"}\n")? } }
+            else { let _ = try { std.sys.Stdio.write_out("daemon started at ${cfg.daemon_base_url()} (log: $log_path)\n")? } }
+            return 0u8
+        }
+        tries += 1u64
+    }
+    std.sys.Stdio.eprintln("daemon start: timed out waiting for ${cfg.daemon_base_url()}/health (check $log_path)")
+    1u8
+}
+
+pub fn print_daemon_help() needs { std.sys.Stdio } {
+    let _ = try { std.sys.Stdio.write_out("Usage: agy-blood daemon <serve|start|stop|restart|status> [global flags]\nGlobal flags: --host H  --port P  --url http://H:P  --token T  --json  -h|--help\n")? }
+}
+
+pub fn cmd_daemon(args: [str], home: str, cfg: agy_core.Config, json_mode: bool, want_help: bool) -> u8 needs { std.sys.Host } {
+    if want_help { print_daemon_help(); return 0u8 }
+    if args.len() > 2u64 { std.sys.Stdio.eprintln("daemon: unexpected argument '${args[2]}'"); return 2u8 }
+    let sub = if args.len() >= 2u64 { args[1] } else { "status" }
+    let fetch_cfg = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+    provide { http.DnsLookup, http.ClientFetch(fetch_cfg) } {
+        if sub == "start" { return do_daemon_start(home, cfg, json_mode) }
+        if sub == "stop" { return do_daemon_stop(cfg, if json_mode { .Json } else { .Text }) }
+        if sub == "restart" {
+            let s = do_daemon_stop(cfg, if json_mode { .Quiet } else { .Text })
+            if s != 0u8 { return s }
+            return do_daemon_start(home, cfg, json_mode)
+        }
+        if sub == "status" {
+            let h_body = match agy_rt.daemon_health_get(cfg) {
+                .Ok(b) => b,
+                .Err(e) => {
+                    if json_mode { let _ = try { std.sys.Stdio.write_out("{\"running\":false}\n")? } }
+                    else { std.sys.Stdio.eprintln("daemon offline: $e") }
+                    return 1u8
+                }
+            }
+            let s_body = match agy_rt.daemon_rpc_call(cfg, "daemon.stats", "{}") { .Ok(b) => b, .Err(_) => "{}" }
+            if json_mode {
+                let _ = try { std.sys.Stdio.write_out("{\"running\":true,\"health\":$h_body,\"stats\":$s_body}\n")? }
+                return 0u8
+            }
+            let h_ver = agy_core.VERSION; let h_up = 0u64; let h_mcp = 0u64; let h_tri = 0u64; let h_lk = 0u64
+            if (try { std.json.Doc.parse(h_body)? }) is .Ok(hd) {
+                let hr = hd.root(); h_ver = j_str(hr, "version"); h_up = j_u64(hr, "uptimeSec")
+                h_mcp = j_u64(hr, "mcpSessions"); h_tri = j_u64(hr, "pendingTrigrams"); h_lk = j_u64(hr, "editLocks")
+            }
+            let oh = 0u64; let om = 0u64; let rh = 0u64; let rm = 0u64; let saf = "ok"
+            if (try { std.json.Doc.parse(s_body)? }) is .Ok(sd) {
+                let sr = sd.root(); oh = j_u64(sr, "outlineHits"); om = j_u64(sr, "outlineMisses")
+                rh = j_u64(sr, "repoHits"); rm = j_u64(sr, "repoMisses"); saf = j_str(sr, "safetyStatus")
+            }
+            let _ = try { std.sys.Stdio.write_out("status: running (v$h_ver, uptime ${h_up}s)\nendpoint: ${cfg.daemon_base_url()}\nsessions: mcp=$h_mcp, pending_trigrams=$h_tri, edit_locks=$h_lk\ncache: outline=$oh/${oh + om}, repo=$rh/${rh + rm}, safety=$saf\n")? }
+            return 0u8
+        }
+        std.sys.Stdio.eprintln("daemon: unknown subcommand '$sub' (expected serve|start|stop|restart|status)")
+        2u8
+    }
+}
+
+pub fn cmd_keepalive(args: [str], cfg: agy_core.Config, json_mode: bool, want_help: bool) -> u8 needs { std.sys.Host } {
+    if want_help {
+        let _ = try { std.sys.Stdio.write_out("Usage: agy-blood keepalive <status|enable|disable|warm> [conv-id] [global flags]\n")? }
+        return 0u8
+    }
+    let action = if args.len() >= 2u64 { agy_core.ascii_lower(args[1]) } else { "status" }
+    if action == "status" && args.len() > 2u64 { std.sys.Stdio.eprintln("keepalive status: unexpected argument '${args[2]}'"); return 2u8 }
+    if args.len() > 3u64 { std.sys.Stdio.eprintln("keepalive: unexpected argument '${args[3]}'"); return 2u8 }
+    let cid = if args.len() >= 3u64 { args[2] } else { "" }
+    if cid.starts_with("-") { std.sys.Stdio.eprintln("keepalive: unknown flag '$cid'"); return 2u8 }
+    let fetch_cfg = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+    provide { http.DnsLookup, http.ClientFetch(fetch_cfg) } {
+        let res = if action == "status" {
+            agy_rt.daemon_rpc_call(cfg, "keepalive.status", "{}")
+        } else if action == "enable" || action == "disable" {
+            let on = action == "enable"
+            let b = std.bytes.Bytes.new()
+            b.push_str("{\"enabled\":$on,\"conversationId\":"); std.json.push_str(mut b, cid); b.push_byte('}')
+            agy_rt.daemon_rpc_call(cfg, "keepalive.set", b.into_str_lossy())
+        } else if action == "warm" {
+            if cid.is_empty() { std.sys.Stdio.eprintln("keepalive warm: conversation ID is required"); return 2u8 }
+            let b = std.bytes.Bytes.new()
+            b.push_str("{\"conversationId\":"); std.json.push_str(mut b, cid); b.push_byte('}')
+            agy_rt.daemon_rpc_call(cfg, "keepalive.warm", b.into_str_lossy())
+        } else {
+            std.sys.Stdio.eprintln("keepalive: unknown subcommand '$action' (expected status|enable|disable|warm)")
+            return 2u8
+        }
+        match res {
+            .Ok(body) => {
+                if json_mode { let _ = try { std.sys.Stdio.write_out("$body\n")? }; return 0u8 }
+                if (try { std.json.Doc.parse(body)? }) is .Ok(d) {
+                    let r = d.root()
+                    let gl = j_bool(r, "globalEnabled")
+                    let ttl = j_u64(r, "ttlSec"); let mt = j_u64(r, "minTokens"); let mp = j_u64(r, "maxPings")
+                    let _ = try { std.sys.Stdio.write_out("keepalive: global=$gl, ttl=${ttl}s, min_tokens=$mt, max_pings=$mp\n")? }
+                    if r.get("sessions") is .Some(arr) && arr.is_array() {
+                        for i in 0..arr.len() {
+                            if arr.at(i) is .Some(s) && s.is_object() {
+                                let _ = try { std.sys.Stdio.write_out("- ${j_str(s, "convId")}: enabled=${j_bool(s, "enabled")}, pings=${j_u64(s, "pingsUsed")}, tokens=${j_u64(s, "contextTokens")}, last=${j_str(s, "lastResult")}\n")? }
+                            }
+                        }
+                    }
+                    return 0u8
+                }
+                let _ = try { std.sys.Stdio.write_out("$body\n")? }
+                0u8
+            }
+            .Err(e) => { std.sys.Stdio.eprintln("keepalive: $e"); 1u8 }
+        }
+    }
+}

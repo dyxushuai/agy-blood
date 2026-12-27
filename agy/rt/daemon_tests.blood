@@ -1,0 +1,107 @@
+namespace agy_rt
+
+test "daemon async trigram queue, global outline LRU, edit locks, and cross-session invalidation" {
+    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        let td = std.r#test.TempDir.with_prefix("agy-daemon-state")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = td.path()
+        let db_path = std.path.join(root, "d.db")
+        let cfg = agy_core.Config.default()
+        let st = DaemonState.open(cfg, db_path, root, root)?
+        defer DaemonState.close(move st)
+
+        // 1. Async ctx_index queues trigrams; ctx_search flushes for immediate CJK consistency
+        let _ = st.dispatch_tool("ctx_index", "{\"content\":\"路由网关和缓存保活设计文档\",\"label\":\"zh-doc\"}", root, "s1")
+        assert st.pending_trigrams.len() == 1u64
+        let sr = st.dispatch_tool("ctx_search", "{\"queries\":[\"路由网关\"]}", root, "s1")
+        assert st.pending_trigrams.is_empty() && st.metrics.trigram_done >= 1u64
+        assert std.text.show(sr).contains("zh-doc")
+
+        // 2. Global outline LRU hit/miss
+        let src = std.path.join(root, "sample.blood")
+        let body = "namespace demo\npub fn alpha() -> u64 { 1u64 }\n"
+        std.sys.write_text(src, body)?
+        let info = std.sys.Fs.stat(src)?
+        let o1 = st.get_or_build_outline(src, "sample.blood", info)
+        let o2 = st.get_or_build_outline(src, "sample.blood", info)
+        assert o1.contains("alpha") && o1 == o2 && st.metrics.outline_misses == 1u64 && st.metrics.outline_hits == 1u64
+        let rs_out = st.dispatch_tool("read_slices", "{\"outlines\":[\"sample.blood\"]}", root, "s1")
+        assert std.text.show(rs_out).contains("alpha") && st.metrics.outline_hits == 2u64
+
+        // 3. Cross-session edit lock conflict detection
+        assert st.try_acquire_edit_locks("s1", [src.clone()], 1000i64) is .Ok(())
+        assert st.try_acquire_edit_locks("s2", [src.clone()], 2000i64) is .Err(_)
+        assert st.metrics.edit_lock_conflicts == 1u64
+        st.release_edit_locks("s1", [src.clone()])
+        assert st.try_acquire_edit_locks("s2", [src.clone()], 3000i64) is .Ok(())
+        st.release_edit_locks("s2", [src.clone()])
+
+        // 4. Global read_dedup invalidation across two distinct sessions
+        let big = std.path.join(root, "big.txt")
+        let pad = std.bytes.Bytes.with_capacity(6000u64)
+        for _ in 0..200 { pad.push_str("012345678901234567890123456789\n") }
+        std.sys.write_text(big, pad.into_str_lossy())?
+        let binfo = std.sys.Fs.stat(big)?
+        st.store.upsert_file_read(FileReadRecord { session_id: "s1", file_path: big.clone(), start_line: 1i64, end_line: 0i64, mtime_ns: binfo.modified.ns, file_size: binfo.len.to_i64(), ctime_ns: binfo.changed.ns, ino: binfo.inode.to_i64(), byte_est: binfo.len.to_i64(), read_ts: now_ms(), bypass_armed: false, read_step: 0i64, read_turn_seq: 0i64, read_context_tokens: 0i64 })?
+        // s1 reading unchanged file gets dedup-denied
+        assert handle_pre_tool_use(mut st, "{\"conversationId\":\"s1\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"read_file\",\"args\":{\"Path\":\"$big\"}}}", "", "", "s1", "", "").contains("\"deny\"")
+        // s2 edits the file -> global invalidation clears s1's file_read
+        let _ = handle_post_tool_use(mut st, "{\"conversationId\":\"s2\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"edit_file\",\"args\":{\"Path\":\"$big\"}}}", "", "", "s2")
+        // s1 reading now is immediately allowed
+        assert handle_pre_tool_use(mut st, "{\"conversationId\":\"s1\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"read_file\",\"args\":{\"Path\":\"$big\"}}}", "", "", "s1", "", "").contains("\"allow\"")
+    }
+}
+
+test "keepalive global and per-session overrides persist across daemon reopen" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("agy-daemon-ka-persist")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = td.path()
+        let db_path = std.path.join(root, "ka.db")
+        let cfg = agy_core.Config.default()
+        let st1 = DaemonState.open(cfg, db_path, root, root)?
+        assert !st1.effective_keepalive_enabled("conv-a")
+        assert st1.set_keepalive_override("", true) is .Ok(())
+        assert st1.set_keepalive_override("conv-off", false) is .Ok(())
+        assert st1.effective_keepalive_enabled("conv-a")
+        assert !st1.effective_keepalive_enabled("conv-off")
+        DaemonState.close(move st1)
+
+        let st2 = DaemonState.open(cfg, db_path, root, root)?
+        defer DaemonState.close(move st2)
+        assert st2.effective_keepalive_enabled("conv-a")
+        assert !st2.effective_keepalive_enabled("conv-off")
+    }
+}
+
+test "latency p95/max, per-session LS isolation, and slow worker execute/finalize" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("agy-daemon-slow")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = td.path()
+        let db_path = std.path.join(root, "s.db")
+        let st = DaemonState.open(agy_core.Config.default(), db_path, root, root)?
+        defer DaemonState.close(move st)
+
+        for v in [10u64, 20u64, 30u64, 40u64, 50u64, 250u64] { st.record_latency(v) }
+        assert st.metrics.max_req_ms == 250u64 && st.metrics.slow_reqs == 1u64 && st.p95_latency_ms() >= 50u64
+
+        let ka = ensure_ka(mut st, "conv-a"); ka.ls_addr = "127.0.0.1:41001"; ka.csrf_token = "tok-a"
+        st.keepalive_sessions.insert("conv-a", ka)
+        let kb = ensure_ka(mut st, "conv-b"); kb.ls_addr = "127.0.0.1:41002"; kb.csrf_token = "tok-b"
+        st.keepalive_sessions.insert("conv-b", kb)
+        assert !st.render_keepalive_json().contains("tok-a") && !st.render_keepalive_json().contains("tok-b")
+
+        let rc_item = SlowWorkItem.RunChecks { job_id: 1u64, cwd: root.clone(), commands: [CheckCommand { name: "echo", command: "echo SLOW_UNIT_OK" }], concurrency: 1u64, timeout_sec: 10u64, output_mode: "compact", max_chars: 4000u64, redact: true }
+        let (j1, r1) = finalize_slow_result(mut st, execute_slow_item(move rc_item))
+        assert j1 == 1u64 && std.text.show(r1).contains("SLOW_UNIT_OK")
+
+        let ex_item = SlowWorkItem.CtxExecute { job_id: 2u64, req: ExecRequest { intent: "echo", language: "shell", code: "echo EXEC_UNIT_OK", cwd: root.clone(), session_id: "s1" }, child_env: ["PATH=/usr/bin:/bin"] }
+        let (j2, r2) = finalize_slow_result(mut st, execute_slow_item(move ex_item))
+        assert j2 == 2u64 && std.text.show(r2).contains("EXEC_UNIT_OK")
+
+        let bt_item = SlowWorkItem.CtxBatch { job_id: 3u64, commands: ["echo BATCH_UNIT_OK"], queries: ["BATCH_UNIT_OK"], cwd: root.clone(), session_id: "s1", child_env: ["PATH=/usr/bin:/bin"], redact: true }
+        let (j3, r3) = finalize_slow_result(mut st, execute_slow_item(move bt_item))
+        assert j3 == 3u64 && std.text.show(r3).contains("BATCH_UNIT_OK")
+    }
+}

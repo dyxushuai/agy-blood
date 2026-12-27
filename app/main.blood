@@ -1,77 +1,135 @@
 namespace agy_cli
 
+priv fn print_root_help() needs { std.sys.Stdio } {
+    let _ = try { std.sys.Stdio.write_out("agy-blood ${agy_core.VERSION}\nUsage: agy-blood <command> [args] [global flags]\nCommands: daemon <serve|start|stop|restart|status> | keepalive <status|enable|disable|warm> | hook <event> | cli-filter | audit <cache|safety> | install | doctor | uninstall\nGlobal flags: --host H  --port P  --url http://H:P  --token T  --json  -h|--help  --version\n")? }
+}
+
 pub fn main() -> u8 fails { std.sys.IoError } {
     provide { std.sys.Host } {
-        let args = std.os.args()
+        let raw_args = std.os.args()
         let home = std.sys.Env.var("HOME") ?? "."
-        let cfg = load_runtime_config(home)
-        let default_cwd = if !cfg.default_cwd.is_empty() { cfg.default_cwd } else { std.sys.Env.var("ANTIGRAVITY_WORKSPACE_ROOT") ?? "." }
-        if args.len() == 0u64 || args[0] == "--help" || args[0] == "-h" {
-            std.sys.Stdio.write_out("agy-blood ${agy_core.VERSION}\nUsage: agy-blood <mcp fast|context|unified | hook <event> | cli-filter | audit <cache|safety> | install | doctor | uninstall | --version>\n")?
-            return 0u8
-        }
-        if args[0] == "--version" || args[0] == "-V" { std.sys.Stdio.write_out("agy-blood ${agy_core.VERSION}\n")?; return 0u8 }
-        if args[0] == "mcp" && args.len() >= 2u64 {
-            if args[1] == "fast" { return agy_rt.run_fast_mcp_server(default_cwd, cfg.secret_redaction) }
-            if args[1] == "context" || args[1] == "unified" {
-                let db_path = cfg.effective_db_path(home)
-                let sid = std.sys.Env.var("ANTIGRAVITY_ROOT_CONVERSATION_ID") ?? std.sys.Env.var("ANTIGRAVITY_CONVERSATION_ID") ?? "default"
-                let fetch_cfg = http.ClientFetchConfig { allow_http: true, allow_private_ips: cfg.allow_private_urls }
-                return provide { http.DnsLookup, http.ClientFetch(fetch_cfg) } {
-                    agy_rt.run_context_mcp_server(cfg, db_path, default_cwd, sid, args[1] == "unified")
-                }
-            }
-        }
-        if args[0] == "audit" && args.len() >= 2u64 {
-            if args[1] == "cache" { std.sys.Stdio.write_out(agy_rt.audit_cache(home, if args.len() >= 3u64 { args[2] } else { "" }, cfg))?; return 0u8 }
-            if args[1] == "safety" { std.sys.Stdio.write_out(agy_rt.audit_safety(home, cfg))?; return 0u8 }
-        }
-        if args[0] == "hook" && args.len() >= 2u64 {
-            let db_path = cfg.effective_db_path(home)
-            let buf = std.bytes.Bytes.new(); let _ = try { std.sys.Stdio.read_in(mut buf)? }
-            let raw = buf.into_str_lossy(); let ev = args[1]
-            let out = if ev == "session-start" { agy_rt.handle_session_start(raw, cfg, db_path) }
-                else if ev == "pre-tool-use" { agy_rt.handle_pre_tool_use(raw, cfg, db_path, match try { std.sys.Process.self_path()? } { .Ok(p) => p, .Err(_) => "" }) }
-                else if ev == "post-tool-use" { agy_rt.handle_post_tool_use(raw, cfg, db_path) }
-                else if ev == "pre-invocation" { agy_rt.handle_pre_invocation(raw, cfg, db_path) }
-                else if ev == "stop" { agy_rt.handle_stop(raw, db_path) }
-                else { "{}" }
-            std.sys.Stdio.write_out("$out\n")?
-            return 0u8
-        }
-        if args[0] == "cli-filter" {
+        let base_cfg = load_runtime_config(home)
+        let default_cwd = if !base_cfg.default_cwd.is_empty() { base_cfg.default_cwd.clone() } else { std.sys.Env.var("ANTIGRAVITY_WORKSPACE_ROOT") ?? "." }
+        if raw_args.len() == 0u64 { print_root_help(); return 0u8 }
+        if raw_args[0] == "--version" || raw_args[0] == "-V" { std.sys.Stdio.write_out("agy-blood ${agy_core.VERSION}\n")?; return 0u8 }
+        if raw_args[0] == "cli-filter" {
             let rest: Vec<str> = []
-            for i in 1..args.len() { rest.push(args[i].clone()) }
-            let (out, err_out, code) = agy_rt.run_cli_filter(rest, cfg, cfg.effective_db_path(home))
+            for i in 1..raw_args.len() { rest.push(raw_args[i].clone()) }
+            let loopback_cfg = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+            let (out, err_out, code) = provide { http.DnsLookup, http.ClientFetch(loopback_cfg) } {
+                agy_rt.run_cli_filter(rest, base_cfg)
+            }
             std.sys.Stdio.write_out(out)?
             if !err_out.is_empty() { std.sys.Stdio.write_err_bytes(err_out)? }
             return code
         }
+        let parsed = match parse_global_flags(raw_args, base_cfg) {
+            .Ok(g) => g,
+            .Err(m) => { std.sys.Stdio.eprintln("agy-blood: $m"); return 2u8 }
+        }
+        let cfg = parsed.cfg; let args = parsed.rest; let json_mode = parsed.json_mode; let help = parsed.help
+        if args.is_empty() { print_root_help(); return 0u8 }
+        if args[0] == "daemon" {
+            if !help && args.len() >= 2u64 && args[1] == "serve" {
+                if args.len() > 2u64 { std.sys.Stdio.eprintln("daemon serve: unexpected argument '${args[2]}'"); return 2u8 }
+                if validate_daemon_bind_security(cfg) is .Err(m) { std.sys.Stdio.eprintln("daemon serve: $m"); return 2u8 }
+                let db_path = cfg.effective_db_path(home)
+                let st_opt: Option<agy_rt.DaemonState> = try { agy_rt.DaemonState.open(cfg.clone(), db_path, home, default_cwd)? }
+                let .Some(st) = move st_opt else { std.sys.Stdio.eprintln("daemon serve: failed to open DB at $db_path"); return 1u8 }
+                defer agy_rt.DaemonState.close(move st)
+                let addr = parse_ipv4_u32(cfg.daemon_host); let port = cfg.daemon_port.to_u16()
+                let listener = match try { http.listen_on(addr, port)? } {
+                    .Ok(fd) => move fd,
+                    .Err(_) => { std.sys.Stdio.eprintln("daemon serve: failed to bind ${cfg.daemon_host}:$port"); return 1u8 }
+                }
+                defer std.sys.Net.close_quiet(move listener)
+                let signals = match try { std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])? } {
+                    .Ok(w) => move w,
+                    .Err(_) => { std.sys.Stdio.eprintln("daemon serve: failed to open signal watcher"); return 1u8 }
+                }
+                defer { let _ = try { std.sys.Signals.close(move signals)? } }
+                write_daemon_meta(home, cfg.daemon_host, port, agy_rt.now_ms())
+                defer remove_daemon_meta(home)
+                let fetch_cfg = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+                let run_opt: Option<()> = provide { std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(fetch_cfg) } {
+                    try { agy_rt.serve_daemon_loop(mut st, listener, signals)? }
+                }
+                return if run_opt is .Some(_) { 0u8 } else { 1u8 }
+            }
+            return cmd_daemon(args, home, cfg, json_mode, help)
+        }
+        if args[0] == "keepalive" { return cmd_keepalive(args, cfg, json_mode, help) }
+        if args[0] == "audit" {
+            if help { std.sys.Stdio.write_out("Usage: agy-blood audit <cache [transcript.jsonl]|safety>\n")?; return 0u8 }
+            if args.len() >= 2u64 && args[1] == "cache" {
+                std.sys.Stdio.write_out(agy_rt.audit_cache(home, if args.len() >= 3u64 { args[2] } else { "" }, cfg))?; return 0u8
+            }
+            if args.len() >= 2u64 && args[1] == "safety" {
+                if args.len() > 2u64 { std.sys.Stdio.eprintln("audit safety: unexpected argument '${args[2]}'"); return 2u8 }
+                std.sys.Stdio.write_out(agy_rt.audit_safety(home, cfg))?; return 0u8
+            }
+            std.sys.Stdio.eprintln("Usage: agy-blood audit <cache [path]|safety>"); return 2u8
+        }
+        if args[0] == "hook" {
+            if help || args.len() != 2u64 { std.sys.Stdio.eprintln("Usage: agy-blood hook <session-start|pre-tool-use|post-tool-use|pre-invocation|stop>"); return if help { 0u8 } else { 2u8 } }
+            let buf = std.bytes.Bytes.new(); let _ = try { std.sys.Stdio.read_in(mut buf)? }
+            let raw = buf.into_str_lossy(); let ev = args[1]
+            let self_bin = match try { std.sys.Process.self_path()? } { .Ok(p) => p, .Err(_) => "" }
+            let env_root = std.sys.Env.var("ANTIGRAVITY_ROOT_CONVERSATION_ID") ?? ""
+            let env_parent = std.sys.Env.var("ANTIGRAVITY_PARENT_CONVERSATION_ID") ?? ""
+            let env_conv = std.sys.Env.var("ANTIGRAVITY_CONVERSATION_ID") ?? ""
+            let env_ws = std.sys.Env.var("ANTIGRAVITY_WORKSPACE_ROOT") ?? ""
+            let env_proto = std.sys.Env.var("AGY_BLOOD_HOOK_PROTOCOL") ?? ""
+            let env_ls = std.sys.Env.var("ANTIGRAVITY_LS_ADDRESS") ?? ""
+            let env_csrf = std.sys.Env.var("ANTIGRAVITY_CSRF_TOKEN") ?? ""
+            let loopback_cfg = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+            let fwd = provide { http.DnsLookup, http.ClientFetch(loopback_cfg) } {
+                agy_rt.forward_hook_to_daemon(cfg, ev, raw, env_root, env_parent, env_conv, env_ws, env_proto, self_bin, env_ls, env_csrf)
+            }
+            let out = match fwd {
+                .Some(daemon_out) => daemon_out,
+                .None => if ev == "pre-tool-use" || ev == "stop" { agy_rt.STOP_ALLOW_JSON } else { "{}" },
+            }
+            std.sys.Stdio.write_out("$out\n")?
+            return 0u8
+        }
         if args[0] == "install" {
+            if help { std.sys.Stdio.write_out("Usage: agy-blood install [--target DIR] [--tool-loading MODE] [--daemon-url URL] [--replace --backup-dir DIR] [--repo-root DIR]\n")?; return 0u8 }
             let target = std.path.join(home, ".gemini/config/plugins/agy-blood")
-            let tool_loading = cfg.tool_loading.to_str(); let replace = false; let backup_dir = ""; let repo_root = "."; let i = 1u64
+            let tool_loading = cfg.tool_loading.to_str(); let replace = false; let backup_dir = ""; let repo_root = "."
+            let daemon_url = cfg.daemon_base_url(); let i = 1u64
             while i < args.len() {
                 if i + 1u64 < args.len() && args[i] == "--target" { target = args[i + 1u64].clone(); i += 2u64 }
                 else if i + 1u64 < args.len() && args[i] == "--tool-loading" { tool_loading = args[i + 1u64].clone(); i += 2u64 }
                 else if i + 1u64 < args.len() && args[i] == "--backup-dir" { backup_dir = args[i + 1u64].clone(); i += 2u64 }
                 else if i + 1u64 < args.len() && args[i] == "--repo-root" { repo_root = args[i + 1u64].clone(); i += 2u64 }
+                else if i + 1u64 < args.len() && args[i] == "--daemon-url" { daemon_url = args[i + 1u64].clone(); i += 2u64 }
                 else if args[i] == "--replace" { replace = true; i += 1u64 }
-                else { i += 1u64 }
+                else { std.sys.Stdio.eprintln("install: unknown or incomplete argument '${args[i]}'"); return 2u8 }
             }
-            return cmd_install(InstallArgs { target, tool_loading, replace, backup_dir }, repo_root)
+            return cmd_install(InstallArgs { target, tool_loading, replace, backup_dir, daemon_url }, repo_root)
         }
-        if args[0] == "doctor" { return cmd_doctor(home, cfg, if args.len() >= 3u64 && args[1] == "--target" { args[2] } else { "" }) }
+        if args[0] == "doctor" {
+            if help { std.sys.Stdio.write_out("Usage: agy-blood doctor [--target DIR] [global flags]\n")?; return 0u8 }
+            let target = ""; let i = 1u64
+            while i < args.len() {
+                if i + 1u64 < args.len() && args[i] == "--target" { target = args[i + 1u64].clone(); i += 2u64 }
+                else { std.sys.Stdio.eprintln("doctor: unknown or incomplete argument '${args[i]}'"); return 2u8 }
+            }
+            return cmd_doctor(home, cfg, target)
+        }
         if args[0] == "uninstall" {
+            if help { std.sys.Stdio.write_out("Usage: agy-blood uninstall [--target DIR] [--restore-backup DIR]\n")?; return 0u8 }
             let target = std.path.join(home, ".gemini/config/plugins/agy-blood"); let restore = ""; let i = 1u64
             while i < args.len() {
                 if i + 1u64 < args.len() && args[i] == "--target" { target = args[i + 1u64].clone(); i += 2u64 }
                 else if i + 1u64 < args.len() && args[i] == "--restore-backup" { restore = args[i + 1u64].clone(); i += 2u64 }
-                else { i += 1u64 }
+                else { std.sys.Stdio.eprintln("uninstall: unknown or incomplete argument '${args[i]}'"); return 2u8 }
             }
             return cmd_uninstall(target, restore)
         }
-        std.sys.Stdio.eprintln("agy-blood: unknown or unimplemented command")
-        1u8
+        std.sys.Stdio.eprintln("agy-blood: unknown command '${args[0]}' (run 'agy-blood --help')")
+        2u8
     }
 }
 
@@ -81,11 +139,11 @@ priv fn load_runtime_config(home: str) -> agy_core.Config needs { std.sys.Fs, st
     let cfg_path = if !explicit.is_empty() { explicit } else { std.path.join(std.path.join(home, ".agy-blood"), "config.json") }
     let txt_opt: Option<str> = try { std.sys.Fs.read_text(cfg_path)? }
     if txt_opt is .Some(txt) { cfg.apply_json(txt) }
-    let keys: [str; 16] = ["AGY_BLOOD_DB_PATH","AGY_BLOOD_DEFAULT_CWD","AGY_BLOOD_READ_HOOK","AGY_BLOOD_READ_GUARD_MODE","AGY_BLOOD_READ_DEDUP","AGY_BLOOD_DIFF_READ","AGY_BLOOD_CLI_FILTER","AGY_BLOOD_NO_CLI_FILTER","AGY_BLOOD_DISABLE_CLI_FILTER","AGY_BLOOD_SECRET_REDACTION","AGY_BLOOD_SENSITIVE_FILE_GUARD","AGY_BLOOD_ALLOW_PRIVATE_URLS","AGY_BLOOD_MAX_READ_BYTES","AGY_BLOOD_EXEC_TIMEOUT_MS","AGY_BLOOD_POST_COMPACT_AUTO_INJECT","AGY_BLOOD_TOOL_LOADING"]
+    let keys: [str; 24] = ["AGY_BLOOD_DB_PATH","AGY_BLOOD_DEFAULT_CWD","AGY_BLOOD_READ_HOOK","AGY_BLOOD_READ_GUARD_MODE","AGY_BLOOD_READ_DEDUP","AGY_BLOOD_DIFF_READ","AGY_BLOOD_CLI_FILTER","AGY_BLOOD_NO_CLI_FILTER","AGY_BLOOD_DISABLE_CLI_FILTER","AGY_BLOOD_SECRET_REDACTION","AGY_BLOOD_SENSITIVE_FILE_GUARD","AGY_BLOOD_ALLOW_PRIVATE_URLS","AGY_BLOOD_MAX_READ_BYTES","AGY_BLOOD_EXEC_TIMEOUT_MS","AGY_BLOOD_POST_COMPACT_AUTO_INJECT","AGY_BLOOD_TOOL_LOADING","AGY_BLOOD_DAEMON_HOST","AGY_BLOOD_DAEMON_PORT","AGY_BLOOD_DAEMON_TOKEN","AGY_BLOOD_ASYNC_TRIGRAM_INDEX","AGY_BLOOD_KEEPALIVE_ENABLED","AGY_BLOOD_KEEPALIVE_TTL_SEC","AGY_BLOOD_KEEPALIVE_MIN_TOKENS","AGY_BLOOD_KEEPALIVE_MAX_PINGS"]
     for i in 0..keys.len() { if std.sys.Env.var(keys[i]) is .Some(v) { cfg.apply_env_pair(keys[i], v) } }
     cfg
 }
 
 test "agy_cli smoke" {
-    assert agy_core.VERSION == "0.2.0"
+    assert agy_core.VERSION == "0.3.0"
 }

@@ -1,0 +1,194 @@
+/// Real-time incremental transcript/safety tailing, Antigravity loopback probe, keepalive sweep, and reactor tick.
+namespace agy_rt
+
+priv fn read_file_slice(path: str, offset: u64, max_bytes: u64) -> Option<str> needs { std.sys.Fs } {
+    let fd_opt: Option<std.os.Fd> = try { std.sys.Fs.open(path, .Read)? }
+    let .Some(fd) = move fd_opt else { return .None }
+    let buf = std.bytes.Bytes.with_capacity(max_bytes)
+    let _ = try { std.sys.Fs.read_at(fd, offset, max_bytes, mut buf)? }
+    std.sys.Fs.close_quiet(move fd)
+    if buf.is_empty() { return .None }
+    .Some(buf.into_str_lossy())
+}
+
+priv fn tail_one_transcript(mut st: DaemonState, conv_id: str, path: str, ts: i64) needs { std.sys.Fs } {
+    if path.is_empty() { return }
+    let st_opt: Option<std.sys.Stat> = try { std.sys.Fs.stat(path)? }
+    let .Some(info) = st_opt else { return }
+    let cur = match st.transcript_cursors.lookup(conv_id) {
+        .Some(c) => c,
+        .None => TranscriptCursor { conv_id: conv_id.clone(), path: path.clone() },
+    }
+    if cur.path == path && cur.size == info.len && cur.mtime_ns == info.modified.ns { return }
+    let start = if cur.path == path && info.len >= cur.byte_offset { cur.byte_offset } else { 0u64 }
+    let avail = info.len - start
+    if avail == 0u64 { return }
+    let cap = 262144u64
+    let read_start = if start == 0u64 && avail > cap { info.len - cap } else { start }
+    let read_len = if info.len - read_start > cap { cap } else { info.len - read_start }
+    let .Some(delta) = read_file_slice(path, read_start, read_len) else { return }
+    let base_metrics = if read_start == 0u64 { agy_core.CacheMetrics {} } else { cur.metrics }
+    let (nm, nd, nmod, _) = agy_core.analyze_transcript_delta(base_metrics, cur.doom, cur.model_id, delta)
+    st.transcript_cursors.insert(conv_id.clone(), TranscriptCursor {
+        conv_id: conv_id.clone(), path: path.clone(), byte_offset: read_start + read_len,
+        mtime_ns: info.modified.ns, size: info.len, metrics: nm, doom: nd, model_id: nmod, last_updated_ms: ts,
+    })
+}
+
+priv fn dir_mtime_ns(path: str) -> i64 needs { std.sys.Fs } {
+    match try { std.sys.Fs.stat(path)? } { .Ok(s) => s.modified.ns, .Err(_) => 0i64 }
+}
+
+pub fn refresh_telemetry(mut st: DaemonState, ts: i64) needs { std.sys.Fs, std.sys.Clock } {
+    st.last_telemetry_ms = ts
+    let kkeys: Vec<str> = []
+    for i in 0..st.keepalive_sessions.keys_view().len() { kkeys.push(st.keepalive_sessions.keys_view()[i].clone()) }
+    for cid in kkeys {
+        if st.keepalive_sessions.lookup(cid) is .Some(kr) && !kr.transcript_path.is_empty() {
+            tail_one_transcript(mut st, cid, kr.transcript_path, ts)
+        }
+    }
+    let brain_mtime = dir_mtime_ns(std.path.join(st.home, ".gemini/antigravity-cli/brain"))
+    if st.last_dir_scan_ms == 0i64 || ((ts - st.last_dir_scan_ms >= 30_000i64) && (brain_mtime != st.cached_brain_mtime_ns || st.cached_newest_tx.is_empty())) {
+        st.cached_newest_tx = discover_newest_transcript(st.home)
+        st.cached_brain_mtime_ns = brain_mtime
+        st.last_dir_scan_ms = ts
+    }
+    if !st.cached_newest_tx.is_empty() { tail_one_transcript(mut st, "_latest", st.cached_newest_tx, ts) }
+    let log_mtime = dir_mtime_ns(std.path.join(st.home, ".gemini/antigravity-cli/log"))
+    if st.cached_safety_logs.is_empty() || log_mtime != st.cached_log_dir_mtime_ns || (ts - st.last_dir_scan_ms >= 60_000i64) {
+        st.cached_safety_logs = discover_safety_logs(st.home, st.cfg)
+        st.cached_log_dir_mtime_ns = log_mtime
+        st.last_dir_scan_ms = ts
+    }
+    let logs: Vec<str> = []
+    for i in 0..st.cached_safety_logs.len() { logs.push(st.cached_safety_logs[i].clone()) }
+    for lp in logs {
+        let info_opt: Option<std.sys.Stat> = try { std.sys.Fs.stat(lp)? }
+        let .Some(info) = info_opt else { continue }
+        let prev = match st.safety_cursors.lookup(lp) {
+            .Some(c) => c,
+            .None => SafetyFileCursor { path: lp.clone() },
+        }
+        if prev.size == info.len && prev.byte_offset == info.len { continue }
+        let start = if info.len >= prev.byte_offset { prev.byte_offset } else { 0u64 }
+        let cap = 262144u64
+        let read_start = if start == 0u64 && info.len > cap { info.len - cap } else { start }
+        let read_len = if info.len - read_start > cap { cap } else { info.len - read_start }
+        if read_len > 0u64 && read_file_slice(lp, read_start, read_len) is .Some(delta) {
+            st.safety_summary = agy_core.merge_safety_delta(st.safety_summary, delta, st.cfg.safety_precheck_warn_count, st.cfg.safety_precheck_limit)
+            st.safety_cursors.insert(lp.clone(), SafetyFileCursor { path: lp.clone(), byte_offset: read_start + read_len, size: info.len })
+        }
+    }
+}
+
+/// Returns `Option<(is_running, is_archived, is_subagent)>` from Antigravity loopback API.
+pub fn probe_conversation_live(conv_id: str, ls_addr: str, csrf_token: str) -> Option<(bool, bool, bool)> needs { http.Client } {
+    if !agy_core.is_safe_conv_id(conv_id) || csrf_token.trim().is_empty() { return .None }
+    let .Some((host, port)) = agy_core.parse_loopback_addr(ls_addr) else { return .None }
+    let h = if host == "::1" { "[::1]" } else { host }
+    let url = "http://$h:$port/product.v1.ConversationService/GetConversation"
+    let body = std.bytes.Bytes.new(); body.push_str("{\"conversationId\":"); std.json.push_str(mut body, conv_id); body.push_byte('}')
+    let base_req = http.ClientRequest.post(url).with_json_body(body.into_str_lossy())
+        .with_timeout(http.ClientTimeout { total_ms: 1500u64 })
+        .with_max_response_bytes(262144u64)
+    let hdr_opt: Option<http.ClientRequest> = try { base_req.with_header("x-antigravity-csrf-token", csrf_token.trim())? }
+    let .Some(req) = hdr_opt else { return .None }
+    let resp_opt: Option<http.ClientResponse> = try { http.Client.execute(req)? }
+    let .Some(resp) = resp_opt else { return .None }
+    if !resp.is_ok() { return .None }
+    let txt_opt: Option<str> = try { resp.text()? }
+    let .Some(txt) = txt_opt else { return .None }
+    let .Ok(doc) = (try { std.json.Doc.parse(txt)? }) else { return .None }
+    let root = doc.root()
+    let conv = match root.get("conversation") { .Some(c) => if c.is_object() { c } else { root }, .None => root }
+    let state_s = agy_core.ascii_lower(agy_core.find_str_nested(conv, "runState") ?? agy_core.find_str_nested(conv, "state") ?? "")
+    let is_running = state_s.contains("running") || state_s.contains("cancelling") || state_s.contains("canceling")
+    let is_archived = (conv.get("archived") is .Some(n) && n.as_bool() is .Some(true)) || (conv.get("annotations") is .Some(a) && a.is_object() && a.get("archived") is .Some(n2) && n2.as_bool() is .Some(true))
+    let is_sub = agy_core.is_subagent_payload(conv, "", "", "")
+    .Some((is_running, is_archived, is_sub))
+}
+
+pub fn send_keepalive_ping(conv_id: str, message: str) -> Result<(), str> needs { std.sys.Process } {
+    if !agy_core.is_safe_conv_id(conv_id) { return .Err("invalid conversationId") }
+    let c = std.sys.command("agy")
+    std.sys.arg(mut c, "agentapi"); std.sys.arg(mut c, "send-message"); std.sys.arg(mut c, conv_id); std.sys.arg(mut c, message)
+    let .Ok(res) = (try { std.sys.Process.run_status(c)? }) else { return .Err("failed to spawn agy agentapi") }
+    let code = match res.status { .Code { code } => code, _ => 1u8 }
+    if code == 0u8 { .Ok(()) } else { .Err(agy_core.truncate_utf8_bytes(if !res.stderr.is_empty() { res.stderr } else { res.stdout }, 200u64)) }
+}
+
+priv fn attempt_keepalive(mut st: DaemonState, conv_id: str, manual: bool, ts: i64) -> Result<str, str> needs { std.sys.Env, std.sys.Process, http.Client } {
+    if !agy_core.is_safe_conv_id(conv_id) { return .Err("invalid conversationId") }
+    let kr = ensure_ka(mut st, conv_id)
+    let ls_env = std.sys.Env.var("ANTIGRAVITY_LS_ADDRESS") ?? ""
+    let ls_addr = if !kr.ls_addr.is_empty() { kr.ls_addr.clone() } else if !ls_env.is_empty() { ls_env } else { st.ls_addr.clone() }
+    let csrf_env = std.sys.Env.var("ANTIGRAVITY_CSRF_TOKEN") ?? ""
+    let csrf = if !kr.csrf_token.is_empty() { kr.csrf_token.clone() } else if !csrf_env.is_empty() { csrf_env } else { st.csrf_token.clone() }
+    if !ls_addr.is_empty() && !csrf.is_empty() && probe_conversation_live(conv_id, ls_addr, csrf) is .Some((run, arch, sub)) {
+        kr.is_running = run; kr.is_archived = arch; kr.is_subagent = kr.is_subagent || sub
+    }
+    let (tok, model_id) = match st.transcript_cursors.lookup(conv_id) {
+        .Some(c) => (c.metrics.last_context_tokens, c.model_id),
+        .None => match st.transcript_cursors.lookup("_latest") {
+            .Some(c2) => (c2.metrics.last_context_tokens, c2.model_id),
+            .None => (0u64, ""),
+        },
+    }
+    let inp = agy_core.KeepaliveInput {
+        enabled: st.effective_keepalive_enabled(conv_id), manual,
+        is_subagent: kr.is_subagent, is_running: kr.is_running, is_archived: kr.is_archived,
+        stop_reason: kr.stop_reason.clone(), idle_anchor_ms: kr.idle_anchor_ms,
+        last_sent_ms: kr.last_sent_ms, pending_ack: kr.pending_ack,
+        pings_used: kr.pings_used, last_context_tokens: tok, model_id,
+    }
+    match agy_core.evaluate_keepalive(inp, st.cfg, ts) {
+        .Skip { reason } => {
+            kr.last_result = "skip:$reason"
+            st.keepalive_sessions.insert(conv_id.clone(), kr)
+            .Err("skipped:$reason")
+        }
+        .Fire { message, .. } => {
+            match send_keepalive_ping(conv_id, message) {
+                .Ok(()) => {
+                    kr.pings_used += 1u64; kr.last_sent_ms = ts; kr.pending_ack = true; kr.last_result = "sent"
+                    st.metrics.keepalive_sent += 1u64
+                    st.keepalive_sessions.insert(conv_id.clone(), kr)
+                    .Ok("sent")
+                }
+                .Err(e) => {
+                    kr.last_result = "err:$e"; st.metrics.keepalive_errors += 1u64
+                    st.keepalive_sessions.insert(conv_id.clone(), kr)
+                    .Err(e)
+                }
+            }
+        }
+    }
+}
+
+pub fn run_keepalive_sweep(mut st: DaemonState, ts: i64) needs { std.sys.Env, std.sys.Process, http.Client } {
+    st.last_keepalive_sweep_ms = ts
+    let keys: Vec<str> = []
+    for i in 0..st.keepalive_sessions.keys_view().len() { keys.push(st.keepalive_sessions.keys_view()[i].clone()) }
+    for cid in keys {
+        if st.effective_keepalive_enabled(cid) {
+            let _ = attempt_keepalive(mut st, cid, false, ts)
+        }
+    }
+}
+
+pub fn trigger_manual_warm(mut st: DaemonState, conv_id: str, ts: i64) -> Result<str, str> needs { std.sys.Env, std.sys.Process, http.Client } {
+    attempt_keepalive(mut st, conv_id, true, ts)
+}
+
+pub fn daemon_tick(mut st: DaemonState, ts: i64) -> http.TickAction needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, http.Client } {
+    if st.shutdown_requested { return .Stop }
+    if !st.pending_trigrams.is_empty() { let _ = st.drain_trigrams(4u64) }
+    if ts - st.last_telemetry_ms >= 2000i64 { refresh_telemetry(mut st, ts) }
+    if st.lat_dirty { st.cached_p95_ms = st.p95_latency_ms(); st.lat_dirty = false }
+    if ts - st.last_keepalive_sweep_ms >= 5000i64 {
+        st.gc_expired(ts)
+        run_keepalive_sweep(mut st, ts)
+    }
+    .Continue
+}

@@ -4,14 +4,14 @@ test "manifests parse as valid JSON and hooks escape quotes" {
     let p_doc = std.json.Doc.parse(render_plugin_json())?
     assert p_doc.root().get("name") is .Some(n) && n.as_str() == .Some("agy-blood")
 
-    let m_doc = std.json.Doc.parse(render_mcp_config_json("fast-eager"))?
+    let m_doc = std.json.Doc.parse(render_mcp_config_json("fast-eager", "http://127.0.0.1:47891"))?
     let .Some(servers) = m_doc.root().get("mcpServers") else { assert false; return }
     let .Some(fs) = servers.get("fast") else { assert false; return }
     let .Some(cs) = servers.get("context") else { assert false; return }
-    assert fs.get("command") is .Some(fc) && fc.as_str() == .Some("sh")
-    assert cs.get("command") is .Some(cc) && cc.as_str() == .Some("sh")
-    assert fs.get("args") is .Some(fa) && fa.encode().contains("$${PLUGIN_ROOT}")
-    assert cs.get("args") is .Some(ca) && ca.encode().contains("$${PLUGIN_ROOT}")
+    assert fs.get("url") is .Some(fu) && fu.as_str() == .Some("http://127.0.0.1:47891/mcp/fast")
+    assert cs.get("url") is .Some(cu) && cu.as_str() == .Some("http://127.0.0.1:47891/mcp/context")
+    assert fs.get("command") is .None
+    assert cs.get("command") is .None
 
     let h_raw = render_hooks_json()
     let h_doc = std.json.Doc.parse(h_raw)?

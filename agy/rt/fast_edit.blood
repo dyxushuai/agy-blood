@@ -80,21 +80,27 @@ pub fn run_apply_edits(ws: Workspace, edits: [FileEdit], opts: ApplyEditsOptions
     }
     let verify_ok = true
     if !opts.dry_run && !opts.verify.trim().is_empty() {
-        let vcap = agy_core.clamp_budget(opts.max_verify_chars, agy_core.MAX_VERIFY_BYTES, agy_core.MAX_VERIFY_BYTES)
-        let vt = if opts.verify_timeout_sec < 1u64 { 60u64 } else if opts.verify_timeout_sec > 170u64 { 170u64 } else { opts.verify_timeout_sec }
-        let cmd = std.sys.command("sh")
-        std.sys.in_dir(mut cmd, ws.root); std.sys.timeout(mut cmd, vt * 1000000000u64)
-        std.sys.arg(mut cmd, "-c"); std.sys.arg(mut cmd, opts.verify)
-        match try { std.sys.Process.run_status(cmd)? } {
-            .Ok(res) => {
-                let code = exit_code_i64(res.status); verify_ok = code == 0i64
-                let combined = if res.stderr.is_empty() { res.stdout } else { "${res.stdout}\n${res.stderr}" }
-                out.push_str("### verify (exit=$code)\n${agy_core.filter_cli_output("cargo-test", combined, code, vcap)}\n")
-            }
-            .Err(_) => { verify_ok = false; out.push_str("### verify failed to spawn or timed out\n") }
-        }
+        let (vsec, vok) = run_verify_subprocess(ws.root, opts.verify, opts.verify_timeout_sec, opts.max_verify_chars)
+        out.push_str(vsec)
+        verify_ok = vok
     }
     (agy_core.redact_secrets(agy_core.truncate_utf8_bytes(out.into_str_lossy(), agy_core.MAX_INLINE_BYTES), opts.redact).text, errors.is_empty() && verify_ok)
+}
+
+pub fn run_verify_subprocess(ws_root: str, verify_cmd: str, verify_timeout_sec: u64, max_verify_chars: u64) -> (str, bool) needs { std.sys.Process } {
+    let vcap = agy_core.clamp_budget(max_verify_chars, agy_core.MAX_VERIFY_BYTES, agy_core.MAX_VERIFY_BYTES)
+    let vt = if verify_timeout_sec < 1u64 { 60u64 } else if verify_timeout_sec > 170u64 { 170u64 } else { verify_timeout_sec }
+    let cmd = std.sys.command("sh")
+    std.sys.in_dir(mut cmd, ws_root); std.sys.timeout(mut cmd, vt * 1000000000u64)
+    std.sys.arg(mut cmd, "-c"); std.sys.arg(mut cmd, verify_cmd)
+    match try { std.sys.Process.run_status(cmd)? } {
+        .Ok(res) => {
+            let code = exit_code_i64(res.status)
+            let combined = if res.stderr.is_empty() { res.stdout } else { "${res.stdout}\n${res.stderr}" }
+            ("### verify (exit=$code)\n${agy_core.filter_cli_output("cargo-test", combined, code, vcap)}\n", code == 0i64)
+        }
+        .Err(_) => ("### verify failed to spawn or timed out\n", false),
+    }
 }
 
 priv fn abort_msg(errors: [str], redact: bool) -> str {

@@ -6,14 +6,13 @@ test "seeded manifests valid across tool loading modes" (seed: u64) {
     let modes: [str; 3] = ["fast-eager", "lazy", "eager"]
     for _ in 0..9 {
         let mode = modes[t.pick(3u64)]
-        let doc = std.json.Doc.parse(render_mcp_config_json(mode))?
+        let doc = std.json.Doc.parse(render_mcp_config_json(mode, "http://127.0.0.1:47891"))?
         let .Some(servers) = doc.root().get("mcpServers") else { assert false; return }
-        let srvs: [str; 2] = ["fast", "context"]
-        for i in 0..2u64 {
-            let .Some(s) = servers.get(srvs[i]) else { assert false; return }
-            assert s.get("command") is .Some(c) && c.as_str() == .Some("sh")
-            assert s.get("args") is .Some(a) && a.encode().contains("$${PLUGIN_ROOT}")
-        }
+        let .Some(fs) = servers.get("fast") else { assert false; return }
+        let .Some(cs) = servers.get("context") else { assert false; return }
+        assert fs.get("url") is .Some(fu) && fu.as_str() == .Some("http://127.0.0.1:47891/mcp/fast")
+        assert cs.get("url") is .Some(cu) && cu.as_str() == .Some("http://127.0.0.1:47891/mcp/context")
+        assert fs.get("command") is .None && cs.get("command") is .None
         let hdoc = std.json.Doc.parse(render_hooks_json())?
         assert hdoc.root().get("agy-blood-lifecycle") is .Some
     }
@@ -42,5 +41,23 @@ test "seeded staged install protects existing target and rejects bad uninstall" 
         std.sys.write_text(std.path.join(other, "keep.txt"), "keep")?
         assert cmd_uninstall(other, "") != 0u8
         assert std.sys.Fs.exists(std.path.join(other, "keep.txt"))?
+    }
+}
+
+// 26. URL host/port parser & non-loopback bind security guard
+test "seeded url host port parser and non-loopback bind guard" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    for _ in 0..16 {
+        let port = t.uint_span(1024u64, 65000u64)
+        assert parse_url_host_port("http://127.0.0.1:$port") == .Ok(("127.0.0.1", port))
+        assert parse_url_host_port("http://[::1]:$port/mcp") == .Ok(("::1", port))
+        assert parse_url_host_port("ftp://127.0.0.1:$port") is .Err(_)
+        assert parse_url_host_port("http://127.0.0.1:99999") is .Err(_)
+        let cfg = agy_core.Config.default()
+        cfg.daemon_host = "0.0.0.0"
+        cfg.daemon_token = ""
+        assert validate_daemon_bind_security(cfg) is .Err(_)
+        cfg.daemon_token = "tok-$port"
+        assert validate_daemon_bind_security(cfg) is .Ok(_)
     }
 }

@@ -1,0 +1,265 @@
+/// Pure model cache profiles, KV-cache TTL keepalive state machine, incremental transcript/doom-loop/safety deltas, and loopback guards.
+namespace agy_core
+
+pub struct ModelCacheProfile {
+    pub id: str,
+    pub window_tokens: u64,
+    pub ttl_sec: u64,
+    pub min_turn_delta: u64,
+    pub roi_min_tokens: u64,
+}
+
+pub fn resolve_model_profile(model_name: str) -> ModelCacheProfile {
+    let low = ascii_lower(model_name.trim())
+    let is_1m = low.contains("1m") || low.contains("1000k")
+    if low.contains("claude") || low.contains("orchestrator-opus") || low.contains("orchestrator_opus") {
+        return ModelCacheProfile { id: if is_1m { "claude-1m" } else { "claude-200k" }, window_tokens: if is_1m { 1000000u64 } else { 200000u64 }, ttl_sec: 300u64, min_turn_delta: 0u64, roi_min_tokens: 4000u64 }
+    }
+    if low.contains("gemini-4") || low.contains("gemini 4") || low.contains("neon") || low.contains("carbon") || low.contains("argon") || low.contains("hydrogen") || low.contains("helium") || low.contains("helix") || low.contains("orchestrator") {
+        return ModelCacheProfile { id: if is_1m { "gemini-4-1m" } else { "gemini-4-512k" }, window_tokens: if is_1m { 1000000u64 } else { 512000u64 }, ttl_sec: 300u64, min_turn_delta: 2050u64, roi_min_tokens: 10000u64 }
+    }
+    if low.contains("gemini") && (low.contains("flash") || low.contains("3") || low.contains("2.5")) {
+        return ModelCacheProfile { id: "gemini-1m", window_tokens: 1000000u64, ttl_sec: 300u64, min_turn_delta: 0u64, roi_min_tokens: 4000u64 }
+    }
+    if low.contains("gpt-5") || low.contains("gpt5") {
+        return ModelCacheProfile { id: "gpt-5-400k", window_tokens: 400000u64, ttl_sec: 300u64, min_turn_delta: 0u64, roi_min_tokens: 4000u64 }
+    }
+    if low.contains("gpt-4.1") {
+        return ModelCacheProfile { id: "gpt-4.1-1m", window_tokens: 1000000u64, ttl_sec: 300u64, min_turn_delta: 0u64, roi_min_tokens: 4000u64 }
+    }
+    if low.contains("gpt-4o") {
+        return ModelCacheProfile { id: "gpt-4o-128k", window_tokens: 128000u64, ttl_sec: 300u64, min_turn_delta: 0u64, roi_min_tokens: 4000u64 }
+    }
+    ModelCacheProfile { id: "default-200k", window_tokens: 200000u64, ttl_sec: 300u64, min_turn_delta: 0u64, roi_min_tokens: 4000u64 }
+}
+
+pub struct KeepaliveInput {
+    pub enabled: bool = false,
+    pub manual: bool = false,
+    pub is_subagent: bool = false,
+    pub is_running: bool = false,
+    pub is_archived: bool = false,
+    pub stop_reason: str = "",
+    pub idle_anchor_ms: i64 = 0i64,
+    pub last_sent_ms: i64 = 0i64,
+    pub pending_ack: bool = false,
+    pub pings_used: u64 = 0u64,
+    pub last_context_tokens: u64 = 0u64,
+    pub model_id: str = "",
+}
+
+pub enum KeepaliveDecision {
+    Fire { message: str, remaining_sec: i64 },
+    Skip { reason: str },
+}
+
+pub fn is_ineligible_stop_reason(reason: str) -> bool {
+    let low = ascii_lower(reason.trim())
+    if low.is_empty() { return false }
+    low.contains("user_canceled") || low.contains("user_cancelled") || low.contains("canceled") || low.contains("cancelled") || low.contains("aborted") || low.contains("error") || low.starts_with("stale_") || low.starts_with("orphan_")
+}
+
+pub fn is_safe_conv_id(conv_id: str) -> bool {
+    let t = conv_id.trim()
+    if t.is_empty() || t.len() > 128u64 || t == "default" || t.starts_with("-") || t.contains("..") { return false }
+    for i in 0..t.len() {
+        let b = t.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-') { return false }
+    }
+    true
+}
+
+pub fn build_keepalive_message(manual: bool) -> str {
+    if manual {
+        "[agy-blood TTL Keepalive Manual] Reply OK only to keep the prompt cache warm. Do not call any tools or modify any files."
+    } else {
+        "[agy-blood TTL Keepalive] Reply OK only to keep the prompt cache warm. Do not call any tools or modify any files."
+    }
+}
+
+pub fn evaluate_keepalive(inp: KeepaliveInput, cfg: Config, now_ms: i64) -> KeepaliveDecision {
+    if inp.is_subagent { return .Skip { reason: "subagent" } }
+    if inp.is_running { return .Skip { reason: "active_run" } }
+    if inp.is_archived { return .Skip { reason: "archived" } }
+    if !inp.manual && is_ineligible_stop_reason(inp.stop_reason) { return .Skip { reason: "ineligible_stop_reason" } }
+    if inp.pending_ack && inp.last_sent_ms > 0i64 && (now_ms - inp.last_sent_ms) < 60000i64 { return .Skip { reason: "pending_ack" } }
+    if inp.last_sent_ms > 0i64 && (now_ms - inp.last_sent_ms) < cfg.keepalive_cooldown_ms.to_i64() { return .Skip { reason: "cooldown" } }
+    if inp.manual { return .Fire { message: build_keepalive_message(true), remaining_sec: 0i64 } }
+    if !inp.enabled { return .Skip { reason: "disabled" } }
+    if cfg.keepalive_max_pings == 0u64 || inp.pings_used >= cfg.keepalive_max_pings { return .Skip { reason: "max_pings" } }
+    let prof = resolve_model_profile(inp.model_id)
+    let min_tok = if cfg.keepalive_min_tokens > prof.roi_min_tokens { cfg.keepalive_min_tokens } else { prof.roi_min_tokens }
+    if inp.last_context_tokens < min_tok { return .Skip { reason: "below_roi_tokens" } }
+    if inp.idle_anchor_ms <= 0i64 || now_ms < inp.idle_anchor_ms { return .Skip { reason: "no_idle_anchor" } }
+    let ttl = if cfg.keepalive_ttl_sec > 0u64 { cfg.keepalive_ttl_sec } else { prof.ttl_sec }
+    let idle_sec = (now_ms - inp.idle_anchor_ms) / 1000i64
+    let rem = ttl.to_i64() - idle_sec
+    if rem <= 0i64 { return .Skip { reason: "expired" } }
+    if rem > cfg.keepalive_trigger_lead_sec.to_i64() { return .Skip { reason: "not_due" } }
+    .Fire { message: build_keepalive_message(false), remaining_sec: rem }
+}
+
+pub struct DoomLoopState {
+    pub consecutive_failures: u64 = 0u64,
+    pub edit_fail_cycles: u64 = 0u64,
+    pub last_was_edit: bool = false,
+    pub last_error_sig: str = "",
+    pub alerted_level: u64 = 0u64,
+}
+
+priv fn is_edit_tool_name(name: str) -> bool {
+    let low = ascii_lower(name.trim())
+    low == "edit_file" || low == "write_file" || low == "apply_edits" || low == "replace_file_content" || low == "multi_replace_file_content" || low.ends_with("_apply_edits")
+}
+
+priv fn is_edit_step(root: std.json.DocNode) -> bool {
+    for k in ["tool", "tool_name", "name"] {
+        if root.get(k) is .Some(n) && n.as_str() is .Some(s) && is_edit_tool_name(s) { return true }
+    }
+    if root.get("tool_calls") is .Some(arr) && arr.is_array() {
+        for i in 0..arr.len() {
+            if arr.at(i) is .Some(tc) && tc.is_object() && tc.get("name") is .Some(n) && n.as_str() is .Some(s) && is_edit_tool_name(s) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+pub fn analyze_transcript_delta(
+    prev: CacheMetrics,
+    prev_doom: DoomLoopState,
+    prev_model: str,
+    delta_text: str,
+) -> (CacheMetrics, DoomLoopState, str, Option<str>) {
+    let d = analyze_transcript_jsonl(delta_text)
+    let m = CacheMetrics {
+        steps: prev.steps + d.steps,
+        total_input_tokens: prev.total_input_tokens + d.total_input_tokens,
+        cached_input_tokens: prev.cached_input_tokens + d.cached_input_tokens,
+        output_tokens: prev.output_tokens + d.output_tokens,
+        thinking_tokens: prev.thinking_tokens + d.thinking_tokens,
+        last_context_tokens: if d.last_context_tokens > 0u64 { d.last_context_tokens } else { prev.last_context_tokens },
+        compactions: prev.compactions + d.compactions,
+        last_compaction_id: if !d.last_compaction_id.is_empty() { d.last_compaction_id } else { prev.last_compaction_id },
+    }
+    let doom = prev_doom.clone()
+    let model = prev_model.clone()
+    let alert: Option<str> = .None
+    for raw in delta_text.lines() {
+        let line = raw.trim()
+        if line.is_empty() || !line.starts_with("{") { continue }
+        let parsed = try { std.json.Doc.parse(line)? } catch { std.json.Bad { .. } => continue }
+        let root = parsed.root()
+        if find_str_nested(root, "model") is .Some(mv) { model = mv }
+        else if find_str_nested(root, "modelName") is .Some(mv) { model = mv }
+        else if find_str_nested(root, "model_id") is .Some(mv) { model = mv }
+        let is_edit = is_edit_step(root)
+        let is_fail = false
+        let is_pass = false
+        if root.get("exit_code") is .Some(ec) && ec.as_i64() is .Some(code) {
+            if code != 0i64 { is_fail = true } else { is_pass = true }
+        } else if root.get("exitCode") is .Some(ec2) && ec2.as_i64() is .Some(code2) {
+            if code2 != 0i64 { is_fail = true } else { is_pass = true }
+        }
+        if (root.get("is_error") is .Some(ie) && ie.as_bool() is .Some(true)) || (root.get("isError") is .Some(ie2) && ie2.as_bool() is .Some(true)) {
+            is_fail = true
+        }
+        if root.get("ok") is .Some(okn) && okn.as_bool() is .Some(okv) {
+            if !okv { is_fail = true } else if !is_fail { is_pass = true }
+        }
+        let status_low = match root.get("status") {
+            .Some(sn) => match sn.as_str() { .Some(ss) => ascii_lower(ss.trim()), .None => "" },
+            .None => "",
+        }
+        let type_low = match root.get("type") {
+            .Some(tn) => match tn.as_str() { .Some(ts) => ascii_lower(ts.trim()), .None => "" },
+            .None => "",
+        }
+        if status_low == "error" || status_low == "failed" || status_low == "failure" {
+            is_fail = true
+        } else if !is_fail && status_low == "done" && (type_low == "generic" || type_low == "tool_result") {
+            is_pass = true
+        }
+        if is_fail { is_pass = false }
+        if is_edit {
+            doom.last_was_edit = true
+        } else if is_fail {
+            doom.consecutive_failures += 1u64
+            if doom.last_was_edit { doom.edit_fail_cycles += 1u64; doom.last_was_edit = false }
+            let lvl = if doom.edit_fail_cycles >= 3u64 { 2u64 } else if doom.consecutive_failures >= 4u64 { 1u64 } else { 0u64 }
+            if lvl > doom.alerted_level {
+                doom.alerted_level = lvl
+                alert = .Some(if lvl == 2u64 {
+                    "[agy-blood doom-loop] Detected ${doom.edit_fail_cycles} edit->fail cycles. Pause and re-check root cause before retrying."
+                } else {
+                    "[agy-blood doom-loop] Detected ${doom.consecutive_failures} consecutive tool failures. Pause and inspect logs/assumptions."
+                })
+            }
+        } else if is_pass {
+            doom.consecutive_failures = 0u64
+            doom.edit_fail_cycles = 0u64
+            doom.last_was_edit = false
+            doom.alerted_level = 0u64
+        }
+    }
+    (m, doom, model, alert)
+}
+
+pub fn merge_safety_delta(prev: SafetySummary, delta_text: str, warn_count: u64, limit_count: u64) -> SafetySummary {
+    let d = analyze_safety_logs(delta_text, warn_count, limit_count)
+    let tot = SafetySummary {
+        total_lines: prev.total_lines + d.total_lines,
+        precheck_hits: prev.precheck_hits + d.precheck_hits,
+        escalation_hits: prev.escalation_hits + d.escalation_hits,
+        sticky_hits: prev.sticky_hits + d.sticky_hits,
+        status: "ok",
+    }
+    tot.status = if tot.escalation_hits > 0u64 || tot.precheck_hits >= limit_count { "alert" } else if tot.precheck_hits >= warn_count || tot.sticky_hits > 0u64 { "warn" } else { "ok" }
+    tot
+}
+
+pub fn parse_loopback_addr(raw: str) -> Option<(str, u16)> {
+    let t = raw.trim()
+    if t.is_empty() || t.len() > 128u64 { return .None }
+    if t.contains("/") || t.contains("?") || t.contains("#") || t.contains("@") || t.contains(" ") || t.contains("\\") { return .None }
+    let host = ""; let port_str = ""
+    if t.starts_with("[") {
+        let Ok(close) = (try { t.find("]")? }) else { return .None }
+        if close <= 1u64 || close + 1u64 >= t.len() || t.byte(close + 1u64) != ':' { return .None }
+        let hv: view str = t[1..close]; host = ascii_lower(hv.to_owned())
+        let pv: view str = t[(close + 2u64)..t.len()]; port_str = pv.to_owned()
+    } else {
+        let Ok(first) = (try { t.find(":")? }) else { return .None }
+        let rest_v: view str = t[(first + 1u64)..t.len()]
+        if rest_v.contains(":") { return .None }
+        let hv: view str = t[0..first]; host = ascii_lower(hv.to_owned())
+        port_str = rest_v.to_owned()
+    }
+    if host != "127.0.0.1" && host != "localhost" && host != "::1" { return .None }
+    if port_str.is_empty() || port_str.len() > 5u64 { return .None }
+    for i in 0..port_str.len() { let b = port_str.byte(i); if b < '0' || b > '9' { return .None } }
+    let p_opt: Option<u64> = try { std.num.parse_u64(port_str)? }
+    let .Some(p) = p_opt else { return .None }
+    if p < 1u64 || p > 65535u64 { return .None }
+    .Some((host, p.to_u16()))
+}
+
+pub fn is_allowed_loopback_origin(origin: str) -> bool {
+    let low = ascii_lower(origin.trim())
+    if low.is_empty() { return true }
+    let rest = if low.starts_with("http://") { let v: view str = low[7..low.len()]; v.to_owned() } else { return false }
+    if rest.starts_with("127.0.0.1") {
+        let rem = rest.len() == 9u64 || rest.byte(9u64) == ':' || rest.byte(9u64) == '/'
+        return rem
+    }
+    if rest.starts_with("localhost") {
+        let rem = rest.len() == 9u64 || rest.byte(9u64) == ':' || rest.byte(9u64) == '/'
+        return rem
+    }
+    if rest.starts_with("[::1]") {
+        let rem = rest.len() == 5u64 || rest.byte(5u64) == ':' || rest.byte(5u64) == '/'
+        return rem
+    }
+    false
+}

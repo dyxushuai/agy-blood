@@ -2,7 +2,13 @@
 namespace agy_rt
 
 pub const MAX_SEARCH_FILES: u64 = 10000u64
+pub const FILE_TEXT_CACHE_CAP: u64 = 256u64
+pub const WALK_CACHE_CAP: u64 = 32u64
 priv const MAX_SLICE_FILE_BYTES: u64 = 2097152u64
+priv const MAX_CACHED_FILE_BYTES: u64 = 262144u64
+
+pub struct CachedFileText { pub mtime_ns: i64, pub file_size: i64, pub content: str, pub content_lower: str, pub last_used_ms: i64 }
+pub struct CachedWalk { pub dir_mtimes: Vec<(str, i64)>, pub files: Vec<(str, str)>, pub truncated: bool, pub last_used_ms: i64 }
 
 pub struct Workspace { pub root: str, pub ignore: agy_core.IgnoreSet }
 pub struct SearchQuery {
@@ -72,13 +78,28 @@ pub fn relative_to_root(abs_path: str, root: str) -> str {
 }
 
 pub fn collect_workspace_files(ws: Workspace, start_dir: str, glob_filter: str, file_type: str, max_files: u64) -> (Vec<(str, str)>, bool) needs { std.sys.Fs } {
+    let (out, truncated, _) = collect_workspace_files_tracked(ws, start_dir, glob_filter, file_type, max_files)
+    (out, truncated)
+}
+
+priv fn collect_workspace_files_tracked(ws: Workspace, start_dir: str, glob_filter: str, file_type: str, max_files: u64) -> (Vec<(str, str)>, bool, Vec<(str, i64)>) needs { std.sys.Fs } {
     let w = walk.Walk.new(walk.Options.new([start_dir.clone()])); let out: Vec<(str, str)> = []; let truncated = false
+    let dirs: Vec<(str, i64)> = []; let too_many_dirs = false
+    if (try { std.sys.Fs.stat(start_dir)? }) is .Ok(st) { dirs.push((start_dir.clone(), st.modified.ns)) }
     while w.next() is .Some(entry) {
-        if entry.kind != std.sys.FileKind.File { continue }
         let rel = relative_to_root(entry.path, ws.root)
         let skip = false
         for seg in rel.split("/") { if agy_core.is_default_ignored_dir(seg) { skip = true; break } }
-        if skip || ws.ignore.is_ignored(rel, false) || agy_core.detect_sensitive_file(entry.path).matched { continue }
+        if skip { continue }
+        if entry.kind == std.sys.FileKind.Dir {
+            if !too_many_dirs && entry.path != start_dir {
+                if dirs.len() >= 256u64 { too_many_dirs = true; dirs.clear() }
+                else if (try { std.sys.Fs.stat(entry.path)? }) is .Ok(ds) { dirs.push((entry.path, ds.modified.ns)) }
+            }
+            continue
+        }
+        if entry.kind != std.sys.FileKind.File { continue }
+        if ws.ignore.is_ignored(rel, false) || agy_core.detect_sensitive_file(entry.path).matched { continue }
         if agy_core.is_binary_or_exempt_ext(agy_core.ext_of_path(rel)) { continue }
         if !file_type.trim().is_empty() && !agy_core.file_type_matches(rel, file_type) { continue }
         let gf = glob_filter.trim()
@@ -89,7 +110,18 @@ pub fn collect_workspace_files(ws: Workspace, start_dir: str, glob_filter: str, 
         if out.len() >= max_files { truncated = true; break }
         out.push((entry.path, rel))
     }
-    (out, truncated)
+    (out, truncated, if too_many_dirs { [] } else { dirs })
+}
+
+priv fn is_walk_fresh(cw: CachedWalk) -> bool needs { std.sys.Fs } {
+    if cw.dir_mtimes.is_empty() { return false }
+    for (dp, mt) in cw.dir_mtimes {
+        match try { std.sys.Fs.stat(dp)? } {
+            .Ok(st) => if st.modified.ns != mt { return false },
+            .Err(_) => return false,
+        }
+    }
+    true
 }
 
 priv fn sort_files(files: Vec<(str, str)>, sort_by: str) -> Vec<(str, str)> needs { std.sys.Fs } {
@@ -126,10 +158,11 @@ pub fn regex_escape(lit: str) -> str {
     out.into_str_lossy()
 }
 
-pub fn run_batch_search(ws: Workspace, queries: [SearchQuery], max_chars: u64, redact: bool) -> str needs { std.sys.Fs, std.sys.Process } {
+pub fn run_batch_search_cached(ws: Workspace, queries: [SearchQuery], max_chars: u64, redact: bool, mut file_cache: Map<str, CachedFileText>, mut walk_lru: Map<str, CachedWalk>, ts: i64) -> str needs { std.sys.Fs, std.sys.Process } {
     if queries.is_empty() { return "No queries provided.\n" }
     let cap = if queries.len() > 20u64 { 20u64 } else { queries.len() }
     let root_dir: view str = ws.root
+    let checked_in_batch: Set<str> = Set.new()
     let sections: Vec<str> = []
     for i in 0..cap {
         let q = queries[i]
@@ -137,17 +170,36 @@ pub fn run_batch_search(ws: Workspace, queries: [SearchQuery], max_chars: u64, r
             else if q.qtype == "git" { run_readonly_git(ws, q.pattern, q.max_results) }
             else {
                 let start = if !q.path.trim().is_empty() { match ws.resolve_contained(q.path, false) { .Ok((a, _)) => a, .Err(m) => { sections.push("## Query ${i + 1u64} [${q.qtype}]\nerror: $m\n"); continue } } } else { root_dir.to_owned() }
-                let (files, trunc) = collect_workspace_files(ws, start, q.glob_filter, q.file_type, MAX_SEARCH_FILES)
-                let ordered = sort_files(files, q.sort_by)
+                let ck = "$start\u{0}${q.glob_filter}\u{0}${q.file_type}\u{0}${q.sort_by}"
+                let fresh = match walk_lru.get_view(ck) { .Some(cw) => is_walk_fresh(cw), .None => false }
+                let (ordered, trunc) = if fresh {
+                    let ef: Vec<(str, str)> = []
+                    match walk_lru.get_view(ck) { .Some(cw) => (cw.files.clone(), cw.truncated), .None => (ef, false) }
+                } else {
+                    let (files, tr, dms) = collect_workspace_files_tracked(ws, start, q.glob_filter, q.file_type, MAX_SEARCH_FILES)
+                    let ord = sort_files(files, q.sort_by)
+                    if !dms.is_empty() {
+                        if walk_lru.len() >= WALK_CACHE_CAP { walk_lru.clear() }
+                        walk_lru.insert(ck, CachedWalk { dir_mtimes: dms, files: ord.clone(), truncated: tr, last_used_ms: ts })
+                    }
+                    (ord, tr)
+                }
                 let b = if q.qtype == "glob" { run_glob(ordered, q.pattern, q.max_results) }
                     else if q.qtype == "fuzzy" { run_fuzzy(ordered, q.pattern, q.max_results) }
-                    else if q.qtype == "text" || q.qtype == "regex" { run_content_simd(ordered, q) }
+                    else if q.qtype == "text" && !q.multiline { run_literal_fast(ordered, q, mut file_cache, mut checked_in_batch, ts) }
+                    else if q.qtype == "text" || q.qtype == "regex" { run_content_simd(ordered, q, mut file_cache, mut checked_in_batch, ts) }
                     else { "error: unsupported query type '${q.qtype}'\n" }
                 if trunc { "${b}[note: file scan truncated at ${MAX_SEARCH_FILES} files]\n" } else { b }
             }
         sections.push("## Query ${i + 1u64} [${q.qtype}]\n$body")
     }
     agy_core.redact_secrets(agy_core.render_water_filled(sections, max_chars), redact).text
+}
+
+pub fn run_batch_search(ws: Workspace, queries: [SearchQuery], max_chars: u64, redact: bool) -> str needs { std.sys.Fs, std.sys.Process } {
+    let local_cache: Map<str, CachedFileText> = Map.new()
+    let local_walks: Map<str, CachedWalk> = Map.new()
+    run_batch_search_cached(ws, queries, max_chars, redact, mut local_cache, mut local_walks, 1i64)
 }
 
 priv fn run_glob(files: Vec<(str, str)>, pattern: str, max_results: u64) -> str {
@@ -172,15 +224,91 @@ priv fn run_fuzzy(files: Vec<(str, str)>, pattern: str, max_results: u64) -> str
     out.into_str_lossy()
 }
 
+priv fn ensure_file_cached(abs: str, mut file_cache: Map<str, CachedFileText>, mut checked_in_batch: Set<str>, ts: i64) -> Option<str> needs { std.sys.Fs } {
+    if checked_in_batch.contains(abs) && file_cache.get_view(abs) is .Some(_) { return .None }
+    let _ = checked_in_batch.insert(abs.clone())
+    if (try { std.sys.Fs.stat(abs)? }) is .Ok(info) && info.kind == std.sys.FileKind.File {
+        if file_cache.get_view(abs) is .Some(c) && c.mtime_ns == info.modified.ns && c.file_size == info.len.to_i64() {
+            return .None
+        }
+        let txt_opt: Option<str> = try { std.sys.Fs.read_text(abs)? }
+        let .Some(txt) = txt_opt else { return .None }
+        if info.len <= MAX_CACHED_FILE_BYTES {
+            if file_cache.len() >= FILE_TEXT_CACHE_CAP {
+                let victim = ""; let oldest = 9223372036854775807i64
+                for k in file_cache.keys_view() { if file_cache.get_view(k) is .Some(v) && v.last_used_ms < oldest { oldest = v.last_used_ms; victim = k.clone() } }
+                if !victim.is_empty() { let _ = file_cache.remove(victim) }
+            }
+            let low = agy_core.ascii_lower(txt)
+            file_cache.insert(abs.clone(), CachedFileText { mtime_ns: info.modified.ns, file_size: info.len.to_i64(), content: txt, content_lower: low, last_used_ms: ts })
+            return .None
+        }
+        return .Some(txt)
+    }
+    .None
+}
+
+priv fn emit_file_hits(rel: str, txt: str, line_hits: [u64], mode: str, ctx: u64, cap: u64, mut total_hits: u64, mut out: std.bytes.Bytes) {
+    if line_hits.is_empty() { return }
+    if mode == "files_with_matches" { total_hits += 1u64; out.push_str("$rel\n"); return }
+    if mode == "count" {
+        let take = if line_hits.len() > cap - total_hits { cap - total_hits } else { line_hits.len() }
+        if take > 0u64 { total_hits += take; out.push_str("$rel:$take\n") }
+        return
+    }
+    let lines = txt.lines(); let printed: Set<u64> = Set.new()
+    for li in line_hits {
+        if li >= lines.len() { continue }
+        total_hits += 1u64
+        if ctx > 0u64 {
+            let lo = if li > ctx { li - ctx } else { 0u64 }
+            let hi = if li + ctx + 1u64 < lines.len() { li + ctx + 1u64 } else { lines.len() }
+            for j in lo..hi { if printed.insert(j) { let sep = if j == li { ":" } else { "-" }; out.push_str("${rel}${sep}${j + 1u64}${sep} ${agy_core.truncate_utf8_bytes(lines[j], 200u64)}\n") } }
+        } else if printed.insert(li) { out.push_str("${rel}:${li + 1u64}: ${agy_core.truncate_utf8_bytes(lines[li], 200u64)}\n") }
+        if total_hits >= cap { break }
+    }
+}
+
+priv fn scan_literal_lines(rel: str, txt: str, hay: str, needle: str, mode: str, ctx: u64, cap: u64, mut total_hits: u64, mut out: std.bytes.Bytes) {
+    if txt.is_empty() || (try { hay.find(needle)? }) is .Err(_) { return }
+    if mode == "files_with_matches" { total_hits += 1u64; out.push_str("$rel\n"); return }
+    let line_hits: Vec<u64> = []; let scan = 0u64; let cur_li = 0u64; let pos = 0u64; let last_li: Option<u64> = .None
+    while (try { hay.find_from(needle, pos)? }) is .Ok(off) {
+        while scan < off && scan < hay.len() { if hay.byte(scan) == '\n' { cur_li += 1u64 }; scan += 1u64 }
+        if !(last_li is .Some(prev) && prev == cur_li) { line_hits.push(cur_li); last_li = .Some(cur_li) }
+        pos = off + needle.len(); if pos >= hay.len() { break }
+    }
+    emit_file_hits(rel, txt, line_hits, mode, ctx, cap, mut total_hits, mut out)
+}
+
+priv fn run_literal_fast(files: Vec<(str, str)>, q: SearchQuery, mut file_cache: Map<str, CachedFileText>, mut checked_in_batch: Set<str>, ts: i64) -> str needs { std.sys.Fs } {
+    let cap = clamp_results(q.max_results)
+    let needle = if q.case_sensitive { q.pattern.clone() } else { agy_core.ascii_lower(q.pattern) }
+    let ctx = if q.context_lines > 5u64 { 5u64 } else { q.context_lines }
+    let out = std.bytes.Bytes.new(); let total_hits = 0u64
+    for i in 0..files.len() {
+        if total_hits >= cap { break }
+        let (abs, rel) = files[i]
+        let big = ensure_file_cached(abs, mut file_cache, mut checked_in_batch, ts)
+        if big is .Some(txt) {
+            let hay = if q.case_sensitive { txt.clone() } else { agy_core.ascii_lower(txt) }
+            scan_literal_lines(rel, txt, hay, needle, q.output_mode, ctx, cap, mut total_hits, mut out)
+        } else if file_cache.get_view(abs) is .Some(cf) {
+            let hay: view str = if q.case_sensitive { cf.content } else { cf.content_lower }
+            scan_literal_lines(rel, cf.content, hay, needle, q.output_mode, ctx, cap, mut total_hits, mut out)
+        }
+    }
+    if total_hits == 0u64 { "(no matches)\n" } else { out.into_str_lossy() }
+}
+
 /// Whole-file SIMD prefilter + scratch-reusing span search (zero allocs/splits on non-matching files).
-priv fn run_content_simd(files: Vec<(str, str)>, q: SearchQuery) -> str needs { std.sys.Fs } {
+priv fn run_content_simd(files: Vec<(str, str)>, q: SearchQuery, mut file_cache: Map<str, CachedFileText>, mut checked_in_batch: Set<str>, ts: i64) -> str needs { std.sys.Fs } {
     let cap = clamp_results(q.max_results)
     let raw_pat = if q.qtype == "text" { regex_escape(q.pattern) } else { q.pattern.clone() }
     let flags = if q.multiline && !q.case_sensitive { "(?im)" } else if q.multiline { "(?m)" } else if !q.case_sensitive { "(?i)" } else { "" }
     let matcher = try { regex.Matcher.compile("${flags}${raw_pat}", regex.CompileOptions {})? } catch {
         regex.Refused { .. } => return "error: invalid or unsupported regex pattern\n",
     }
-    let fbuf = std.bytes.Bytes.with_capacity(65536u64)
     let sc = regex.Scratch.new()
     let spans: buf<regex.Span> = std.buf.new<regex.Span>()
     let out = std.bytes.Bytes.new()
@@ -190,9 +318,12 @@ priv fn run_content_simd(files: Vec<(str, str)>, q: SearchQuery) -> str needs { 
     for i in 0..files.len() {
         if total_hits >= cap { break }
         let (abs, rel) = files[i]
-        fbuf.clear()
-        if (try { std.sys.Fs.read_into(abs, mut fbuf)? }) is .Err(_) { continue }
-        let raw = fbuf.view_of()
+        let big = ensure_file_cached(abs, mut file_cache, mut checked_in_batch, ts)
+        let txt: str = match big {
+            .Some(t) => t,
+            .None => match file_cache.get_view(abs) { .Some(cf) => cf.content.clone(), .None => continue },
+        }
+        let raw_b = std.bytes.of_str(txt); let raw = raw_b.view_of()
         if raw.len == 0u64 || !matcher.is_match_bytes_at_scratch(raw, 0u64, mut sc) { continue }
         // Fast path for files_with_matches when single-line regex cannot cross newline or verified below.
         let line_hits: Vec<u64> = []
@@ -229,33 +360,7 @@ priv fn run_content_simd(files: Vec<(str, str)>, q: SearchQuery) -> str needs { 
                 line_hits.push(cur_li); last_li = .Some(cur_li)
             }
         }
-        if q.output_mode == "files_with_matches" { total_hits += 1u64; out.push_str("$rel\n"); continue }
-        if q.output_mode == "count" {
-            let take = if line_hits.len() > cap - total_hits { cap - total_hits } else { line_hits.len() }
-            if take > 0u64 { total_hits += take; out.push_str("$rel:$take\n") }
-            continue
-        }
-        // Build line bounds once only for matched files requiring content output.
-        let txt = match try { std.text.from_utf8_slice(raw)? } { .Ok(s) => s, .Err(_) => continue }
-        let lines = txt.lines()
-        let printed: Set<u64> = Set.new()
-        for li in line_hits {
-            if li >= lines.len() { continue }
-            total_hits += 1u64
-            if ctx > 0u64 {
-                let lo = if li > ctx { li - ctx } else { 0u64 }
-                let hi = if li + ctx + 1u64 < lines.len() { li + ctx + 1u64 } else { lines.len() }
-                for j in lo..hi {
-                    if printed.insert(j) {
-                        let sep = if j == li { ":" } else { "-" }
-                        out.push_str("${rel}${sep}${j + 1u64}${sep} ${agy_core.truncate_utf8_bytes(lines[j], 200u64)}\n")
-                    }
-                }
-            } else if printed.insert(li) {
-                out.push_str("${rel}:${li + 1u64}: ${agy_core.truncate_utf8_bytes(lines[li], 200u64)}\n")
-            }
-            if total_hits >= cap { break }
-        }
+        emit_file_hits(rel, txt, line_hits, q.output_mode, ctx, cap, mut total_hits, mut out)
     }
     if total_hits == 0u64 { "(no matches)\n" } else { out.into_str_lossy() }
 }
@@ -338,19 +443,9 @@ pub fn parse_line_range_spec(spec: str) -> Result<SliceRequest, str> {
     .Ok(SliceRequest { path: p_v.trim(), ranges })
 }
 
-pub fn run_read_slices(ws: Workspace, outlines: [str], slices: [SliceRequest], line_ranges: [str], max_chars: u64, redact: bool) -> str needs { std.sys.Fs } {
+pub fn run_read_slices_with_outlines(ws: Workspace, prebuilt_outlines: [str], slices: [SliceRequest], line_ranges: [str], max_chars: u64, redact: bool) -> str needs { std.sys.Fs } {
     let blocks: Vec<str> = []
-    let o_cap = if outlines.len() > 40u64 { 40u64 } else { outlines.len() }
-    for i in 0..o_cap {
-        let p = outlines[i]
-        blocks.push(match ws.resolve_contained(p, false) {
-            .Ok((abs, rel)) => match read_text_guarded(abs) {
-                .Ok(t) => agy_core.render_outline(rel, agy_core.count_lines(t), agy_core.extract_outline_symbols(rel, t), 4000u64),
-                .Err(m) => "### $rel\nerror: $m\n",
-            }
-            .Err(m) => "### $p\nerror: $m\n",
-        })
-    }
+    for o in prebuilt_outlines { blocks.push(o.clone()) }
     let all_slices: Vec<SliceRequest> = []
     for s in slices { if all_slices.len() < 30u64 { all_slices.push(s.clone()) } }
     for spec in line_ranges {

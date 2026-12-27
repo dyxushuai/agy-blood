@@ -137,29 +137,26 @@ test "seeded store source_id uniqueness and worktree purge leaves zero orphans" 
     }
 }
 
-// 13. ctx_execute args/cmd rejection + PostToolUse checkpoint + Stop missing-DB no-create
+// 13. ctx_execute args/cmd rejection + PostToolUse checkpoint + Stop on single-writer DaemonState
 test "seeded ctx_execute post_tool_use and stop no_db" (seed: u64) {
     provide { std.sys.Host } {
         let t = std.tape.fresh(seed)
         let td = std.r#test.TempDir.with_prefix("agy-prop-ctx")?
         defer std.r#test.TempDir.close_quiet(move td)
         let db_path = std.path.join(td.path(), "c.db")
-        let missing_db = std.path.join(td.path(), "never-created.db")
         let cfg = agy_core.Config.default()
-        assert handle_stop("{\"conversationId\":\"s1\"}", missing_db) == STOP_ALLOW_JSON
-        assert !std.sys.Fs.exists(missing_db)?
-        let store = Store.open(db_path, false)?
+        let st = DaemonState.open(cfg, db_path, td.path(), td.path())?
+        defer DaemonState.close(move st)
+        assert handle_stop(mut st, "{\"conversationId\":\"s1\"}", "s1") == STOP_ALLOW_JSON
+        assert st.keepalive_sessions.lookup("s1") is .Some(kr) && !kr.is_running && kr.idle_anchor_ms > 0i64
         let tag = "tok${t.uint_span(1u64, 9999u64)}"
-        let (out_sh, ok_sh) = execute_and_index(mut store, ExecRequest { language: "shell", code: "echo $1", args: [tag.clone()], cwd: td.path(), session_id: "s1", redact: false })
+        let (out_sh, ok_sh) = execute_and_index(mut st.store, ExecRequest { language: "shell", code: "echo $1", args: [tag.clone()], cwd: td.path(), session_id: "s1", redact: false })
         assert ok_sh && out_sh.contains(tag)
-        let (_, ok_cmd) = execute_and_index(mut store, ExecRequest { language: "cmd", code: "echo hi", cwd: td.path(), session_id: "s1" })
+        let (_, ok_cmd) = execute_and_index(mut st.store, ExecRequest { language: "cmd", code: "echo hi", cwd: td.path(), session_id: "s1" })
         assert !ok_cmd
-        Store.close(move store)
         let post_payload = "{\"conversationId\":\"s1\",\"cwd\":\"${td.path()}\",\"toolCall\":{\"name\":\"call_mcp_tool\",\"args\":{\"ToolName\":\"apply_edits\",\"Arguments\":{\"edits\":[{\"path\":\"x.blood\"}],\"verify\":\"cargo test\"}}},\"toolResult\":\"exit=0 PASS\"}"
-        assert handle_post_tool_use(post_payload, cfg, db_path) == "{}"
-        let store2 = Store.open_ro(db_path)?
-        defer Store.close(move store2)
-        let cp = store2.get_checkpoint("s1")?
+        assert handle_post_tool_use(mut st, post_payload, "", "", "s1") == "{}"
+        let cp = st.store.get_checkpoint("s1")?
         assert cp is .Some(c) && c.modified_files_json.contains("x.blood") && c.last_test_json.contains("PASS")
     }
 }
@@ -176,33 +173,31 @@ test "seeded pre_tool_use never three-strikes and pre_invocation fires once" (se
         for _ in 0..2000 { pad.push_str("012345678901234567890123456789\n") }
         std.sys.write_text(big, pad.into_str_lossy())?
         let cfg = agy_core.Config.default()
+        let st = DaemonState.open(cfg, db_path, td.path(), td.path())?
+        defer DaemonState.close(move st)
         let read_req = "{\"conversationId\":\"rg1\",\"cwd\":\"${td.path()}\",\"toolCall\":{\"name\":\"read_file\",\"args\":{\"Path\":\"$big\"}}}"
         // Pre-seed read_dedup with bypass_armed=true to prove Fix #1 directly: must ALLOW immediately!
-        let st = std.sys.Fs.stat(big)?
-        {
-            let store = Store.open(db_path, false)?
-            defer Store.close(move store)
-            store.upsert_file_read(FileReadRecord { session_id: "rg1", file_path: big.clone(), start_line: 1i64, end_line: 0i64, mtime_ns: st.modified.ns, file_size: st.len.to_i64(), ctime_ns: st.changed.ns, ino: st.inode.to_i64(), byte_est: st.len.to_i64(), read_ts: now_ms(), bypass_armed: true, read_step: 0i64, read_turn_seq: 0i64, read_context_tokens: 0i64 })?
-        }
-        let first_after_arm = handle_pre_tool_use(read_req, cfg, db_path, "")
+        let info = std.sys.Fs.stat(big)?
+        st.store.upsert_file_read(FileReadRecord { session_id: "rg1", file_path: big.clone(), start_line: 1i64, end_line: 0i64, mtime_ns: info.modified.ns, file_size: info.len.to_i64(), ctime_ns: info.changed.ns, ino: info.inode.to_i64(), byte_est: info.len.to_i64(), read_ts: now_ms(), bypass_armed: true, read_step: 0i64, read_turn_seq: 0i64, read_context_tokens: 0i64 })?
+        let first_after_arm = handle_pre_tool_use(mut st, read_req, "", "", "rg1", "", "")
         assert first_after_arm.contains("\"allow\"")
         let consec_denies = 0u64
         for _ in 0..16 {
             let op = t.pick(3u64)
             if op == 0u64 {
-                let d = handle_pre_tool_use(read_req, cfg, db_path, "")
+                let d = handle_pre_tool_use(mut st, read_req, "", "", "rg1", "", "")
                 if d.contains("\"deny\"") { consec_denies += 1u64 } else { consec_denies = 0u64 }
                 assert consec_denies <= 1u64
             } else {
-                let _ = handle_post_tool_use("{\"conversationId\":\"rg1\",\"cwd\":\"${td.path()}\",\"toolCall\":{\"name\":\"edit_file\",\"args\":{\"Path\":\"$big\"}}}", cfg, db_path)
+                let _ = handle_post_tool_use(mut st, "{\"conversationId\":\"rg1\",\"cwd\":\"${td.path()}\",\"toolCall\":{\"name\":\"edit_file\",\"args\":{\"Path\":\"$big\"}}}", "", "", "rg1")
                 consec_denies = 0u64
             }
         }
         let tx = std.path.join(td.path(), "tx.jsonl")
         std.sys.write_text(tx, "{\"type\":\"CHECKPOINT\",\"stepIndex\":9}\n")?
         let pi_req = "{\"conversationId\":\"rg1\",\"cwd\":\"${td.path()}\",\"transcriptPath\":\"$tx\"}"
-        let r1 = handle_pre_invocation(pi_req, cfg, db_path)
-        let r2 = handle_pre_invocation(pi_req, cfg, db_path)
+        let r1 = handle_pre_invocation(mut st, pi_req, "", "", "rg1")
+        let r2 = handle_pre_invocation(mut st, pi_req, "", "", "rg1")
         assert r1.contains("post-compact anchor") && !r1.contains("\"metadata\"")
         assert r2 == "{}"
     }
@@ -216,41 +211,41 @@ test "dogfood regressions: sliding tail, checkpoint classifier, repo_cache, wal,
         let root = td.path()
         let db_path = std.path.join(root, "df.db")
         let cfg = agy_core.Config.default()
+        let st = DaemonState.open(cfg.clone(), db_path, root, root)?
+        defer DaemonState.close(move st)
 
         // 1. Sliding-tail compaction ID stability (step_index stays identical as lines shift)
         let tx = std.path.join(root, "tx.jsonl")
         let pi_req = "{\"conversationId\":\"df1\",\"cwd\":\"$root\",\"transcriptPath\":\"$tx\"}"
         std.sys.write_text(tx, "{\"step_index\":10,\"type\":\"CHECKPOINT\"}\n{\"step_index\":11,\"type\":\"PLANNER_RESPONSE\",\"input_tokens\":1000,\"cache_read_tokens\":140000}\n")?
-        assert handle_pre_invocation(pi_req, cfg, db_path).contains("post-compact anchor")
+        assert handle_pre_invocation(mut st, pi_req, "", "", "df1").contains("post-compact anchor")
         std.sys.write_text(tx, "{\"step_index\":9,\"type\":\"GENERIC\"}\n{\"step_index\":10,\"type\":\"CHECKPOINT\"}\n{\"step_index\":12,\"type\":\"PLANNER_RESPONSE\",\"input_tokens\":1000,\"cache_read_tokens\":140000}\n")?
-        assert handle_pre_invocation(pi_req, cfg, db_path) == "{}"
+        assert handle_pre_invocation(mut st, pi_req, "", "", "df1") == "{}"
 
         // 2. cache_watch fires once when last_context_tokens >= warn_tokens (no compaction)
         let tx_cw = std.path.join(root, "cw.jsonl")
         let cw_req = "{\"conversationId\":\"df-cw\",\"cwd\":\"$root\",\"transcriptPath\":\"$tx_cw\"}"
         std.sys.write_text(tx_cw, "{\"step_index\":20,\"type\":\"PLANNER_RESPONSE\",\"input_tokens\":2000,\"cache_read_tokens\":135000}\n")?
-        assert handle_pre_invocation(cw_req, cfg, db_path).contains("cache-watch")
-        assert handle_pre_invocation(cw_req, cfg, db_path) == "{}"
+        assert handle_pre_invocation(mut st, cw_req, "", "", "df-cw").contains("cache-watch")
+        assert handle_pre_invocation(mut st, cw_req, "", "", "df-cw") == "{}"
 
         // 3. PostToolUse newline stripping + avoiding false positives on echo "CHECK" / ls
-        assert handle_post_tool_use("{\"conversationId\":\"df1\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"echo hi\\nblood test --trials 1\"}},\"toolResult\":\"ok exit=0\"}", cfg, db_path) == "{}"
-        assert handle_post_tool_use("{\"conversationId\":\"df1\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"echo === EMBED CHECK === && ls -la\"}},\"toolResult\":\"FAIL\"}", cfg, db_path) == "{}"
-        let store = Store.open(db_path, false)?
-        defer Store.close(move store)
-        let cp = store.get_checkpoint("df1")?
+        assert handle_post_tool_use(mut st, "{\"conversationId\":\"df1\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"echo hi\\nblood test --trials 1\"}},\"toolResult\":\"ok exit=0\"}", "", "", "df1") == "{}"
+        assert handle_post_tool_use(mut st, "{\"conversationId\":\"df1\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"echo === EMBED CHECK === && ls -la\"}},\"toolResult\":\"FAIL\"}", "", "", "df1") == "{}"
+        let cp = st.store.get_checkpoint("df1")?
         assert cp is .Some(c) && c.last_test_json.contains("PASS:") && !c.last_test_json.contains("\n") && c.last_build_json.is_empty()
 
         // 4. WAL checkpoint + integrity check
-        store.checkpoint_wal()
-        let ic = store.db.query("PRAGMA integrity_check")?
+        st.store.checkpoint_wal()
+        let ic = st.store.db.query("PRAGMA integrity_check")?
         assert cell_str(ic, 0u64, 0u64) == "ok"
 
         // 5. SessionStart repo_cache populated even when include_git=true
         let git_dir = std.path.join(root, ".git")
         std.sys.Fs.make_dir_all(git_dir)?
         std.sys.write_text(std.path.join(git_dir, "HEAD"), "0123456789abcdef0123456789abcdef01234567\n")?
-        assert handle_session_start("{\"conversationId\":\"df1\",\"cwd\":\"$root\"}", cfg, db_path).contains("startup snapshot")
-        assert store.get_repo_cache(root, "0123456789ab", "snap_hubs")? is .Some
+        assert handle_session_start(mut st, "{\"conversationId\":\"df1\",\"cwd\":\"$root\"}", "", "df1", root, "").contains("startup snapshot")
+        assert st.store.get_repo_cache(root, "0123456789ab", "snap_hubs")? is .Some
 
         // 6. Auto-discover cli-*.log tail for audit_safety
         let log_dir = std.path.join(root, ".gemini/antigravity-cli/log")
@@ -258,5 +253,155 @@ test "dogfood regressions: sliding tail, checkpoint classifier, repo_cache, wal,
         std.sys.write_text(std.path.join(log_dir, "cli-20261226.log"), "I1226 agy_tool_safety allowed\nE1226 hydrogen-sonar escalated\n")?
         let saf = audit_safety(root, cfg)
         assert saf.contains("Files scanned: 1") && saf.contains("Precheck hits: 1") && saf.contains("Escalation hits: 1")
+    }
+}
+
+// 21. RPC auth, Origin rejection, and JSON-RPC 2.0 error code precedence
+test "seeded rpc auth origin and jsonrpc error code precedence" (seed: u64) {
+    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        let t = std.tape.fresh(seed)
+        let td = std.r#test.TempDir.with_prefix("agy-prop-rpc")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = td.path()
+        let cfg = agy_core.Config.default()
+        cfg.daemon_token = "tok-${t.uint_span(100u64, 999u64)}"
+        let st = DaemonState.open(cfg.clone(), std.path.join(root, "r.db"), root, root)?
+        defer DaemonState.close(move st)
+        assert call_daemon_http(mut st, "POST", "/rpc", "Origin: https://evil.example\r\n", "{}").status == 403u16
+        assert call_daemon_http(mut st, "POST", "/rpc", "", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"daemon.stats\"}").status == 401u16
+        let auth = "Authorization: Bearer ${cfg.daemon_token}\r\n"
+        let bad_json = call_daemon_http(mut st, "POST", "/rpc", auth, "{bad")
+        assert bad_json.status == 200u16
+        let bjt = std.bytes.Bytes.new(); http.write_response(mut bjt, move bad_json, "", true, .Full)
+        assert bjt.into_str_lossy().contains("-32700")
+        let no_meth = call_daemon_http(mut st, "POST", "/rpc", auth, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"no.such.method\"}")
+        assert no_meth.status == 200u16
+        let nmt = std.bytes.Bytes.new(); http.write_response(mut nmt, move no_meth, "", true, .Full)
+        assert nmt.into_str_lossy().contains("-32601")
+        let no_par = call_daemon_http(mut st, "POST", "/rpc", auth, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"keepalive.set\"}")
+        assert no_par.status == 200u16
+        let npt = std.bytes.Bytes.new(); http.write_response(mut npt, move no_par, "", true, .Full)
+        assert npt.into_str_lossy().contains("-32602")
+    }
+}
+
+// 22. MCP session auto-rehydrate succeeds for unknown ID, DELETE tombstone enforces 404
+test "seeded mcp rehydrate works and delete tombstone enforces 404" (seed: u64) {
+    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        let t = std.tape.fresh(seed)
+        let td = std.r#test.TempDir.with_prefix("agy-prop-mcp-tomb")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = td.path()
+        let st = DaemonState.open(agy_core.Config.default(), std.path.join(root, "m.db"), root, root)?
+        defer DaemonState.close(move st)
+        let sid = "sess-${t.uint_span(1u64, 99999u64)}"
+        let list_body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}"
+        let r1 = call_daemon_http(mut st, "POST", "/mcp/fast", "Mcp-Session-Id: $sid\r\n", list_body)
+        assert r1.status == 200u16 && st.metrics.session_rehydrates == 1u64
+        let rd = call_daemon_http(mut st, "DELETE", "/mcp/fast", "Mcp-Session-Id: $sid\r\n", "")
+        assert rd.status == 204u16
+        let r2 = call_daemon_http(mut st, "POST", "/mcp/fast", "Mcp-Session-Id: $sid\r\n", list_body)
+        assert r2.status == 404u16
+    }
+}
+
+// 23. Cross-session edit locks are mutually exclusive & release cleanly
+test "seeded cross-session edit locks are mutually exclusive" (seed: u64) {
+    provide { std.sys.Host } {
+        let t = std.tape.fresh(seed)
+        let td = std.r#test.TempDir.with_prefix("agy-prop-lock")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = td.path()
+        let st = DaemonState.open(agy_core.Config.default(), std.path.join(root, "l.db"), root, root)?
+        defer DaemonState.close(move st)
+        let p = "$root/shared_${t.uint_span(1u64, 99u64)}.blood"
+        let ts = now_ms()
+        assert st.try_acquire_edit_locks("sA", [p.clone()], ts) is .Ok(_)
+        assert st.try_acquire_edit_locks("sB", [p.clone()], ts + 100i64) is .Err(_)
+        assert st.try_acquire_edit_locks("sA", [p.clone()], ts + 200i64) is .Ok(_)
+        st.release_edit_locks("sB", [p.clone()])
+        assert st.try_acquire_edit_locks("sB", [p.clone()], ts + 300i64) is .Err(_)
+        st.release_edit_locks("sA", [p.clone()])
+        assert st.try_acquire_edit_locks("sB", [p], ts + 400i64) is .Ok(_)
+    }
+}
+
+// 24. Async trigram purge/reset clears pending queue and leaves zero orphans
+test "seeded async trigram purge and reset leave zero orphans" (seed: u64) {
+    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        let t = std.tape.fresh(seed)
+        let td = std.r#test.TempDir.with_prefix("agy-prop-tri")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = td.path()
+        let st = DaemonState.open(agy_core.Config.default(), std.path.join(root, "t.db"), root, root)?
+        defer DaemonState.close(move st)
+        let s1 = "sa-${t.uint_span(1u64, 999u64)}"
+        let s2 = "sb-${t.uint_span(1u64, 999u64)}"
+        let _ = st.dispatch_tool("ctx_index", "{\"content\":\"alpha路由_${t.uint_span(1u64, 99u64)}\",\"label\":\"a\",\"sessionId\":\"$s1\"}", root, s1)
+        let _ = st.dispatch_tool("ctx_index", "{\"content\":\"beta路由_${t.uint_span(1u64, 99u64)}\",\"label\":\"b\",\"sessionId\":\"$s2\"}", root, s2)
+        assert st.pending_trigrams.len() >= 2u64
+        let _ = st.dispatch_tool("ctx_purge", "{\"scope\":\"session\",\"sessionId\":\"$s1\"}", root, s1)
+        for j in st.pending_trigrams { assert j.session_id != s1 }
+        let _ = st.dispatch_tool("ctx_stats", "{\"reset\":true,\"sessionId\":\"$s2\"}", root, s2)
+        assert st.pending_trigrams.is_empty()
+        let orphans = st.store.db.query("SELECT COUNT(*) FROM chunk_trigrams WHERE source_id NOT IN (SELECT id FROM sources)")?
+        assert cell_i64(orphans, 0u64, 0u64) == 0i64
+    }
+}
+
+// 25. Keepalive global and session overrides persist across DaemonState reopen
+test "seeded keepalive overrides persist across daemon reopen" (seed: u64) {
+    provide { std.sys.Host } {
+        let t = std.tape.fresh(seed)
+        let td = std.r#test.TempDir.with_prefix("agy-prop-ka")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = td.path()
+        let db = std.path.join(root, "ka.db")
+        let cfg = agy_core.Config.default()
+        let g = t.pick(2u64) == 0u64
+        let s = !g
+        let cid = "conv-${t.uint_span(10u64, 9999u64)}"
+        {
+            let st1 = DaemonState.open(cfg.clone(), db, root, root)?
+            defer DaemonState.close(move st1)
+            assert st1.set_keepalive_override("", g) is .Ok(_)
+            assert st1.set_keepalive_override(cid, s) is .Ok(_)
+            assert st1.effective_keepalive_enabled(cid) == s
+            assert st1.effective_keepalive_enabled("other-conv") == g
+        }
+        let st2 = DaemonState.open(cfg, db, root, root)?
+        defer DaemonState.close(move st2)
+        assert st2.effective_keepalive_enabled(cid) == s
+        assert st2.effective_keepalive_enabled("other-conv") == g
+    }
+}
+
+// 27. Differential oracle: in-memory hot_chunks search matches SQLite Store.search across index, purge, and reset
+test "seeded hot chunk search matches sqlite store across index purge and reset" (seed: u64) {
+    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        let t = std.tape.fresh(seed)
+        let td = std.r#test.TempDir.with_prefix("agy-prop-hot")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = td.path()
+        let st = DaemonState.open(agy_core.Config.default(), std.path.join(root, "h.db"), root, root)?
+        defer DaemonState.close(move st)
+        let tok_en = "kwalpha${t.uint_span(10u64, 99u64)}"
+        let _ = st.dispatch_tool("ctx_index", "{\"content\":\"$tok_en 路由规则 keepalive doc one\",\"label\":\"d1\",\"sessionId\":\"s1\"}", root, "s1")
+        let _ = st.dispatch_tool("ctx_index", "{\"content\":\"$tok_en beta doc two\",\"label\":\"d2\",\"sessionId\":\"s2\"}", root, "s2")
+        st.flush_all_trigrams()
+        let (hc, comp) = st.store.load_hot_chunks(128u64)
+        assert comp && hc.len() == 2u64
+        for q in [tok_en, "路由规则"] {
+            let db_hits = st.store.search(q, "all", "s1", root, "", 10u64, 0u64)?
+            let mem_hits = search_hot_chunks(hc, q, "all", "s1", root, "", 10u64, 0u64)
+            assert db_hits.len() == mem_hits.len()
+        }
+        let _ = st.dispatch_tool("ctx_purge", "{\"scope\":\"session\",\"sessionId\":\"s1\"}", root, "s1")
+        let (hc2, comp2) = st.store.load_hot_chunks(128u64)
+        assert comp2 && hc2.len() == 1u64
+        assert search_hot_chunks(hc2, "路由规则", "all", "s1", root, "", 10u64, 0u64).is_empty()
+        let _ = st.dispatch_tool("ctx_stats", "{\"reset\":true,\"sessionId\":\"s2\"}", root, "s2")
+        let (hc3, comp3) = st.store.load_hot_chunks(128u64)
+        assert comp3 && hc3.is_empty()
     }
 }

@@ -1,7 +1,7 @@
 /// Crash-safe staged plugin installer (`stage -> validate -> backup -> promote`), doctor, and rollback uninstall.
 namespace agy_cli
 
-pub struct InstallArgs { pub target: str, pub tool_loading: str = "fast-eager", pub replace: bool = false, pub backup_dir: str = "" }
+pub struct InstallArgs { pub target: str, pub tool_loading: str = "fast-eager", pub replace: bool = false, pub backup_dir: str = "", pub daemon_url: str = "http://127.0.0.1:47891" }
 
 /// Installs into `"${target}.agy-install-stage"` and validates all manifests BEFORE moving `target -> backup_dir`.
 pub fn cmd_install(args: InstallArgs, repo_root: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
@@ -19,7 +19,7 @@ pub fn cmd_install(args: InstallArgs, repo_root: str) -> u8 needs { std.sys.Fs, 
     let stage = "${target}.agy-install-stage"
     if (try { std.sys.Fs.exists(stage)? }) != .Ok(false) { std.sys.Stdio.eprintln("install: staging path already exists: $stage"); return 1u8 }
     // FORMAL FIX #4: stage and validate completely before touching existing target or backup.
-    if stage_and_validate(stage, self_bin, args.tool_loading, repo_root) is .Err(msg) {
+    if stage_and_validate(stage, self_bin, args.tool_loading, args.daemon_url, repo_root) is .Err(msg) {
         let _ = try { std.sys.Fs.remove_tree(stage)? }; std.sys.Stdio.eprintln("install: staging failed ($msg); target left untouched"); return 1u8
     }
     let backed_up = false
@@ -40,12 +40,12 @@ pub fn cmd_install(args: InstallArgs, repo_root: str) -> u8 needs { std.sys.Fs, 
     0u8
 }
 
-priv fn stage_and_validate(stage: str, self_bin: str, tool_loading: str, repo_root: str) -> Result<(), str> needs { std.sys.Fs } {
+priv fn stage_and_validate(stage: str, self_bin: str, tool_loading: str, daemon_url: str, repo_root: str) -> Result<(), str> needs { std.sys.Fs } {
     let bin_dir = std.path.join(stage, "bin")
     if (try { std.sys.Fs.make_dir_all(bin_dir)? }) is .Err(_) { return .Err("failed to create $bin_dir") }
     if (try { std.sys.Fs.copy_file(self_bin, std.path.join(bin_dir, "agy-blood"))? }) is .Err(_) { return .Err("failed to copy binary") }
     if (try { std.sys.write_text(std.path.join(stage, "plugin.json"), render_plugin_json())? }) is .Err(_) { return .Err("failed to write plugin.json") }
-    if (try { std.sys.write_text(std.path.join(stage, "mcp_config.json"), render_mcp_config_json(tool_loading))? }) is .Err(_) { return .Err("failed to write mcp_config.json") }
+    if (try { std.sys.write_text(std.path.join(stage, "mcp_config.json"), render_mcp_config_json(tool_loading, daemon_url))? }) is .Err(_) { return .Err("failed to write mcp_config.json") }
     if (try { std.sys.write_text(std.path.join(stage, "hooks.json"), render_hooks_json())? }) is .Err(_) { return .Err("failed to write hooks.json") }
     let assets = resolve_assets_dir(repo_root, self_bin)
     if !assets.is_empty() { copy_tree_contents(assets, stage)? }
@@ -73,9 +73,9 @@ pub fn validate_manifest_dir(dir: str) -> Result<(), str> needs { std.sys.Fs } {
     let srvs: [str; 2] = ["fast", "context"]
     for i in 0..2u64 {
         let .Some(srv) = servers.get(srvs[i]) else { return .Err("mcp_config.json missing ${srvs[i]}") }
-        if srv.get("command") is .Some(c) && c.as_str() is .Some(s) && (s.contains("$${PLUGIN_ROOT}") || s.contains("$${PLUGIN_DATA}")) {
-            return .Err("mcp_config.json ${srvs[i]} command must not use $${PLUGIN_ROOT}/$${PLUGIN_DATA}")
-        }
+        let has_url = srv.get("url") is .Some(u) && u.as_str() is .Some(us) && (us.starts_with("http://") || us.starts_with("https://"))
+        if !has_url { return .Err("mcp_config.json ${srvs[i]} must declare http(s) url") }
+        if srv.get("command") is .Some(_) { return .Err("mcp_config.json ${srvs[i]} must not declare legacy stdio command") }
     }
     let hooks_txt = read_req(std.path.join(dir, "hooks.json"), "hooks.json")?
     let hooks_doc = try { std.json.Doc.parse(hooks_txt)? } catch { std.json.Bad { .. } => return .Err("invalid JSON in hooks.json") }
@@ -115,7 +115,7 @@ priv fn is_agy_blood_install(dir: str) -> bool needs { std.sys.Fs } {
     doc.root().get("displayName") is .Some(n) && n.as_str() is .Some(s) && s.contains("agy-blood")
 }
 
-pub fn cmd_doctor(home: str, cfg: agy_core.Config, target: str) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+pub fn cmd_doctor(home: str, cfg: agy_core.Config, target: str) -> u8 needs { std.sys.Host } {
     let dir = if !target.trim().is_empty() { target.trim() } else { std.path.join(home, ".gemini/config/plugins/agy-blood") }
     let db_path = cfg.effective_db_path(home)
     let mres = validate_manifest_dir(dir)
@@ -131,7 +131,14 @@ pub fn cmd_doctor(home: str, cfg: agy_core.Config, target: str) -> u8 needs { st
             .Err(_) => "warning (unreadable)",
         }
     } else { "not yet created" }
-    let _ = try { std.sys.Stdio.write_out("agy-blood doctor v${agy_core.VERSION}\n- target: $dir\n- manifests: $mstat\n- db ($db_path): $dstat\n- readGuard: ${cfg.read_guard_mode.to_str()}\n- cliFilter: ${cfg.cli_filter}\n- secretRedaction: ${cfg.secret_redaction}\n")? }
+    let loopback_cfg = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+    let daemon_stat = provide { http.DnsLookup, http.ClientFetch(loopback_cfg) } {
+        match agy_rt.daemon_health_get(cfg) {
+            .Ok(body) => "ok ($body)",
+            .Err(_) => "offline",
+        }
+    }
+    let _ = try { std.sys.Stdio.write_out("agy-blood doctor v${agy_core.VERSION}\n- target: $dir\n- manifests: $mstat\n- daemon (${cfg.daemon_base_url()}): $daemon_stat\n- db ($db_path): $dstat\n- readGuard: ${cfg.read_guard_mode.to_str()}\n- cliFilter: ${cfg.cli_filter}\n- secretRedaction: ${cfg.secret_redaction}\n")? }
     if mres is .Ok { 0u8 } else { 1u8 }
 }
 
@@ -154,14 +161,16 @@ pub fn cmd_uninstall(target: str, restore_backup: str) -> u8 needs { std.sys.Fs,
 }
 
 pub fn render_plugin_json() -> str {
-    r#"{"$schema":"https://antigravity.google/schemas/v1/plugin.json","name":"agy-blood","displayName":"agy-blood","version":"0.2.0","description":"Native Blood runtime for Google Antigravity: batched code search/edits/checks, CLI output filtering, pure-Blood SQLite FTS5 + trigram context guard, and KV-cache diagnostics.","license":"MIT","keywords":["antigravity","prompt-caching","kv-cache","mcp","fts5","blood"],"logo":"assets/logo.svg","suggestedPrompts":["Search symbols across the codebase, outline large files, and apply multi-file edits with inline verification","Analyze a large build or server log locally and summarize only the root causes","Show agy-blood context savings report and verify plugin health"]}"#
+    r#"{"$schema":"https://antigravity.google/schemas/v1/plugin.json","name":"agy-blood","displayName":"agy-blood","version":"0.3.0","description":"Pure C/S native Blood daemon for Google Antigravity: Streamable HTTP MCP, global caches & edit locks, async FTS5 + trigram indexing, live KV-cache telemetry & opt-in keepalive.","license":"MIT","keywords":["antigravity","prompt-caching","kv-cache","mcp","streamable-http","fts5","blood"],"logo":"assets/logo.svg","suggestedPrompts":["Search symbols across the codebase, outline large files, and apply multi-file edits with inline verification","Analyze a large build or server log locally and summarize only the root causes","Show agy-blood daemon health, context savings report, and keepalive status"]}"#
 }
 
-pub fn render_mcp_config_json(tool_loading: str) -> str {
+pub fn render_mcp_config_json(tool_loading: str, daemon_url: str) -> str {
     let mode = agy_core.ascii_lower(tool_loading.trim())
     let fast_tools = if mode == "lazy" { "" } else { ",\"tools\":{\"apply_edits\":{\"eager\":true},\"batch_search\":{\"eager\":true},\"read_slices\":{\"eager\":true},\"run_checks\":{\"eager\":true}}" }
     let ctx_tools = if mode == "eager" { ",\"tools\":{\"ctx_batch\":{\"eager\":true},\"ctx_doctor\":{\"eager\":true},\"ctx_execute\":{\"eager\":true},\"ctx_index\":{\"eager\":true},\"ctx_purge\":{\"eager\":true},\"ctx_resume\":{\"eager\":true},\"ctx_search\":{\"eager\":true},\"ctx_stats\":{\"eager\":true}}" } else { "" }
-    "{\"mcpServers\":{\"fast\":{\"command\":\"sh\",\"args\":[\"-c\",\"exec \\\"$$1/bin/agy-blood\\\" mcp fast\",\"_\",\"$${PLUGIN_ROOT}\"]$fast_tools},\"context\":{\"command\":\"sh\",\"args\":[\"-c\",\"exec \\\"$$1/bin/agy-blood\\\" mcp context\",\"_\",\"$${PLUGIN_ROOT}\"],\"timeoutSeconds\":310$ctx_tools}}}\n"
+    let base = daemon_url.trim()
+    let b = if base.is_empty() { "http://127.0.0.1:47891" } else if base.ends_with("/") { let v: view str = base[0..(base.len() - 1u64)]; v.to_owned() } else { base }
+    "{\"mcpServers\":{\"fast\":{\"url\":\"$b/mcp/fast\"$fast_tools},\"context\":{\"url\":\"$b/mcp/context\",\"timeoutSeconds\":310$ctx_tools}}}\n"
 }
 
 priv fn hc(sub: str) -> str { "sh -c 'exec \"$${PLUGIN_ROOT:-$$HOME/.gemini/config/plugins/agy-blood}/bin/agy-blood\" hook $sub'" }

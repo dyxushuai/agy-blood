@@ -1,0 +1,526 @@
+/// Pure C/S HTTP/1.1 Keep-Alive reactor (3 endpoints: `/mcp*`, `/health`, `/rpc`) and JSON-RPC 2.0 client helpers.
+namespace agy_rt
+
+priv const MAX_ACTIVE_CONNS: u64 = 64u64
+priv const IDLE_CONN_TIMEOUT_MS: i64 = 30000i64
+priv const MAX_HTTP_BODY: u64 = 4194304u64
+
+priv linear struct ActiveConn {
+    token: u64,
+    cfd: std.os.Fd,
+    rx: std.bytes.Bytes,
+    scan: u64,
+    last_active_ms: i64,
+}
+
+priv fn json_resp(status: u16, body: str) -> http.Response {
+    http.Response.text(status, body.clone()).with_content_type("application/json")
+}
+priv fn rpc_ok_raw(id_raw: str, result_raw: str) -> http.Response {
+    json_resp(200u16, "{\"jsonrpc\":\"2.0\",\"id\":$id_raw,\"result\":$result_raw}")
+}
+priv fn rpc_err(id_raw: str, code: i64, msg: str) -> http.Response {
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"jsonrpc\":\"2.0\",\"id\":$id_raw,\"error\":{\"code\":$code,\"message\":")
+    std.json.push_str(mut b, msg); b.push_str("}}")
+    json_resp(200u16, b.into_str_lossy())
+}
+
+priv fn check_request_auth(cfg: agy_core.Config, is_health: bool, req: http.Request) -> Option<http.Response> {
+    if req.header("origin") is .Some(orig) && !agy_core.is_allowed_loopback_origin(orig) {
+        return .Some(http.Response.error_json(403u16, "forbidden_origin", "non-loopback Origin rejected"))
+    }
+    if !is_health && !cfg.daemon_token.is_empty() && (req.bearer() ?? "") != cfg.daemon_token {
+        return .Some(http.Response.error_json(401u16, "unauthorized", "invalid or missing bearer token"))
+    }
+    .None
+}
+
+priv fn body_as_str(req: http.Request) -> str {
+    let bs = req.body_bytes()
+    if bs.is_empty() { return "" }
+    match try { std.text.from_utf8_slice(bs)? } { .Ok(s) => s, .Err(_) => "" }
+}
+
+priv fn req_wants_close(req: http.Request, active_count: u64) -> bool {
+    if active_count >= MAX_ACTIVE_CONNS { return true }
+    match req.header("connection") {
+        .Some(c) => agy_core.ascii_lower(c).contains("close"),
+        .None => false,
+    }
+}
+
+priv fn send_http_resp(cfd: std.os.Fd, move resp: http.Response, mut date_cache: http.DateCache, mut tx: std.bytes.Bytes, close: bool) -> bool needs { std.sys.Net, std.sys.Clock } {
+    tx.clear()
+    http.write_response(mut tx, move resp, date_cache.now().date, close, .Full)
+    (try { std.sys.Net.send(cfd, tx.view_of())? }) is .Ok(_)
+}
+
+priv fn make_mcp_session(surface: str) -> Result<mcp.Session, str> {
+    let tools = match (if surface == "fast" { try { register_fast_tools()? } }
+        else if surface == "context" { try { register_context_tools()? } }
+        else { try { let ts = register_context_tools()?; for ft in move register_fast_tools()? { ts.push(move ft) }; ts } }) {
+        .Ok(ts) => ts,
+        .Err(_) => return .Err("failed to register MCP tool schemas"),
+    }
+    let catalog = match try { mcp.Catalog.new(mcp.Catalog.Spec { tools })? } {
+        .Ok(c) => move c,
+        .Err(_) => return .Err("failed to build MCP catalog"),
+    }
+    let sname = if surface == "fast" { "agy-blood_fast" } else if surface == "context" { "agy-blood_context" } else { "agy-blood_unified" }
+    match try { mcp.Session.new(mcp.Session.Config.new(sname, agy_core.VERSION.clone()), move catalog)? } {
+        .Ok(s) => .Ok(move s),
+        .Err(_) => .Err("failed to initialize MCP session"),
+    }
+}
+
+priv fn is_initialize_rpc(body: str) -> bool {
+    let doc = try { std.json.Doc.parse(body)? } catch { std.json.Bad { .. } => return false }
+    let r = doc.root()
+    r.is_object() && r.get("method") is .Some(m) && m.as_str() is .Some("initialize")
+}
+
+priv fn rehydrate_mcp_session(surface: str) -> Result<mcp.Session, str> {
+    let s = make_mcp_session(surface)?
+    let _ = s.feed(std.bytes.of_str("{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"rehydrate\",\"version\":\"1.0\"}}}"))
+    let _ = s.feed(std.bytes.of_str("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"))
+    let _ = s.take_outbound()
+    .Ok(move s)
+}
+
+priv fn resolve_mcp_session(mut st: DaemonState, surface: str, body: str, incoming_sid: str, req_cwd: str, req_agy_sid: str, ts: i64) -> Result<(str, McpHttpSession), http.Response> {
+    let cwd = if !req_cwd.is_empty() { req_cwd.clone() } else { st.default_cwd.clone() }
+    let asid = if !req_agy_sid.is_empty() { req_agy_sid.clone() } else { "default" }
+    if incoming_sid.is_empty() {
+        if !is_initialize_rpc(body) {
+            return .Err(http.Response.error_json(400u16, "missing_session", "Mcp-Session-Id required for non-initialize request"))
+        }
+        let s = match make_mcp_session(surface) {
+            .Ok(s) => move s,
+            .Err(m) => return .Err(http.Response.error_json(500u16, "mcp_init_failed", m)),
+        }
+        let sid = "mcp_${st.next_session_seq}_$ts"; st.next_session_seq += 1u64
+        return .Ok((sid, McpHttpSession { surface: surface.clone(), session: move s, default_cwd: cwd, session_id: asid, created_ms: ts, last_seen_ms: ts }))
+    }
+    if st.mcp_sessions.remove(incoming_sid) is .Some(ms) { return .Ok((incoming_sid.clone(), move ms)) }
+    if st.deleted_mcp_sessions.lookup(incoming_sid) is .Some(_) {
+        return .Err(http.Response.error_json(404u16, "session_not_found", "unknown Mcp-Session-Id"))
+    }
+    let s = match rehydrate_mcp_session(surface) {
+        .Ok(rs) => move rs,
+        .Err(m) => return .Err(http.Response.error_json(500u16, "mcp_rehydrate_failed", m)),
+    }
+    st.metrics.session_rehydrates += 1u64
+    .Ok((incoming_sid.clone(), McpHttpSession { surface: surface.clone(), session: move s, default_cwd: cwd, session_id: asid, created_ms: ts, last_seen_ms: ts }))
+}
+
+priv fn encode_mcp_outbound(sid: str, outbound: Vec<mcp.Outbound>) -> http.Response {
+    if outbound.is_empty() { return http.Response.empty(202u16).with_header("Mcp-Session-Id", sid) }
+    if outbound.len() == 1u64 {
+        let payload = outbound[0].bytes.to_str() catch { std.Malformed { .. } => "{}" }
+        return json_resp(200u16, payload).with_header("Mcp-Session-Id", sid)
+    }
+    let arr = std.bytes.Bytes.new(); arr.push_byte('[')
+    for i in 0..outbound.len() {
+        if i > 0u64 { arr.push_byte(',') }
+        let p = outbound[i].bytes.to_str() catch { std.Malformed { .. } => "{}" }
+        arr.push_str(p)
+    }
+    arr.push_byte(']')
+    json_resp(200u16, arr.into_str_lossy()).with_header("Mcp-Session-Id", sid)
+}
+
+priv fn handle_mcp_post(mut st: DaemonState, surface: str, req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, http.Client } {
+    let body = body_as_str(req)
+    if body.trim().is_empty() { return http.Response.error_json(400u16, "bad_request", "empty MCP request body") }
+    let ts = now_ms()
+    let req_cwd = (req.header("x-agy-cwd") ?? "").trim()
+    let req_agy_sid = (req.header("x-agy-session-id") ?? "").trim()
+    let (sid, ms) = match resolve_mcp_session(mut st, surface, body, (req.header("mcp-session-id") ?? "").trim(), req_cwd.clone(), req_agy_sid.clone(), ts) {
+        .Ok(pair) => move pair,
+        .Err(resp) => return move resp,
+    }
+    let McpHttpSession { surface: ms_surf, session: ms_sess, default_cwd: ms_cwd, session_id: ms_sid, created_ms: ms_created, last_seen_ms: _ } = move ms
+    let eff_cwd = if !req_cwd.is_empty() { req_cwd } else { ms_cwd.clone() }
+    let eff_sid = if !req_agy_sid.is_empty() { req_agy_sid } else { ms_sid.clone() }
+    if move ms_sess.feed(std.bytes.of_str(body)) is .Some(.CallTool { call }) {
+        let _ = ms_sess.reply_tool(call.id, move st.dispatch_tool(call.name, call.arguments_raw, eff_cwd, eff_sid))
+    }
+    let outbound = ms_sess.take_outbound()
+    st.mcp_sessions.insert(sid.clone(), McpHttpSession { surface: ms_surf, session: move ms_sess, default_cwd: ms_cwd, session_id: ms_sid, created_ms: ms_created, last_seen_ms: ts })
+    encode_mcp_outbound(sid, outbound)
+}
+
+priv fn rpc_cli_filter_record(mut st: DaemonState, p: std.json.DocNode, id_raw: str) -> http.Response needs { std.sys.Fs, std.sys.Clock } {
+    let sid = jstr(p, "sessionId"); if sid.is_empty() { sid = "default" }
+    let wt = jstr(p, "worktree"); if wt.is_empty() { wt = "." }
+    let rule = jstr(p, "rule"); let orig = jstr(p, "origCmd"); let content = jstr(p, "content")
+    let ok = jbool(p, "ok", true)
+    let exit_code: i64 = if p.get("exitCode") is .Some(n) && n.as_i64() is .Some(v) { v } else { 0i64 }
+    let raw_bytes: i64 = if p.get("rawBytes") is .Some(n) && n.as_i64() is .Some(v) { v } else { 0i64 }
+    let ret_bytes: i64 = if p.get("returnedBytes") is .Some(n) && n.as_i64() is .Some(v) { v } else { 0i64 }
+    let src_id = ""
+    if jbool(p, "truncated", false) && !content.is_empty() {
+        let ireq = IndexRequest { session_id: sid.clone(), worktree: wt.clone(), agent: "antigravity", kind: "cli_filter", label: orig, content }
+        if st.cfg.async_trigram_index {
+            if (try { st.store.index_content_fast(ireq)? }) is .Ok((ir, jobs)) { src_id = ir.source_id; if !jobs.is_empty() { st.enqueue_trigrams(move jobs) }; st.invalidate_hot_chunks() }
+        } else if (try { st.store.index_content(ireq)? }) is .Ok(ir) { src_id = ir.source_id; st.invalidate_hot_chunks() }
+    }
+    let _ = try { st.store.record_event(EventRecord { session_id: sid, worktree: wt, kind: "cli_filter", tool: rule, ok, exit_code, bytes: raw_bytes, sandbox_bytes: raw_bytes, returned_bytes: ret_bytes, source_id: src_id.clone() })? }
+    let out = std.bytes.Bytes.new(); out.push_str("{\"sourceId\":"); std.json.push_str(mut out, src_id); out.push_byte('}')
+    rpc_ok_raw(id_raw, out.into_str_lossy())
+}
+
+priv fn handle_rpc_post(mut st: DaemonState, req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, http.Client } {
+    let doc = try { std.json.Doc.parse(body_as_str(req))? } catch { std.json.Bad { .. } => return rpc_err("null", -32700i64, "parse error") }
+    let r = doc.root()
+    if !r.is_object() { return rpc_err("null", -32600i64, "request must be an object") }
+    let id_raw = match r.get("id") { .Some(n) => n.encode(), .None => "null" }
+    let method = jstr(r, "method")
+    if method.is_empty() { return rpc_err(id_raw, -32600i64, "missing method") }
+    if method == "daemon.stats" { return rpc_ok_raw(id_raw, st.render_stats_json()) }
+    if method == "daemon.shutdown" { st.shutdown_requested = true; return rpc_ok_raw(id_raw, "{\"ok\":true,\"stopping\":true}") }
+    if method == "keepalive.status" { return rpc_ok_raw(id_raw, st.render_keepalive_json()) }
+    if method != "hook.dispatch" && method != "cli_filter.record" && method != "keepalive.set" && method != "keepalive.warm" {
+        return rpc_err(id_raw, -32601i64, "method not found: $method")
+    }
+    let .Some(p) = r.get("params") else { return rpc_err(id_raw, -32602i64, "missing params object") }
+    if !p.is_object() { return rpc_err(id_raw, -32602i64, "params must be an object") }
+    if method == "hook.dispatch" {
+        let ev = jstr(p, "event")
+        if ev.is_empty() { return rpc_err(id_raw, -32602i64, "missing event") }
+        let ls_addr = jstr(p, "lsAddr"); let csrf = jstr(p, "csrfToken").trim()
+        if !ls_addr.is_empty() && agy_core.parse_loopback_addr(ls_addr) is .Some(_) && !csrf.is_empty() {
+            st.ls_addr = ls_addr.clone(); st.csrf_token = csrf.clone()
+            let env_conv = jstr(p, "envConv")
+            let conv = match parse_root(jstr(p, "raw")) { .Some(rd) => agy_core.resolve_direct_conv_id(rd.root(), env_conv), .None => env_conv.trim() }
+            if !conv.is_empty() && conv != "default" && agy_core.is_safe_conv_id(conv) {
+                let kr = match st.keepalive_sessions.lookup(conv) { .Some(k) => k, .None => KeepaliveRuntime { conv_id: conv.clone() } }
+                kr.ls_addr = ls_addr; kr.csrf_token = csrf
+                st.keepalive_sessions.insert(conv, kr)
+            }
+        }
+        let out = st.dispatch_hook(ev, jstr(p, "raw"), jstr(p, "envRoot"), jstr(p, "envParent"), jstr(p, "envConv"), jstr(p, "envWs"), jstr(p, "envProto"), jstr(p, "selfBin"))
+        let res = std.bytes.Bytes.new(); res.push_str("{\"output\":"); std.json.push_str(mut res, out); res.push_byte('}')
+        return rpc_ok_raw(id_raw, res.into_str_lossy())
+    }
+    if method == "cli_filter.record" { return rpc_cli_filter_record(mut st, p, id_raw) }
+    if method == "keepalive.set" {
+        let .Some(en_n) = p.get("enabled") else { return rpc_err(id_raw, -32602i64, "missing enabled boolean") }
+        let .Some(on) = en_n.as_bool() else { return rpc_err(id_raw, -32602i64, "enabled must be a boolean") }
+        if st.set_keepalive_override(jstr(p, "conversationId").trim(), on) is .Err(msg) { return rpc_err(id_raw, -32602i64, msg) }
+        return rpc_ok_raw(id_raw, st.render_keepalive_json())
+    }
+    let cid = jstr(p, "conversationId").trim()
+    if !agy_core.is_safe_conv_id(cid) { return rpc_err(id_raw, -32602i64, "valid conversationId required") }
+    match trigger_manual_warm(mut st, cid, now_ms()) {
+        .Ok(_) => rpc_ok_raw(id_raw, st.render_keepalive_json()),
+        .Err(m) => rpc_err(id_raw, -32000i64, m),
+    }
+}
+
+pub fn dispatch_daemon_http(mut st: DaemonState, req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, http.Client } {
+    let t0 = now_ms()
+    let path = match try { std.text.from_utf8_slice(req.path())? } { .Ok(s) => s, .Err(_) => "" }
+    let m = req.method()
+    if check_request_auth(st.cfg, m == .Get && path == "/health", req) is .Some(err_resp) { return move err_resp }
+    let resp = if path == "/health" {
+        if m == .Get { json_resp(200u16, st.render_health_json(now_ms())) } else { http.Response.wrong_method("GET") }
+    } else if path == "/rpc" {
+        if m == .Post { handle_rpc_post(mut st, req) } else { http.Response.wrong_method("POST") }
+    } else if path == "/mcp" || path == "/mcp/unified" || path == "/mcp/fast" || path == "/mcp/context" {
+        if m == .Delete {
+            let sid = (req.header("mcp-session-id") ?? "").trim()
+            if !sid.is_empty() { let _ = st.mcp_sessions.remove(sid); st.deleted_mcp_sessions.insert(sid, now_ms()) }
+            http.Response.no_content()
+        } else if m == .Post {
+            handle_mcp_post(mut st, if path == "/mcp/fast" { "fast" } else if path == "/mcp/context" { "context" } else { "unified" }, req)
+        } else { http.Response.wrong_method("POST, DELETE") }
+    } else { http.Response.status_json(404u16) }
+    let dur = now_ms() - t0
+    st.record_latency(if dur > 0i64 { dur.to_u64() } else { 0u64 })
+    resp
+}
+
+pub fn call_daemon_http(mut st: DaemonState, method: str, target: str, headers: str, body: str) -> http.Response needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, http.Client } {
+    let rx = std.bytes.Bytes.new()
+    rx.push_str("$method $target HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: ${body.len()}\r\n$headers\r\n$body")
+    let scan = 0u64
+    match http.next_request_with_limits(rx.view_of(), mut scan, http.ConnLimits { max_body: MAX_HTTP_BODY }) {
+        .Whole { req: wire } => dispatch_daemon_http(mut st, http.Request.from_wire(wire, move rx)),
+        .Refused { status, .. } => http.Response.status_json(status),
+        .More => http.Response.status_json(400u16),
+    }
+}
+
+priv fn take_conn_by_token(mut conns: Vec<ActiveConn>, tok: u64) -> Option<ActiveConn> needs { std.sys.Net } {
+    let old = std.mem.take(mut conns)
+    let kept: Vec<ActiveConn> = Vec.new_linear<ActiveConn>()
+    let found: Vec<ActiveConn> = Vec.new_linear<ActiveConn>()
+    while old.len_linear() > 0u64 {
+        if (try old.pop_linear()) is .Ok(c) {
+            if c.token == tok && found.len_linear() == 0u64 { found.push_linear(move c) } else { kept.push_linear(move c) }
+        } else { break }
+    }
+    Vec.drain_with<ActiveConn>(move old) { move c => let ActiveConn { cfd, .. } = move c; std.sys.Net.close_quiet(move cfd) }
+    Vec.drain_with<ActiveConn>(move kept) { move c => conns.push_linear(move c) }
+    let res = match try found.pop_linear() { .Ok(c) => .Some(move c), .Err(_) => .None }
+    Vec.drain_with<ActiveConn>(move found) { move c => let ActiveConn { cfd, .. } = move c; std.sys.Net.close_quiet(move cfd) }
+    res
+}
+
+priv fn register_active(mut poller: std.sys.Poller, mut conns: Vec<ActiveConn>, mut next_tok: u64, move cfd: std.os.Fd, move rx: std.bytes.Bytes, scan: u64, ts: i64) needs { std.sys.Net, std.sys.Poll } {
+    let tok = next_tok; next_tok += 1u64
+    if (try { std.sys.Poll.register_fd(mut poller, cfd.borrow(), std.sys.Token { raw: tok }, std.sys.Interest.of(.Readable))? }) is .Err(_) {
+        std.sys.Net.close_quiet(move cfd); return
+    }
+    conns.push_linear(ActiveConn { token: tok, cfd: move cfd, rx: move rx, scan, last_active_ms: ts })
+}
+
+priv fn finish_slow_results(
+    mut st: DaemonState, done_ch: std.sync.Channel<SlowWorkResult>, mut pending: Vec<PendingSlowConn>,
+    mut poller: std.sys.Poller, mut conns: Vec<ActiveConn>, mut next_tok: u64, mut date_cache: http.DateCache, mut tx: std.bytes.Bytes,
+) needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll } {
+    loop {
+        let .Ok(res) = std.sync.Channel.try_recv(done_ch) else { break }
+        let (done_id, tool_res) = finalize_slow_result(mut st, move res)
+        let old_p = std.mem.take(mut pending)
+        let kept: Vec<PendingSlowConn> = Vec.new_linear<PendingSlowConn>()
+        let found: Vec<PendingSlowConn> = Vec.new_linear<PendingSlowConn>()
+        while old_p.len_linear() > 0u64 {
+            if (try old_p.pop_linear()) is .Ok(p) {
+                if p.job_id == done_id && found.len_linear() == 0u64 { found.push_linear(move p) } else { kept.push_linear(move p) }
+            } else { break }
+        }
+        Vec.drain_with<PendingSlowConn>(move old_p) { move pc => let PendingSlowConn { cfd, .. } = move pc; std.sys.Net.close_quiet(move cfd) }
+        Vec.drain_with<PendingSlowConn>(move kept) { move pc => pending.push_linear(move pc) }
+        if (try found.pop_linear()) is .Ok(pc) {
+            let PendingSlowConn { job_id: _, cfd, sid, ms, call_id, t0, keep_alive } = move pc
+            let McpHttpSession { surface, session, default_cwd, session_id, created_ms, last_seen_ms: _ } = move ms
+            let _ = session.reply_tool(call_id, move tool_res)
+            let outbound = session.take_outbound(); let now = now_ms()
+            let close = !keep_alive || conns.len_linear() >= MAX_ACTIVE_CONNS
+            let sent = send_http_resp(cfd, encode_mcp_outbound(sid.clone(), outbound), mut date_cache, mut tx, close)
+            if st.deleted_mcp_sessions.lookup(sid) is .None && st.mcp_sessions.get_view(sid) is .None {
+                st.mcp_sessions.insert(sid, McpHttpSession { surface, session: move session, default_cwd, session_id, created_ms, last_seen_ms: now })
+            }
+            let dur = now - t0; st.record_latency(if dur > 0i64 { dur.to_u64() } else { 0u64 })
+            if sent && !close { register_active(mut poller, mut conns, mut next_tok, move cfd, std.bytes.Bytes.new(), 0u64, now) }
+            else { std.sys.Net.close_quiet(move cfd) }
+        }
+        Vec.drain_with<PendingSlowConn>(move found) { move pc => let PendingSlowConn { cfd, .. } = move pc; std.sys.Net.close_quiet(move cfd) }
+        st.metrics.slow_jobs_in_flight = pending.len_linear()
+    }
+}
+
+priv fn close_conn(mut poller: std.sys.Poller, registered: bool, move cfd: std.os.Fd) needs { std.sys.Net, std.sys.Poll } {
+    if registered { let _ = try { std.sys.Poll.deregister_fd(mut poller, cfd.borrow())? } }
+    std.sys.Net.close_quiet(move cfd)
+}
+
+priv fn keep_conn_alive(mut poller: std.sys.Poller, mut conns: Vec<ActiveConn>, mut next_tok: u64, registered: bool, existing_tok: u64, move cfd: std.os.Fd, move rx: std.bytes.Bytes, scan: u64, ts: i64) needs { std.sys.Net, std.sys.Poll } {
+    if registered { conns.push_linear(ActiveConn { token: existing_tok, cfd: move cfd, rx: move rx, scan, last_active_ms: ts }) }
+    else { register_active(mut poller, mut conns, mut next_tok, move cfd, move rx, scan, ts) }
+}
+
+priv fn process_conn(
+    mut st: DaemonState, move cfd: std.os.Fd, move rx: std.bytes.Bytes, mut scan: u64,
+    registered: bool, existing_tok: u64,
+    mut poller: std.sys.Poller, mut conns: Vec<ActiveConn>, mut next_tok: u64,
+    mut date_cache: http.DateCache, mut tx: std.bytes.Bytes, work_ch: std.sync.Channel<SlowWorkItem>, mut pending: Vec<PendingSlowConn>,
+) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, http.Client } {
+    let limits = http.ConnLimits { max_body: MAX_HTTP_BODY }
+    let ts = now_ms()
+    let peer_eof = false
+    loop {
+        if rx.len() > MAX_HTTP_BODY + 65536u64 { close_conn(mut poller, registered, move cfd); return }
+        match try { std.sys.Net.recv_upto(cfd, mut rx, 65536u64)? } {
+            .Ok(0u64) => { peer_eof = true; break }
+            .Ok(_) => continue,
+            .Err(_) => break,
+        }
+    }
+    loop {
+        match http.next_request_with_limits(rx.view_of(), mut scan, limits) {
+            .More => {
+                if peer_eof { close_conn(mut poller, registered, move cfd); return }
+                keep_conn_alive(mut poller, mut conns, mut next_tok, registered, existing_tok, move cfd, move rx, scan, ts); return
+            }
+            .Refused { status, .. } => { let _ = send_http_resp(cfd, http.Response.status_json(status), mut date_cache, mut tx, true); close_conn(mut poller, registered, move cfd); return }
+            .Whole { req: wire } => {
+                let wlen = wire.wire_len()
+                let tail = std.bytes.Bytes.new()
+                if wlen < rx.len() { let tv = rx.view_of(); tail.push_bytes(tv[wlen..rx.len()]) }
+                let req_rx = if tail.is_empty() { move rx } else { move rx }
+                let next_rx = if tail.is_empty() { std.bytes.Bytes.new() } else { move tail }
+                scan = 0u64
+                let req = http.Request.from_wire(wire, move req_rx)
+                let close = peer_eof || req_wants_close(req, conns.len_linear())
+                let path = match try { std.text.from_utf8_slice(req.path())? } { .Ok(s) => s, .Err(_) => "" }
+                let t0 = now_ms()
+                let is_mcp_post = req.method() == .Post && (path == "/mcp" || path == "/mcp/unified" || path == "/mcp/fast" || path == "/mcp/context")
+                if is_mcp_post && check_request_auth(st.cfg, false, req) is .None {
+                    let body = body_as_str(req)
+                    let incoming_sid = (req.header("mcp-session-id") ?? "").trim()
+                    if !body.trim().is_empty() && !incoming_sid.is_empty() && st.deleted_mcp_sessions.lookup(incoming_sid) is .None {
+                        let surf = if path == "/mcp/fast" { "fast" } else if path == "/mcp/context" { "context" } else { "unified" }
+                        let req_cwd = (req.header("x-agy-cwd") ?? "").trim()
+                        let req_agy_sid = (req.header("x-agy-session-id") ?? "").trim()
+                        if resolve_mcp_session(mut st, surf, body, incoming_sid, req_cwd.clone(), req_agy_sid.clone(), t0) is .Ok((sid, ms)) {
+                            let McpHttpSession { surface: ms_surf, session: ms_sess, default_cwd: ms_cwd, session_id: ms_sid, created_ms: ms_created, last_seen_ms: _ } = move ms
+                            let eff_cwd = if !req_cwd.is_empty() { req_cwd } else { ms_cwd.clone() }
+                            let eff_sid = if !req_agy_sid.is_empty() { req_agy_sid } else { ms_sid.clone() }
+                            if move ms_sess.feed(std.bytes.of_str(body)) is .Some(.CallTool { call }) {
+                                let jid = st.next_job_id; st.next_job_id += 1u64
+                                match try_prepare_slow_tool(mut st, jid, call.name, call.arguments_raw, eff_cwd.clone(), eff_sid.clone()) {
+                                    .Some(.Ok(item)) => {
+                                        if std.sync.Channel.try_send(work_ch, move item) is .Ok(_) {
+                                            st.metrics.slow_jobs_offloaded += 1u64
+                                            if registered { let _ = try { std.sys.Poll.deregister_fd(mut poller, cfd.borrow())? } }
+                                            let saved = McpHttpSession { surface: ms_surf, session: move ms_sess, default_cwd: ms_cwd, session_id: ms_sid, created_ms: ms_created, last_seen_ms: t0 }
+                                            pending.push_linear(PendingSlowConn { job_id: jid, cfd: move cfd, sid, ms: move saved, call_id: call.id, t0, keep_alive: !close })
+                                            st.metrics.slow_jobs_in_flight = pending.len_linear()
+                                            return
+                                        }
+                                        // Queue full: execute synchronously rather than leaking cfd or dropping session.
+                                        let tr = st.dispatch_tool(call.name, call.arguments_raw, eff_cwd, eff_sid)
+                                        let _ = ms_sess.reply_tool(call.id, move tr)
+                                    }
+                                    .Some(.Err(err_res)) => { let _ = ms_sess.reply_tool(call.id, move err_res) }
+                                    .None => { let _ = ms_sess.reply_tool(call.id, move st.dispatch_tool(call.name, call.arguments_raw, eff_cwd, eff_sid)) }
+                                }
+                            }
+                            let outbound = ms_sess.take_outbound()
+                            st.mcp_sessions.insert(sid.clone(), McpHttpSession { surface: ms_surf, session: move ms_sess, default_cwd: ms_cwd, session_id: ms_sid, created_ms: ms_created, last_seen_ms: t0 })
+                            let dur = now_ms() - t0; st.record_latency(if dur > 0i64 { dur.to_u64() } else { 0u64 })
+                            let sent = send_http_resp(cfd, encode_mcp_outbound(sid, outbound), mut date_cache, mut tx, close)
+                            if close || !sent { close_conn(mut poller, registered, move cfd); return }
+                            rx = move next_rx
+                            if rx.is_empty() { keep_conn_alive(mut poller, mut conns, mut next_tok, registered, existing_tok, move cfd, move rx, 0u64, now_ms()); return }
+                            continue
+                        }
+                    }
+                }
+                let sent = send_http_resp(cfd, dispatch_daemon_http(mut st, req), mut date_cache, mut tx, close)
+                if close || !sent { close_conn(mut poller, registered, move cfd); return }
+                rx = move next_rx
+                if rx.is_empty() { keep_conn_alive(mut poller, mut conns, mut next_tok, registered, existing_tok, move cfd, move rx, 0u64, now_ms()); return }
+            }
+        }
+    }
+}
+
+priv fn sweep_idle_conns(mut poller: std.sys.Poller, mut conns: Vec<ActiveConn>, ts: i64) needs { std.sys.Net, std.sys.Poll } {
+    let old = std.mem.take(mut conns)
+    while old.len_linear() > 0u64 {
+        if (try old.pop_linear()) is .Ok(c) {
+            if (ts - c.last_active_ms) >= IDLE_CONN_TIMEOUT_MS {
+                let ActiveConn { cfd, .. } = move c
+                let _ = try { std.sys.Poll.deregister_fd(mut poller, cfd.borrow())? }
+                std.sys.Net.close_quiet(move cfd)
+            } else { conns.push_linear(move c) }
+        } else { break }
+    }
+    Vec.drain_with<ActiveConn>(move old) { move c => let ActiveConn { cfd, .. } = move c; std.sys.Net.close_quiet(move cfd) }
+}
+
+pub fn serve_daemon_loop(mut st: DaemonState, listener: std.os.Fd, signals: std.sys.SignalWatcher) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks, http.Client } fails { std.sys.IoError } {
+    std.sys.Net.set_nonblocking(listener, true)?
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try { std.sys.Poll.close(mut poller)? } }
+    std.sys.Poll.register_fd(mut poller, listener.borrow(), std.sys.Token { raw: 1u64 }, std.sys.Interest.of(.Readable))?
+    if std.sys.Signals.poll_fd(signals) is .Some(sfd) { std.sys.Poll.register_fd(mut poller, sfd, std.sys.Token { raw: 2u64 }, std.sys.Interest.of(.Readable))? }
+    let waker = std.sys.Poller.waker(mut poller, std.sys.Token { raw: 3u64 })?
+    defer std.sys.Waker.release(move waker)
+    let work_ch: std.sync.Channel<SlowWorkItem> = std.sync.Channel.new<SlowWorkItem>(64u64)
+    let done_ch: std.sync.Channel<SlowWorkResult> = std.sync.Channel.new<SlowWorkResult>(64u64)
+    let date_cache = http.DateCache.new()
+    let tx = std.bytes.Bytes.with_capacity(16384u64)
+    let events: Vec<std.sys.PollEvent> = []
+    let last_tick = now_ms(); let tick_ms = st.cfg.daemon_tick_ms.to_i64()
+    let pending: Vec<PendingSlowConn> = Vec.new_linear<PendingSlowConn>()
+    let conns: Vec<ActiveConn> = Vec.new_linear<ActiveConn>()
+    let next_tok = 100u64
+    scope {
+        let w1: std.tasks.Task<(), std.tasks.NoError> = fork { let lw = std.sys.Waker.share(waker); defer std.sys.Waker.release(move lw); slow_worker_loop(work_ch, done_ch, lw) }
+        let w2: std.tasks.Task<(), std.tasks.NoError> = fork { let lw = std.sys.Waker.share(waker); defer std.sys.Waker.release(move lw); slow_worker_loop(work_ch, done_ch, lw) }
+        let w3: std.tasks.Task<(), std.tasks.NoError> = fork { let lw = std.sys.Waker.share(waker); defer std.sys.Waker.release(move lw); slow_worker_loop(work_ch, done_ch, lw) }
+        let w4: std.tasks.Task<(), std.tasks.NoError> = fork { let lw = std.sys.Waker.share(waker); defer std.sys.Waker.release(move lw); slow_worker_loop(work_ch, done_ch, lw) }
+        while !st.shutdown_requested {
+            if (try { std.sys.Signals.try_recv(signals)? }) is .Ok(.Some(_)) { break }
+            events.clear()
+            let _ = try { std.sys.Poll.wait(mut poller, mut events, .Some(st.cfg.daemon_tick_ms * 1_000_000u64))? }
+            finish_slow_results(mut st, done_ch, mut pending, mut poller, mut conns, mut next_tok, mut date_cache, mut tx)
+            for ev in events {
+                let tok = ev.token.raw
+                if tok >= 100u64 {
+                    if move take_conn_by_token(mut conns, tok) is .Some(ac) {
+                        let ActiveConn { token: _, cfd, rx, scan, last_active_ms: _ } = move ac
+                        process_conn(mut st, move cfd, move rx, mut scan, true, tok, mut poller, mut conns, mut next_tok, mut date_cache, mut tx, work_ch, mut pending)
+                    }
+                }
+            }
+            loop {
+                match try { std.sys.Net.accept_nonblocking(listener)? } {
+                    .Ok(cfd) => {
+                        let _ = try { std.sys.Net.set_nonblocking(cfd, true)? }
+                        let init_scan = 0u64
+                        process_conn(mut st, move cfd, std.bytes.Bytes.new(), mut init_scan, false, 0u64, mut poller, mut conns, mut next_tok, mut date_cache, mut tx, work_ch, mut pending)
+                    }
+                    .Err(_) => break,
+                }
+            }
+            let ts = now_ms()
+            if ts - last_tick >= tick_ms {
+                last_tick = ts
+                sweep_idle_conns(mut poller, mut conns, ts)
+                if daemon_tick(mut st, ts) is .Stop { break }
+            }
+        }
+        std.sync.Channel.close(work_ch)
+        std.tasks.Task.join_ok<()>(move w1); std.tasks.Task.join_ok<()>(move w2)
+        std.tasks.Task.join_ok<()>(move w3); std.tasks.Task.join_ok<()>(move w4)
+    }
+    Vec.drain_with<ActiveConn>(move conns) { move ac => let ActiveConn { cfd, .. } = move ac; let _ = try { std.sys.Poll.deregister_fd(mut poller, cfd.borrow())? }; std.sys.Net.close_quiet(move cfd) }
+    Vec.drain_with<PendingSlowConn>(move pending) { move pc => let PendingSlowConn { cfd, .. } = move pc; std.sys.Net.close_quiet(move cfd) }
+    std.sync.Channel.release<SlowWorkItem>(move work_ch)
+    std.sync.Channel.release<SlowWorkResult>(move done_ch)
+}
+
+pub fn daemon_health_get(cfg: agy_core.Config) -> Result<str, str> needs { http.Client } {
+    let url = "${cfg.daemon_base_url()}/health"
+    let resp = try { http.Client.execute(http.ClientRequest.get(url).with_timeout(http.ClientTimeout { total_ms: 1500u64 }).with_max_response_bytes(65536u64))? } catch { e => return .Err("daemon unreachable at $url: $e") }
+    if resp.status != 200u16 { return .Err("health returned HTTP ${resp.status}") }
+    match try { resp.text()? } { .Ok(t) => .Ok(t), .Err(_) => .Err("invalid health response") }
+}
+
+pub fn daemon_rpc_call(cfg: agy_core.Config, method: str, params_json: str) -> Result<str, str> needs { http.Client } {
+    let url = "${cfg.daemon_base_url()}/rpc"
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":"); std.json.push_str(mut b, method)
+    b.push_str(",\"params\":"); b.push_str(if params_json.trim().is_empty() { "{}" } else { params_json }); b.push_byte('}')
+    let base = http.ClientRequest.post(url).with_json_body(b.into_str_lossy()).with_timeout(http.ClientTimeout { total_ms: 1500u64 }).with_max_response_bytes(1048576u64)
+    let req = if !cfg.daemon_token.is_empty() { match try { base.with_bearer(cfg.daemon_token)? } { .Ok(r2) => move r2, .Err(_) => return .Err("invalid bearer token header") } } else { move base }
+    let resp = try { http.Client.execute(req)? } catch { e => return .Err("daemon unreachable at $url: $e") }
+    let txt = match try { resp.text()? } { .Ok(t) => t, .Err(_) => "" }
+    if resp.status != 200u16 { return .Err("rpc HTTP ${resp.status}: $txt") }
+    let doc = try { std.json.Doc.parse(txt)? } catch { std.json.Bad { .. } => return .Err("invalid rpc JSON response") }
+    let r = doc.root()
+    if r.get("error") is .Some(err) && err.is_object() { let msg = jstr(err, "message"); return .Err(if msg.is_empty() { "rpc error" } else { msg }) }
+    if r.get("result") is .Some(res) { return .Ok(res.encode()) }
+    .Err("invalid rpc response")
+}
+
+pub fn forward_hook_to_daemon(cfg: agy_core.Config, event: str, raw_stdin: str, env_root: str, env_parent: str, env_conv: str, env_ws: str, env_proto: str, self_bin: str, ls_addr: str, csrf_token: str) -> Option<str> needs { http.Client } {
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"event\":"); std.json.push_str(mut b, event); b.push_str(",\"raw\":"); std.json.push_str(mut b, raw_stdin)
+    b.push_str(",\"envRoot\":"); std.json.push_str(mut b, env_root); b.push_str(",\"envParent\":"); std.json.push_str(mut b, env_parent)
+    b.push_str(",\"envConv\":"); std.json.push_str(mut b, env_conv); b.push_str(",\"envWs\":"); std.json.push_str(mut b, env_ws)
+    b.push_str(",\"envProto\":"); std.json.push_str(mut b, env_proto); b.push_str(",\"selfBin\":"); std.json.push_str(mut b, self_bin)
+    if !ls_addr.is_empty() && !csrf_token.is_empty() { b.push_str(",\"lsAddr\":"); std.json.push_str(mut b, ls_addr); b.push_str(",\"csrfToken\":"); std.json.push_str(mut b, csrf_token) }
+    b.push_byte('}')
+    let .Ok(res_json) = daemon_rpc_call(cfg, "hook.dispatch", b.into_str_lossy()) else { return .None }
+    let .Ok(doc) = (try { std.json.Doc.parse(res_json)? }) else { return .None }
+    let out = jstr(doc.root(), "output")
+    if out.is_empty() { .None } else { .Some(out) }
+}

@@ -1,7 +1,7 @@
 /// `agy.rt`: consolidated runtime (SQLite FTS5/trigram store, fast tools, context tools, hooks, MCP host).
 Package {
     name: "agy.rt"
-    version: "0.2.0"
+    version: "0.3.0"
     src: "."
     caps: [.Stdio, .Env, .Fs, .Clock, .Net, .Process, .Random, .Scheduler]
     test_caps: [.Stdio, .Env, .Fs, .Clock, .Net, .Process, .Random, .Scheduler]
@@ -15,7 +15,6 @@ Package {
         Dep { name: "diff", source: .Blood, caps: [], allow_ffi: true, allow_callbacks: ["blood_diff_abi_version", "blood_diff_lines", "blood_diff_patch", "blood_diff_unified", "blood_differ_free", "blood_differ_lines", "blood_differ_new", "blood_differ_unified", "blood_edit_find", "blood_edit_replace"] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "mcp", source: .Blood, caps: [] }
-        Dep { name: "mcp.stdio", source: .Blood, caps: [.Stdio] }
         Dep { name: "jsonrpc", source: .Blood, caps: [] }
     ]
 }
