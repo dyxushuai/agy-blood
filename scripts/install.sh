@@ -7,6 +7,8 @@ PREFIX="${HOME}/.local/bin"
 TARGET="${HOME}/.gemini/config/plugins/agy-blood"
 BACKUP_DIR=""
 TOOL_LOADING=""
+PORT="47891"
+NO_SERVICE=0
 BINARY_ONLY=0
 DRY_RUN=0
 TMP=""
@@ -20,6 +22,8 @@ Usage: install.sh [options]
   --target DIR            Antigravity plugin directory (default: ~/.gemini/config/plugins/agy-blood)
   --backup-dir DIR        Backup path when replacing an existing plugin install
   --tool-loading MODE     MCP tool loading mode (fast-eager or lazy)
+  --port PORT             Daemon TCP port on 127.0.0.1 (default: 47891)
+  --no-service            Skip configuring systemd --user service or starting the daemon
   --binary-only           Install only the agy-blood binary into --prefix
   --dry-run               Print resolved URLs and destinations without changing disk
   --help, -h              Show this help message
@@ -33,7 +37,7 @@ cleanup() {
 print_source_guidance() {
     cat >&2 <<EOF
 Prebuilt binaries are published for Linux x86_64 and macOS arm64 (Apple Silicon).
-To build from source with Blood 0.0.23:
+To build from source with Blood 0.0.25:
   git clone https://github.com/${REPO}.git && cd agy-blood
   export PATH="\$HOME/.blood/bin:\$PATH"
   blood pkg fetch
@@ -96,6 +100,69 @@ fetch_latest_version() {
     printf '%s\n' "${ver}"
 }
 
+validate_port() {
+    case "$1" in
+        ''|*[!0-9]*) echo "error: --port must be an integer 1..65535 (got '$1')" >&2; exit 1 ;;
+    esac
+    if [ "$1" -lt 1 ] || [ "$1" -gt 65535 ]; then
+        echo "error: --port must be in range 1..65535 (got '$1')" >&2
+        exit 1
+    fi
+}
+
+setup_service() {
+    if [ "${NO_SERVICE}" -eq 1 ]; then
+        echo "Skipped service setup (--no-service)."
+        return 0
+    fi
+    unit_dir="${HOME}/.config/systemd/user"
+    unit_file="${unit_dir}/agy-blood.service"
+    if [ "${OS}" = "Linux" ] && command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
+        if [ -f "${unit_file}" ]; then
+            echo "Keeping existing ${unit_file}"
+            systemctl --user is-active --quiet agy-blood.service && systemctl --user restart agy-blood.service || systemctl --user start agy-blood.service
+        else
+            mkdir -p "${unit_dir}"
+            cat > "${unit_file}" <<EOF
+[Unit]
+Description=agy-blood local HTTP MCP and hook daemon
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=${PREFIX}/agy-blood daemon serve --host 127.0.0.1 --port ${PORT}
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target
+EOF
+            systemctl --user daemon-reload
+            systemctl --user enable --now agy-blood.service
+        fi
+    else
+        "${TARGET}/bin/agy-blood" daemon restart --port "${PORT}"
+    fi
+    if command -v curl >/dev/null 2>&1; then
+        healthy=0
+        i=0
+        while [ "${i}" -lt 20 ]; do
+            if curl -fsS "http://127.0.0.1:${PORT}/health" >/dev/null 2>&1; then
+                healthy=1
+                break
+            fi
+            sleep 0.25
+            i=$((i + 1))
+        done
+        if [ "${healthy}" -eq 1 ]; then
+            echo "Health OK: http://127.0.0.1:${PORT}/health"
+        else
+            echo "error: /health did not become ready at http://127.0.0.1:${PORT}/health" >&2
+            exit 1
+        fi
+    fi
+}
+
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --version)
@@ -118,12 +185,19 @@ while [ "$#" -gt 0 ]; do
             [ "$#" -ge 2 ] || { echo "error: --tool-loading requires a value" >&2; exit 1; }
             TOOL_LOADING="$2"; shift 2 ;;
         --tool-loading=*) TOOL_LOADING="${1#--tool-loading=}"; shift ;;
+        --port)
+            [ "$#" -ge 2 ] || { echo "error: --port requires a value" >&2; exit 1; }
+            PORT="$2"; shift 2 ;;
+        --port=*) PORT="${1#--port=}"; shift ;;
+        --no-service) NO_SERVICE=1; shift ;;
         --binary-only) BINARY_ONLY=1; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
         --help|-h) usage; exit 0 ;;
         *) echo "error: unknown option '$1'" >&2; usage >&2; exit 1 ;;
     esac
 done
+
+validate_port "${PORT}"
 
 if [ -n "${TOOL_LOADING}" ]; then
     case "${TOOL_LOADING}" in
@@ -157,8 +231,16 @@ if [ -z "${BACKUP_DIR}" ]; then
 fi
 
 if [ "${DRY_RUN}" -eq 1 ]; then
-    printf 'version: %s\nplatform: %s %s\narchive: %s\nchecksums: %s\nbinary: %s/agy-blood\n' \
-        "${VERSION}" "${OS}" "${ARCH}" "${TARBALL_URL}" "${SUMS_URL}" "${PREFIX}"
+    SERVICE_PLAN="skipped"
+    if [ "${BINARY_ONLY}" -eq 0 ] && [ "${NO_SERVICE}" -eq 0 ]; then
+        if [ "${OS}" = "Linux" ]; then
+            SERVICE_PLAN="${HOME}/.config/systemd/user/agy-blood.service"
+        else
+            SERVICE_PLAN="daemon start"
+        fi
+    fi
+    printf 'version: %s\nplatform: %s %s\narchive: %s\nchecksums: %s\nbinary: %s/agy-blood\nport: %s\nservice: %s\n' \
+        "${VERSION}" "${OS}" "${ARCH}" "${TARBALL_URL}" "${SUMS_URL}" "${PREFIX}" "${PORT}" "${SERVICE_PLAN}"
     if [ "${BINARY_ONLY}" -eq 0 ]; then
         printf 'plugin_target: %s\nbackup_dir: %s\n' "${TARGET}" "${BACKUP_DIR}"
         [ -n "${TOOL_LOADING}" ] && printf 'tool_loading: %s\n' "${TOOL_LOADING}"
@@ -188,14 +270,15 @@ chmod 0755 "${TMP}/agy-blood"
 "${TMP}/agy-blood" --version
 
 mkdir -p "${PREFIX}"
-install -m 0755 "${TMP}/agy-blood" "${PREFIX}/agy-blood"
+install -m 0755 "${TMP}/agy-blood" "${PREFIX}/agy-blood.new"
+mv -f "${PREFIX}/agy-blood.new" "${PREFIX}/agy-blood"
 
 if [ "${BINARY_ONLY}" -eq 1 ]; then
     echo "Installed agy-blood binary to ${PREFIX}/agy-blood"
     exit 0
 fi
 
-set -- install --target "${TARGET}" --repo-root "${TMP}"
+set -- install --target "${TARGET}" --repo-root "${TMP}" --daemon-url "http://127.0.0.1:${PORT}"
 if [ -e "${TARGET}" ]; then
     set -- "$@" --replace --backup-dir "${BACKUP_DIR}"
 fi
@@ -204,4 +287,5 @@ if [ -n "${TOOL_LOADING}" ]; then
 fi
 
 "${TMP}/agy-blood" "$@"
-"${TARGET}/bin/agy-blood" doctor --target "${TARGET}"
+setup_service
+"${TARGET}/bin/agy-blood" doctor --target "${TARGET}" --port "${PORT}"

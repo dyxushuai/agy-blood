@@ -74,7 +74,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.blood
-          key: blood-0.0.23-${{ runner.os }}-${{ runner.arch }}
+          key: blood-0.0.25-${{ runner.os }}-${{ runner.arch }}
 
       - name: Cache Blood packages
         uses: actions/cache@v4
@@ -82,11 +82,11 @@ jobs:
           path: ~/.cache/blood/pkgs
           key: blood-pkgs-${{ runner.os }}-${{ hashFiles('package.lock') }}
 
-      - name: Install pinned Blood 0.0.23
+      - name: Install pinned Blood 0.0.25
         run: |
           if [ ! -x "$HOME/.blood/bin/blood" ]; then
-            curl -fsSLO https://github.com/anomalyco/blood/raw/v0.0.23/tools/install/install.sh
-            sh install.sh --version 0.0.23
+            curl -fsSLO https://github.com/anomalyco/blood/raw/v0.0.25/tools/install/install.sh
+            sh install.sh --version 0.0.25
             rm -f install.sh
           fi
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
@@ -110,12 +110,12 @@ jobs:
       - name: Run 8x5 concurrent SQLite WAL stress test
         run: python3 scripts/stress-test.py
 
-      - name: Run portable E2E Suite C on staged plugin install
+      - name: Run portable E2E Suites C and E on staged plugin install
         run: |
           TMP_ROOT="$(mktemp -d)"
           trap 'rm -rf "$TMP_ROOT"' EXIT
           ./target/agy-blood install --target "$TMP_ROOT/plugin" --repo-root "$PWD"
-          python3 scripts/dogfood-e2e.py --plugin-dir "$TMP_ROOT/plugin" --suite c
+          python3 scripts/dogfood-e2e.py --plugin-dir "$TMP_ROOT/plugin" --suite c && python3 scripts/dogfood-e2e.py --plugin-dir "$TMP_ROOT/plugin" --suite e
 
   formal-everystate:
     needs: changes
