@@ -53,7 +53,7 @@
           "Five lifecycle hooks with 1.20 to 1.25 ms cold spawns and transactional cas_meta",
           "SQLite WAL FTS5 + pure-Blood Okapi BM25 + 16-row batched trigrams + 2-char CJK RRF",
           "Antigravity 1.6.4 cache audit and bounded 256 KiB safety log discovery",
-          "Four TLA+ specs (EXIT=0) and five negative-control mutants (EXIT=12) via everystate 0.4.13"
+          "TLA+ state-machine verification and seeded property tests"
         ]
       },
       {
@@ -824,11 +824,11 @@
           </div>
           <div class="editorial-item">
             <h3>Self-contained state and safe rollback</h3>
-            <p>Database, config, and backups live under <code>~/.agy-blood/</code> with <code>wal_autocheckpoint = 200</code>. Installing validates all three JSON manifests before moving the old directory to a backup.</p>
+            <p>Database, config, and backups live under <code>~/.agy-blood/</code>. Installing validates all three JSON manifests before moving the old directory to a backup.</p>
           </div>
           <div class="editorial-item">
             <h3>Checked by proofs and property tests</h3>
-            <p>Four TLA+ specs pass in <code>everystate 0.4.13</code> while five negative-control mutants fail as expected. Sixteen seeded property suites run 1,024 randomized cases against historical bug classes.</p>
+            <p>Core concurrency, state-machine, and rollback paths are verified with TLA+ models and seeded property tests.</p>
           </div>
         </div>
       </div>
@@ -850,30 +850,6 @@
           <pre><code id="install-code"></code></pre>
         </div>
         <p id="install-note" class="install-note"></p>
-      </div>
-    </section>
-
-    <section class="section" aria-labelledby="scope-heading">
-      <div class="container">
-        <h2 id="scope-heading">Honest scope and tradeoffs</h2>
-        <div class="editorial-grid">
-          <div class="editorial-item">
-            <h3>Intentionally out of scope</h3>
-            <ul class="plain-list">
-              <li>Sidecar web dashboard GUI.</li>
-              <li>macOS and Windows Dynamic Island popouts.</li>
-              <li>Stall Watchdog daemon.</li>
-              <li>Automated Memory Bank distillation.</li>
-            </ul>
-          </div>
-          <div class="editorial-item">
-            <h3>Known performance boundaries</h3>
-            <ul class="plain-list">
-              <li>Large unique document indexing (<code>~89 KiB</code>) takes <code>11.88 ms</code> versus <code>6.22 ms</code> in Node because <code>pkg/bsqlite</code> lacks native <code>tokenize='trigram'</code>.</li>
-              <li>Cold hooks stop near <code>1.2 ms</code> due to the Linux <code>fork+execve</code> process-spawn floor.</li>
-            </ul>
-          </div>
-        </div>
       </div>
     </section>
 
@@ -936,7 +912,7 @@
     (function () {
       var BENCH_DATA = {
         hooks: {
-          note: "Median of 11 interleaved cold-spawn runs on Linux x86-64 (commit 8f0c8b3, 9.6 MiB release LTO full) vs Node v26.15.1 (cache ON). Linux fork+execve sets a ~1.0 to 1.2 ms floor.",
+          note: "Cold-spawn latency on Linux x86-64 vs Node v26.15.1. Lower is faster.",
           rows: [
             { label: "SessionStart", sub: "Workspace snapshot", blood: 1.20, node: 68.06, unit: "ms", delta: "56.6x faster", slower: false },
             { label: "PreToolUse", sub: "Read guard allow", blood: 1.22, node: 47.46, unit: "ms", delta: "38.8x faster", slower: false },
@@ -944,7 +920,7 @@
           ]
         },
         search: {
-          note: "Steady-state stdio MCP medians on realistic repository and multi-document SQLite workloads (commit 8f0c8b3, 0 errors). ctx_index uses pure-Blood chunk_trigrams because pkg/bsqlite lacks tokenize='trigram'.",
+          note: "Steady-state stdio MCP latency on repository search and multi-document SQLite workloads. Lower is faster.",
           rows: [
             { label: "batch_search regex", sub: "15 runs, repo scan", blood: 0.59, node: 16.53, unit: "ms", delta: "28.1x faster", slower: false },
             { label: "batch_search text", sub: "15 runs, repo scan", blood: 0.69, node: 14.67, unit: "ms", delta: "21.1x faster", slower: false },
@@ -953,7 +929,7 @@
           ]
         },
         memory: {
-          note: "Mean resident set size (RSS) measured across live resident MCP processes on Linux x86-64 (agy-blood: 12 fast / 10 context; Node agy-dart: 4 fast / 4 context).",
+          note: "Mean resident memory (RSS) across live MCP processes on Linux x86-64. Lower is better.",
           rows: [
             { label: "mcp fast", sub: "Per-session worker", blood: 8.5, node: 17.5, unit: "MB", delta: "51% less RAM", slower: false },
             { label: "mcp context", sub: "Per-session worker", blood: 10.0, node: 22.3, unit: "MB", delta: "55% less RAM", slower: false },
