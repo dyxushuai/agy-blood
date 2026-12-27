@@ -57,18 +57,6 @@ NO_DASH_FILES = (
 
 MD_LINK_RE = re.compile(r"\[[^\]]+\]\(([^)\s]+)\)")
 REQUIRED_BOTS = ("OAI-SearchBot", "Claude-SearchBot", "PerplexityBot", "Googlebot")
-BANNED_SITE_COPY_RE = (
-    ("commit_hash", re.compile(r"\bcommit\s+[0-9a-f]{7,}\b", re.I)),
-    ("nproc", re.compile(r"\bnproc=", re.I)),
-    ("load_avg", re.compile(r"\bload avg\b", re.I)),
-    ("interleaved", re.compile(r"\binterleaved\b", re.I)),
-    ("exit_code", re.compile(r"\bEXIT=\d+\b")),
-    ("wal_pragma", re.compile(r"\bwal_autocheckpoint\b", re.I)),
-    ("everystate_ver", re.compile(r"\beverystate\s+\d", re.I)),
-    ("wave_tag", re.compile(r"\bwave\s+\d+\b", re.I)),
-    ("governor", re.compile(r"\bgovernor\b", re.I)),
-    ("clamped", re.compile(r"\bclamped\b", re.I)),
-)
 
 
 def _strip_fences(text: str) -> str:
@@ -264,11 +252,10 @@ def _check_site(root: Path, errors: list[str]) -> None:
             for q in faq_qs:
                 if q not in body_norm:
                     errors.append(f"[site] FAQPage question not visible in HTML body: {q}")
-            scan_text = body_norm + "\n" + re.sub(r"<style[^>]*>.*?</style>", "", raw_html, flags=re.S | re.I)
-            for label, pat in BANNED_SITE_COPY_RE:
-                m = pat.search(scan_text)
-                if m:
-                    errors.append(f"[site_copy] site/index.html: contains internal/audit phrase ({label}: '{m.group(0)}')")
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            from verify_content import verify_content_contracts
+
+            errors.extend(verify_content_contracts(root))
 
     sm = root / "site" / "sitemap.xml"
     if not sm.is_file():

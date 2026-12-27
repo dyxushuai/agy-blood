@@ -167,6 +167,7 @@ jobs:
           python3 -B -c "import ast, pathlib, sys; [ast.parse(pathlib.Path(p).read_text(encoding='utf-8'), filename=p) for p in sys.argv[1:]]" scripts/*.py plugin-assets/skills/agy-blood/examples/ctx_trace_summary.py
           uvx ruff check --select E9,F,B scripts plugin-assets/skills/agy-blood/examples/ctx_trace_summary.py
           python3 scripts/build_llms_txt.py --check
+          python3 scripts/test_verify_content.py
 
   ci-pass:
     if: always()
