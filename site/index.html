@@ -4,14 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>agy-blood | Self-Contained Native Blood Plugin for Coding Agents</title>
-  <meta name="description" content="Self-contained native Blood plugin for coding agents: 12 stdio MCP tools, 1.2ms hooks, FTS5/CJK search, zero Node.js, and TLA+ proofs in one 9.7 MiB binary.">
+  <meta name="description" content="Native Blood C/S MCP daemon for coding agents: 12 Streamable HTTP tools, /rpc hooks, FTS5/CJK search, opt-in keepalive, zero Node.js, and TLA+ proofs.">
   <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1">
   <link rel="canonical" href="https://dyxushuai.github.io/agy-blood/">
   <link rel="alternate" type="text/plain" title="LLMs Context Index" href="llms.txt">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="agy-blood">
   <meta property="og:title" content="agy-blood: One native binary for coding agents">
-  <meta property="og:description" content="Self-contained 9.7 MiB native Blood plugin for coding agents. 12 stdio MCP tools, sub-2 ms hooks, half the memory, zero Node.js, and TLA+ proofs.">
+  <meta property="og:description" content="Self-contained native Blood C/S MCP daemon for coding agents. 12 Streamable HTTP tools, /rpc hooks, opt-in keepalive, zero Node.js, and TLA+ proofs.">
   <meta property="og:url" content="https://dyxushuai.github.io/agy-blood/">
   <meta property="og:image" content="https://dyxushuai.github.io/agy-blood/og-image.png">
   <meta property="og:image:width" content="1280">
@@ -31,12 +31,12 @@
       {
         "@type": ["SoftwareApplication", "SoftwareSourceCode"],
         "name": "agy-blood",
-        "description": "Self-contained native Blood 0.0.23 MCP and lifecycle-hook plugin for coding agents: single 9.7 MiB multicall binary with 12 stdio MCP tools, 5 lifecycle hooks, SQLite WAL FTS5 and CJK search, zero Node.js, zero custom C FFI, seeded property tests, and TLA+ proofs.",
+        "description": "Self-contained native Blood 0.0.25 C/S MCP daemon and lifecycle-hook plugin for coding agents: single multicall binary with 12 Streamable HTTP MCP tools, 5 lifecycle hooks over /rpc, opt-in KV-cache TTL keepalive, SQLite WAL FTS5 and CJK search, zero Node.js, zero custom C FFI, seeded property tests, and TLA+ proofs.",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "Linux, macOS",
-        "softwareVersion": "0.2.0",
-        "downloadUrl": "https://github.com/dyxushuai/agy-blood/releases/tag/v0.2.0",
-        "releaseNotes": "https://github.com/dyxushuai/agy-blood/releases/tag/v0.2.0",
+        "softwareVersion": "0.3.0",
+        "downloadUrl": "https://github.com/dyxushuai/agy-blood/releases/tag/v0.3.0",
+        "releaseNotes": "https://github.com/dyxushuai/agy-blood/releases/tag/v0.3.0",
         "programmingLanguage": "Blood",
         "license": "https://spdx.org/licenses/MIT.html",
         "codeRepository": "https://github.com/dyxushuai/agy-blood",
@@ -48,8 +48,8 @@
         },
         "featureList": [
           "Single 9.7 MiB native multicall binary with prebuilt Linux x86_64 and macOS arm64 releases (zero Node.js, zero custom C FFI)",
-          "agy-blood_fast stdio MCP server with batch_search, read_slices, apply_edits, and run_checks",
-          "agy-blood_context stdio MCP server with 8 ctx_* tools, stripped env execution, and SSRF protection",
+          "agy-blood_fast Streamable HTTP MCP endpoint (/mcp/fast) with batch_search, read_slices, apply_edits, and run_checks",
+          "agy-blood_context Streamable HTTP MCP endpoint (/mcp/context) with 8 ctx_* tools, stripped env execution, and SSRF protection",
           "Five lifecycle hooks with 1.20 to 1.25 ms cold spawns and transactional cas_meta",
           "SQLite WAL FTS5 + pure-Blood Okapi BM25 + 16-row batched trigrams + 2-char CJK RRF",
           "Antigravity 1.6.4 cache audit and bounded 256 KiB safety log discovery",
@@ -100,7 +100,7 @@
             "name": "What is agy-blood?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "agy-blood is a self-contained native Blood 0.0.23 MCP server, lifecycle-hook runtime, and audit CLI for Google Antigravity, Claude Code, Codex CLI, and Pi. It ships as one 9.7 MiB multicall binary with 12 stdio MCP tools, 5 lifecycle hooks, SQLite WAL FTS5 and CJK search, and zero Node.js dependency."
+              "text": "agy-blood is a self-contained native Blood 0.0.25 C/S MCP daemon, lifecycle-hook runtime, and audit CLI for Google Antigravity, Claude Code, Codex CLI, and Pi. It ships as one multicall binary with 12 Streamable HTTP MCP tools, 5 lifecycle hooks over /rpc, opt-in KV-cache TTL keepalive, SQLite WAL FTS5 and CJK search, and zero Node.js dependency."
             }
           },
           {
@@ -129,10 +129,10 @@
           },
           {
             "@type": "Question",
-            "name": "Why do cold hooks stop around 1.2 ms?",
+            "name": "Why does agy-blood run as a persistent C/S daemon?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "Linux fork+execve adds roughly 1.0 to 1.2 ms per one-shot hook invocation. Going below one millisecond would require a persistent daemon."
+              "text": "Starting in 0.3.0, a single-writer daemon owns the SQLite WAL store, global outline and repo LRU caches, cross-session edit locks, async trigram indexing queue, real-time transcript/safety tailing, and opt-in KV-cache TTL keepalive. Hooks forward through POST /rpc without per-call DB open/close churn."
             }
           },
           {
@@ -819,8 +819,8 @@
             <p>Every Antigravity hook spawns a 9.7 MiB native binary instead of booting Node.js. It enforces soft read guards, blocks oversized cat dumps, and caches workspace snapshots in SQLite WAL.</p>
           </div>
           <div class="editorial-item">
-            <h3>Twelve stdio MCP tools</h3>
-            <p>Fast repo search runs whole-file SIMD regex scanning, range reads, atomic multi-file edits with rollback, and concurrent checks. Context search combines FTS5 BM25 with batched trigrams and 2-char CJK ranking.</p>
+            <h3>Twelve Streamable HTTP MCP tools</h3>
+            <p>A single-writer daemon serves <code>/mcp/fast</code> and <code>/mcp/context</code> with global LRU caches, cross-session edit locks, and async trigram indexing. Hooks forward over <code>POST /rpc</code>, and opt-in KV-cache TTL keepalive runs inside the same process.</p>
           </div>
           <div class="editorial-item">
             <h3>Self-contained state and safe rollback</h3>
@@ -859,7 +859,7 @@
         <div class="faq-list">
           <details open>
             <summary>What is agy-blood?</summary>
-            <div class="faq-body">agy-blood is a self-contained native Blood 0.0.23 MCP server, lifecycle-hook runtime, and audit CLI for Google Antigravity, Claude Code, Codex CLI, and Pi. It ships as one 9.7 MiB multicall binary with 12 stdio MCP tools, 5 lifecycle hooks, SQLite WAL FTS5 and CJK search, and zero Node.js dependency.</div>
+            <div class="faq-body">agy-blood is a self-contained native Blood 0.0.25 C/S MCP daemon, lifecycle-hook runtime, and audit CLI for Google Antigravity, Claude Code, Codex CLI, and Pi. It ships as one multicall binary with 12 Streamable HTTP MCP tools, 5 lifecycle hooks over /rpc, opt-in KV-cache TTL keepalive, SQLite WAL FTS5 and CJK search, and zero Node.js dependency.</div>
           </details>
           <details>
             <summary>Does agy-blood require Node.js or custom C FFI?</summary>
@@ -874,8 +874,8 @@
             <div class="faq-body">Run ./target/agy-blood uninstall --target ~/.gemini/config/plugins/agy-blood --restore-backup &lt;backup-dir&gt;. The installer validates all 3 JSON manifests in a staging directory before replacing the previous install.</div>
           </details>
           <details>
-            <summary>Why do cold hooks stop around 1.2 ms?</summary>
-            <div class="faq-body">Linux fork+execve adds roughly 1.0 to 1.2 ms per one-shot hook invocation. Going below one millisecond would require a persistent daemon.</div>
+            <summary>Why does agy-blood run as a persistent C/S daemon?</summary>
+            <div class="faq-body">Starting in 0.3.0, a single-writer daemon owns the SQLite WAL store, global outline and repo LRU caches, cross-session edit locks, async trigram indexing queue, real-time transcript/safety tailing, and opt-in KV-cache TTL keepalive. Hooks forward through POST /rpc without per-call DB open/close churn.</div>
           </details>
           <details>
             <summary>Why is ctx_index slower than C SQLite on 89 KiB documents?</summary>
@@ -940,12 +940,12 @@
 
       var INSTALL_DATA = {
         antigravity: {
-          note: "Prebuilt installer covers Linux x86_64 and macOS arm64 (Apple Silicon), verifies SHA-256, installs the binary, and validates all 3 JSON manifests before backing up the old plugin. Source builds require Blood 0.0.23.",
+          note: "Prebuilt installer covers Linux x86_64 and macOS arm64 (Apple Silicon), verifies SHA-256, installs the binary, and validates all 3 JSON manifests before backing up the old plugin. Source builds require Blood 0.0.25.",
           code: [
             "# Prebuilt Linux x86_64 or macOS arm64 (no Blood toolchain needed)",
             "curl -fsSL https://raw.githubusercontent.com/dyxushuai/agy-blood/main/scripts/install.sh | sh",
             "",
-            "# Or build from source with Blood 0.0.23",
+            "# Or build from source with Blood 0.0.25",
             "export PATH=\"$HOME/.blood/bin:$PATH\"",
             "blood pkg fetch",
             "blood build --release --lto full agy_cli.main -o target/agy-blood",

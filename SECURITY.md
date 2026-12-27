@@ -5,6 +5,7 @@ This document describes how `agy-blood` isolates local workspaces, prevents cred
 ## Network and SSRF boundaries
 
 - `agy-blood_fast` and the lifecycle hooks declare no outbound network requirement. Only `ctx_index` URL fetching performs HTTP or HTTPS requests.
+- The `agy-blood` daemon binds to loopback (`127.0.0.1:47891`) by default and exposes `GET /health`, `/mcp/fast`, `/mcp/context`, and internal JSON-RPC `POST /rpc`. Non-loopback binds fail closed unless `--token` / `AGY_BLOOD_DAEMON_TOKEN` is set. Unauthenticated loopback mode rejects non-localhost `Origin` headers.
 - URL validation parses addresses with pure `std.sys.IpAddr.parse` in `agy/core/security.blood`, rejects obfuscated IP literals (hex, octal, decimal integer forms), and blocks loopback, private, link-local, multicast, and metadata ranges by default.
 - Private and loopback URLs are allowed only when you explicitly set `allowPrivateUrls: true` in config.
 - Pure-Blood HTML-to-text conversion strips `<script>` and `<style>` blocks before indexing fetched pages.
@@ -26,7 +27,7 @@ This document describes how `agy-blood` isolates local workspaces, prevents cred
 
 ## Supported versions
 
-Security fixes land on `main` and ship as SHA-256-verified prebuilt archives for Linux `x86_64` and macOS `arm64` in [GitHub Releases](https://github.com/dyxushuai/agy-blood/releases) (latest: `v0.2.0`). Verify downloads via `scripts/install.sh` or `SHA256SUMS.txt`.
+Security fixes land on `main` and ship as SHA-256-verified prebuilt archives for Linux `x86_64` and macOS `arm64` in [GitHub Releases](https://github.com/dyxushuai/agy-blood/releases) (latest: `v0.3.0`). Verify downloads via `scripts/install.sh` or `SHA256SUMS.txt`.
 
 ## Reporting a vulnerability
 

@@ -16,7 +16,7 @@ Preview resolved URLs and paths without modifying disk:
 curl -fsSL https://raw.githubusercontent.com/dyxushuai/agy-blood/main/scripts/install.sh | sh -s -- --dry-run
 ```
 
-Supported flags: `--version vX.Y.Z`, `--prefix DIR`, `--target DIR`, `--backup-dir DIR`, `--tool-loading fast-eager|lazy`, `--binary-only`, and `--dry-run`.
+Supported flags: `--version vX.Y.Z`, `--prefix DIR`, `--target DIR`, `--backup-dir DIR`, `--tool-loading fast-eager|lazy`, `--port PORT`, `--no-service`, `--binary-only`, and `--dry-run`.
 
 ## Install or upgrade from source with backup
 
@@ -38,14 +38,63 @@ blood build --release --lto full agy_cli.main -o target/agy-blood
 
 	`install` auto-discovers `plugin-assets/` next to the binary or repo root, builds the binary and all 3 JSON manifests inside `${target}.agy-install-stage`, and validates every manifest before moving the previous install to `--backup-dir`.
 
-3. Verify the installed plugin:
+3. Start the daemon and verify the installed plugin:
 
 ```sh
+~/.gemini/config/plugins/agy-blood/bin/agy-blood daemon start
+~/.gemini/config/plugins/agy-blood/bin/agy-blood daemon status
 ~/.gemini/config/plugins/agy-blood/bin/agy-blood doctor
 agy plugin validate ~/.gemini/config/plugins/agy-blood --strict --json
 ```
 
-	Confirm `manifests: ok`, `db (...): ok (... wal=...)`, and `"findings": []`. Restart open `agy` sessions so updated `SKILL.md` and MCP manifests load cleanly.
+	Confirm `status: running`, `manifests: ok`, `db (...): ok (... wal=...)`, and `"findings": []`. Restart open `agy` sessions so updated `SKILL.md` and HTTP MCP manifests load cleanly.
+
+## Manage the daemon and KV-cache keepalive
+
+```sh
+~/.gemini/config/plugins/agy-blood/bin/agy-blood daemon status --json
+~/.gemini/config/plugins/agy-blood/bin/agy-blood daemon restart
+~/.gemini/config/plugins/agy-blood/bin/agy-blood daemon stop
+
+# Opt-in KV-cache TTL keepalive
+~/.gemini/config/plugins/agy-blood/bin/agy-blood keepalive status
+~/.gemini/config/plugins/agy-blood/bin/agy-blood keepalive enable <conv-id>
+~/.gemini/config/plugins/agy-blood/bin/agy-blood keepalive disable <conv-id>
+~/.gemini/config/plugins/agy-blood/bin/agy-blood keepalive warm <conv-id>
+```
+
+	`daemon start` detaches via `setsid` (falling back to `nohup` if unavailable) and logs to `~/.agy-blood/daemon.log`. `daemon stop` is idempotent. Non-loopback `--host` binds require `--token` or `AGY_BLOOD_DAEMON_TOKEN`.
+
+## Run as a `systemd --user` service (Linux)
+
+On Linux with `systemd --user`, `scripts/install.sh` creates `~/.config/systemd/user/agy-blood.service` automatically (unless `--no-service` or `--binary-only` is passed; existing unit files are preserved):
+
+```ini
+[Unit]
+Description=agy-blood local HTTP MCP and hook daemon
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/agy-blood daemon serve --host 127.0.0.1 --port 47891
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target
+```
+
+Enable, inspect, restart, and read logs:
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now agy-blood.service
+systemctl --user status agy-blood.service --no-pager
+systemctl --user restart agy-blood.service
+journalctl --user -u agy-blood.service -n 50 --no-pager
+```
+
+On macOS or containers without `systemd --user`, use `agy-blood daemon start` instead.
 
 ## Switch MCP tool loading mode
 

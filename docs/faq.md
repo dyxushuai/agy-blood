@@ -4,7 +4,7 @@ These concise answers explain what `agy-blood` provides, where it keeps state, a
 
 ## What is agy-blood?
 
-`agy-blood` is a self-contained native Blood (`0.0.23`) MCP server, lifecycle-hook runtime, and audit CLI for Google Antigravity, Claude Code, Codex CLI, and Pi. It compiles to one `9.7 MiB` multicall binary providing `12` stdio MCP tools (`4` fast and `8` context), `5` lifecycle hooks plus `cli-filter`, SQLite WAL storage with FTS5 and CJK trigram search, and Antigravity `1.6.4` cache and safety audits.
+`agy-blood` is a self-contained native Blood (`0.0.25`) C/S MCP daemon, lifecycle-hook runtime, and audit CLI for Google Antigravity, Claude Code, Codex CLI, and Pi. It compiles to one multicall binary providing `12` Streamable HTTP MCP tools (`4` fast on `/mcp/fast` and `8` context on `/mcp/context`), `5` lifecycle hooks forwarded via `POST /rpc` plus `cli-filter`, global LRU caches, cross-session edit locks, async trigram indexing, opt-in KV-cache TTL keepalive, SQLite WAL storage with FTS5 and CJK trigram search, and Antigravity `1.6.4` cache and safety audits.
 
 ## Does agy-blood require Node.js or custom C FFI?
 
@@ -18,9 +18,9 @@ Everything stays self-contained under `~/.agy-blood/`: database at `~/.agy-blood
 
 Run `./target/agy-blood uninstall --target ~/.gemini/config/plugins/agy-blood --restore-backup <backup-dir>`. The installer stages and validates the binary and all 3 JSON manifests inside `${target}.agy-install-stage` before moving the existing plugin into `--backup-dir`.
 
-## Why do cold hooks stop around 1.2 ms?
+## Why does agy-blood run as a persistent C/S daemon?
 
-Linux `fork+execve` adds a `~1.0-1.2 ms` process-spawn floor per one-shot hook invocation. Going below one millisecond would require a persistent daemon instead of spawning the CLI on each hook event.
+Starting in `0.3.0`, a single-writer daemon owns the SQLite WAL store, global outline and repo LRU caches, cross-session edit locks, async trigram indexing queue, real-time transcript/safety tailing, and opt-in KV-cache TTL keepalive. Hooks forward through `POST /rpc` without per-call DB open/close churn, while MCP clients connect over Streamable HTTP (`/mcp/fast` and `/mcp/context`).
 
 ## Why is ctx_index slower than C SQLite on 89 KiB documents?
 
@@ -32,4 +32,4 @@ SQLite's C `node:sqlite` binding uses native trigram tokenization. Because `pkg/
 
 ## What is intentionally out of scope for agy-blood?
 
-`agy-blood` does not include a Sidecar web dashboard GUI, macOS and Windows Dynamic Island popouts, Stall Watchdog, or Memory Bank distillation. See [How agy-blood compares](comparison.md) for tradeoffs.
+`agy-blood` does not include a Sidecar web dashboard GUI, macOS and Windows Dynamic Island popouts, Stall Watchdog, or Memory Bank distillation. Opt-in KV-cache TTL keepalive is built into the daemon (`agy-blood keepalive`). See [How agy-blood compares](comparison.md) for tradeoffs.

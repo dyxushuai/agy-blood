@@ -3,19 +3,19 @@
 [![CI](https://github.com/dyxushuai/agy-blood/actions/workflows/ci.yml/badge.svg)](https://github.com/dyxushuai/agy-blood/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![MCP: 12 tools + 5 hooks](https://img.shields.io/badge/MCP-12%20tools%20%2B%205%20hooks-0ea5e9.svg)](docs/cli-and-mcp.md)
-[![Blood: 0.0.23](https://img.shields.io/badge/Blood-0.0.23-334155.svg)](https://github.com/anomalyco/blood)
+[![Blood: 0.0.25](https://img.shields.io/badge/Blood-0.0.25-334155.svg)](https://github.com/anomalyco/blood)
 
-`agy-blood` is a self-contained native [Blood](https://github.com/anomalyco/blood) (`0.0.23`) MCP server, lifecycle-hook runtime, and audit CLI for Google Antigravity, Claude Code, Codex CLI, and Pi. It compiles to one `9.7 MiB` multicall binary with zero Node.js runtime dependency, zero custom C FFI, and `caps: []` in `agy.core`.
+`agy-blood` is a self-contained native [Blood](https://github.com/anomalyco/blood) (`0.0.25`) MCP server, lifecycle-hook runtime, and audit CLI for Google Antigravity, Claude Code, Codex CLI, and Pi. It compiles to one `9.7 MiB` multicall binary with zero Node.js runtime dependency, zero custom C FFI, and `caps: []` in `agy.core`.
 
-All runtime state, configuration, and backups stay self-contained under `~/.agy-blood/` (`context.db`, `config.json`, and `backups/`). `agy-blood` exposes `12` stdio MCP tools, `5` lifecycle hooks, `cli-filter`, Antigravity `1.6.4` cache and safety audits, and staged plugin installation (`install` auto-discovers `plugin-assets/` next to the binary or repo root).
+All runtime state, configuration, and backups stay self-contained under `~/.agy-blood/` (`context.db`, `config.json`, and `backups/`). `agy-blood` `0.3.0` runs as a pure C/S single-process daemon exposing Streamable HTTP MCP endpoints (`/mcp/fast` and `/mcp/context`), `GET /health`, internal JSON-RPC 2.0 `POST /rpc`, `5` lifecycle hooks, `cli-filter`, opt-in KV-cache TTL keepalive, Antigravity `1.6.4` cache and safety audits, and staged plugin installation (`install` auto-discovers `plugin-assets/` next to the binary or repo root).
 
 ```mermaid
 flowchart LR
-    A["Google Antigravity (1.6.4)"] --> B["12 stdio MCP tools / 5 Hooks / CLI"]
-    B --> C["agy-blood native binary (Blood 0.0.23, 9.7 MiB)"]
-    C --> D["agy.core (caps: [], pure logic)"]
-    C --> E["agy.rt (SIMD search + WAL FTS5/CJK)"]
-    C --> F["app (staged install/doctor/uninstall)"]
+    A["Google Antigravity (1.6.4)"] --> B["Streamable HTTP /mcp/* + 5 Hooks (/rpc) + CLI"]
+    B --> C["agy-blood daemon (Blood 0.0.25, single writer)"]
+    C --> D["agy.core (caps: [], pure logic + keepalive)"]
+    C --> E["agy.rt (LRU + locks + async trigrams + WAL FTS5/CJK)"]
+    C --> F["app (daemon/keepalive/install/doctor CLI)"]
 ```
 
 ## Three runtime surfaces
@@ -24,9 +24,9 @@ Keep search, indexed context, and lifecycle hooks separated behind clear capabil
 
 | Surface | Entry point | Scope | Purpose |
 | --- | --- | --- | --- |
-| `agy-blood_fast` | `agy-blood mcp fast` | `4` stdio MCP tools | `batch_search`, `read_slices`, atomic `apply_edits`, and concurrent `run_checks` (`<= 8.8 KB` inline cap). |
-| `agy-blood_context` | `agy-blood mcp context` | `8` stdio MCP tools | `ctx_execute`, `ctx_batch`, `ctx_index`, `ctx_search` (FTS5 + BM25 + CJK RRF), `ctx_resume`, `ctx_stats`, `ctx_doctor`, `ctx_purge`. |
-| Hooks and CLI | `agy-blood hook\|audit\|install` | `5` hooks + CLI | `SessionStart`, `PreToolUse`, `PostToolUse`, `PreInvocation`, `Stop`, `cli-filter`, `audit cache`, `audit safety`, and staged `install`/`doctor`/`uninstall`. |
+| `agy-blood_fast` | `http://127.0.0.1:47891/mcp/fast` | `4` Streamable HTTP MCP tools | `batch_search`, `read_slices`, atomic `apply_edits`, and concurrent `run_checks` (`<= 8.8 KB` inline cap). |
+| `agy-blood_context` | `http://127.0.0.1:47891/mcp/context` | `8` Streamable HTTP MCP tools | `ctx_execute`, `ctx_batch`, `ctx_index`, `ctx_search` (FTS5 + BM25 + CJK RRF), `ctx_resume`, `ctx_stats`, `ctx_doctor`, `ctx_purge`. |
+| Daemon, Hooks, and CLI | `agy-blood daemon\|keepalive\|hook\|audit\|install` | `5` hooks + control plane | `SessionStart`, `PreToolUse`, `PostToolUse`, `PreInvocation`, `Stop` (via `POST /rpc`), `cli-filter`, opt-in `keepalive`, `audit cache`, `audit safety`, and staged `install`/`doctor`/`uninstall`. |
 
 ## Quickstart
 
@@ -38,7 +38,7 @@ In five steps you will build `agy-blood`, install it with a backup, validate the
 curl -fsSL https://raw.githubusercontent.com/dyxushuai/agy-blood/main/scripts/install.sh | sh
 ```
 
-	Pass `--version v0.2.0`, `--prefix DIR`, `--target DIR`, `--tool-loading lazy`, `--binary-only`, or `--dry-run` via `sh -s -- ...`. To build from source with Blood `0.0.23`, `clang`, `ld.lld` (Linux), and `ripgrep` instead:
+	Pass `--version v0.3.0`, `--prefix DIR`, `--target DIR`, `--tool-loading lazy`, `--port PORT`, `--no-service`, `--binary-only`, or `--dry-run` via `sh -s -- ...`. To build from source with Blood `0.0.25`, `clang`, `ld.lld` (Linux), and `ripgrep` instead:
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
@@ -58,14 +58,16 @@ blood build --release --lto full agy_cli.main -o target/agy-blood
 
 	`install` auto-discovers `plugin-assets/` next to the binary or repo root. You should see `Installed agy-blood plugin to .../plugins/agy-blood`.
 
-3. Verify manifests, database integrity, and WAL size:
+3. Start the daemon and verify manifests, database integrity, and WAL size:
 
 ```sh
+~/.gemini/config/plugins/agy-blood/bin/agy-blood daemon start
+~/.gemini/config/plugins/agy-blood/bin/agy-blood daemon status
 ~/.gemini/config/plugins/agy-blood/bin/agy-blood doctor
 agy plugin validate ~/.gemini/config/plugins/agy-blood --strict --json
 ```
 
-	`doctor` reports `manifests: ok` and `db (...): ok (... wal=...)`; `agy plugin validate` prints `"findings": []`.
+	`daemon status` reports `status: running`, `doctor` reports `manifests: ok` and `db (...): ok (... wal=...)`, and `agy plugin validate` prints `"findings": []`.
 
 4. Inspect Antigravity `1.6.4` KV-cache and safety logs:
 
@@ -102,7 +104,7 @@ Measured on Linux x86-64 against Node `v26.15.1` (`agy-dart` v1.22.13). Lower is
 
 ## How agy-blood compares
 
-| Dimension | `agy-blood` (`0.2.0`) | Node `agy-dart` v1.22.13 | Antigravity without plugin |
+| Dimension | `agy-blood` (`0.3.0`) | Node `agy-dart` v1.22.13 | Antigravity without plugin |
 | --- | --- | --- | --- |
 | Runtime dependency | None (`9.7 MiB` binary) | Node.js runtime | None |
 | Custom C FFI | None | `node:sqlite` C binding | Not applicable |
