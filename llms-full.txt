@@ -15,7 +15,7 @@
 
 `agy-blood` is a self-contained native [Blood](https://github.com/anomalyco/blood) (`0.0.23`) MCP server, lifecycle-hook runtime, and audit CLI for Google Antigravity, Claude Code, Codex CLI, and Pi. It compiles to one `9.7 MiB` multicall binary with zero Node.js runtime dependency, zero custom C FFI, and `caps: []` in `agy.core`.
 
-All runtime state, configuration, and backups stay self-contained under `~/.agy-blood/` (`~/.agy-blood/context.db` with `PRAGMA wal_autocheckpoint = 200` and passive checkpointing, `~/.agy-blood/config.json`, and `~/.agy-blood/backups/`). `agy-blood` exposes `12` stdio MCP tools, `5` lifecycle hooks, `cli-filter`, Antigravity `1.6.4` cache and safety audits, and staged plugin installation (`install` auto-discovers `plugin-assets/` next to the binary or repo root).
+All runtime state, configuration, and backups stay self-contained under `~/.agy-blood/` (`context.db`, `config.json`, and `backups/`). `agy-blood` exposes `12` stdio MCP tools, `5` lifecycle hooks, `cli-filter`, Antigravity `1.6.4` cache and safety audits, and staged plugin installation (`install` auto-discovers `plugin-assets/` next to the binary or repo root).
 
 ```mermaid
 flowchart LR
@@ -94,9 +94,9 @@ agy plugin validate ~/.gemini/config/plugins/agy-blood --strict --json
 
 	`uninstall` restores the backup directory atomically after checking `plugin.json`.
 
-## Verified benchmarks
+## Benchmarks
 
-Measured on commit `8f0c8b3` (`9.6 MiB`, Linux x86-64, `nproc=16`, load avg `11.62`, `--release --lto full`) against Node `v26.15.1` (`agy-dart` v1.22.13), interleaved A/B, `0` errors. See [How agy-blood compares](docs/comparison.md) for full tables and caveats.
+Measured on Linux x86-64 against Node `v26.15.1` (`agy-dart` v1.22.13). Lower is faster. See [How agy-blood compares](docs/comparison.md) for methodology, full tables, and tradeoffs.
 
 | Workload | Runs | `agy-blood` med / p95 | Node med | Speedup |
 | --- | ---: | ---: | ---: | ---: |
@@ -108,16 +108,14 @@ Measured on commit `8f0c8b3` (`9.6 MiB`, Linux x86-64, `nproc=16`, load avg `11.
 | `ctx_search` CJK `路由` (multi-doc DB) | 15 | `1.75 / 1.96 ms` | `2.91 ms` | `1.66x` |
 | `ctx_index` (`~89 KiB`, unique) | 7 | `11.88 / 13.75 ms` | `6.22 ms` | `0.52x` |
 
-Cold hooks hit the Linux `fork+execve` floor (`~1.0-1.2 ms`). `ctx_index` lags C `node:sqlite` because `pkg/bsqlite` lacks `tokenize='trigram'`, so `agy-blood` maintains `chunk_trigrams` in pure Blood.
-
 ## How agy-blood compares
 
 | Dimension | `agy-blood` (`0.2.0`) | Node `agy-dart` v1.22.13 | Antigravity without plugin |
 | --- | --- | --- | --- |
 | Runtime dependency | None (`9.7 MiB` binary) | Node.js runtime | None |
-| Custom C FFI | None (`pkg/diff` allowlist) | `node:sqlite` C binding | Not applicable |
+| Custom C FFI | None | `node:sqlite` C binding | Not applicable |
 | Database path | `~/.agy-blood/context.db` | `~/.agy-dart/context.db` | None |
-| Formal verification | `4` TLA+ specs (`EXIT=0`), `5` mutants (`EXIT=12`) | None | Not applicable |
+| Formal verification | TLA+ models and property tests | None | Not applicable |
 | Desktop UI / Watchdog | Omitted | Included | None |
 
 Read the full breakdown and when not to use `agy-blood` in [How agy-blood compares](docs/comparison.md).
@@ -128,7 +126,7 @@ Read the full breakdown and when not to use `agy-blood` in [How agy-blood compar
 - [CLI, MCP, and configuration reference](docs/cli-and-mcp.md): All `12` MCP tools, `5` hooks, CLI commands, and environment variables.
 - [How agy-blood compares](docs/comparison.md): Tradeoffs against Node `agy-dart`, full benchmark tables, and when not to use `agy-blood`.
 - [Frequently asked questions](docs/faq.md): Concise answers on dependencies, isolation, rollback, benchmarks, and formal proofs.
-- [Architecture and design](docs/architecture.md): 3-package DAG (`3,665` non-test LOC), pure-Blood BM25 + batched trigrams, SIMD search, and TLA+ invariants.
+- [Architecture and design](docs/architecture.md): 3-package DAG, pure-Blood BM25 + batched trigrams, SIMD search, and TLA+ invariants.
 - [Operations guide](docs/operations.md): Staged install, `--tool-loading` switching, rollback, audits, WAL checks, and test suites.
 - [Contributing](CONTRIBUTING.md), [Security](SECURITY.md), [CITATION.cff](CITATION.cff), and [codemeta.json](codemeta.json).
 
