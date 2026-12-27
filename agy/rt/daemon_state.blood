@@ -396,8 +396,12 @@ pub fn DaemonState.dispatch_tool(
         return mcp.Tool.Result.text(run_batch_search_cached(ws, qs, ju64(r, "maxChars"), st.cfg.secret_redaction, mut st.file_text_cache, mut st.walk_lru, now_ms()))
     }
     if name == "run_checks" {
-        let ws = match try { Workspace.open(cwd)? } { .Ok(w) => w, .Err(_) => return mcp.Tool.Result.error("failed to resolve workspace: $cwd") }
-        let (txt, ok) = run_checks(ws, parse_check_cmds(r), ju64(r, "concurrency"), ju64(r, "timeoutSec"), jstr(r, "outputMode"), ju64(r, "maxChars"), st.cfg.secret_redaction)
+        let ws = match try { Workspace.open(cwd.clone())? } { .Ok(w) => w, .Err(_) => return mcp.Tool.Result.error("failed to resolve workspace: $cwd") }
+        let outcome = run_checks_detailed(ws, parse_check_cmds(r), ju64(r, "concurrency"), ju64(r, "timeoutSec"), jstr(r, "outputMode"), ju64(r, "maxChars"), st.cfg.secret_redaction)
+        let (txt, ok, jobs) = finalize_checks_in_store(mut st.store, cwd, sid, outcome, st.cfg.async_trigram_index)
+        let indexed = !jobs.is_empty() || txt.contains("[run_checks indexed ")
+        if !jobs.is_empty() { st.enqueue_trigrams(move jobs) }
+        if indexed { st.invalidate_hot_chunks() }
         return tool_res(txt, ok)
     }
     if name == "ctx_index" {

@@ -2,7 +2,7 @@
 namespace agy_rt
 
 pub enum SlowWorkItem {
-    RunChecks { job_id: u64, cwd: str, commands: Vec<CheckCommand>, concurrency: u64, timeout_sec: u64, output_mode: str, max_chars: u64, redact: bool },
+    RunChecks { job_id: u64, cwd: str, session_id: str, commands: Vec<CheckCommand>, concurrency: u64, timeout_sec: u64, output_mode: str, max_chars: u64, redact: bool },
     CtxExecute { job_id: u64, req: ExecRequest, child_env: Vec<str> },
     CtxBatch { job_id: u64, commands: Vec<str>, queries: Vec<str>, cwd: str, session_id: str, child_env: Vec<str>, redact: bool },
     ApplyVerify { job_id: u64, ws_root: str, edit_summary: str, edit_ok: bool, verify_cmd: str, verify_timeout_sec: u64, max_verify_chars: u64, redact: bool },
@@ -10,6 +10,7 @@ pub enum SlowWorkItem {
 
 pub enum SlowWorkResult {
     Direct { job_id: u64, text: str, ok: bool },
+    ChecksDone { job_id: u64, cwd: str, session_id: str, outcome: ChecksOutcome },
     ExecDone { job_id: u64, req: ExecRequest, raw: ExecRawOutcome },
     BatchDone { job_id: u64, queries: Vec<str>, cwd: str, session_id: str, raw: BatchRawOutcome },
 }
@@ -34,7 +35,7 @@ pub fn try_prepare_slow_tool(
     let rs = jstr(r, "sessionId"); let sid = if !rs.is_empty() { rs } else if !eff_sid.is_empty() { eff_sid.clone() } else { "default" }
     if name == "run_checks" {
         let ws = match try { Workspace.open(cwd)? } { .Ok(w) => w, .Err(_) => return .Some(.Err(mcp.Tool.Result.error("failed to resolve workspace: $cwd"))) }
-        return .Some(.Ok(.RunChecks { job_id, cwd: ws.root, commands: parse_check_cmds(r), concurrency: ju64(r, "concurrency"), timeout_sec: ju64(r, "timeoutSec"), output_mode: jstr(r, "outputMode"), max_chars: ju64(r, "maxChars"), redact: st.cfg.secret_redaction }))
+        return .Some(.Ok(.RunChecks { job_id, cwd: ws.root, session_id: sid, commands: parse_check_cmds(r), concurrency: ju64(r, "concurrency"), timeout_sec: ju64(r, "timeoutSec"), output_mode: jstr(r, "outputMode"), max_chars: ju64(r, "maxChars"), redact: st.cfg.secret_redaction }))
     }
     if name == "ctx_execute" {
         let rt = ju64(r, "timeoutSec"); let to = if rt > 0u64 { rt } else { st.cfg.exec_timeout_ms / 1000u64 }
@@ -57,9 +58,9 @@ pub fn try_prepare_slow_tool(
 
 pub fn execute_slow_item(move item: SlowWorkItem) -> SlowWorkResult needs { std.sys.Fs, std.sys.Process } {
     match move item {
-        .RunChecks { job_id, cwd, commands, concurrency, timeout_sec, output_mode, max_chars, redact } => {
-            let (t, ok) = run_checks(Workspace { root: cwd, ignore: agy_core.IgnoreSet.empty() }, commands, concurrency, timeout_sec, output_mode, max_chars, redact)
-            .Direct { job_id, text: t, ok }
+        .RunChecks { job_id, cwd, session_id, commands, concurrency, timeout_sec, output_mode, max_chars, redact } => {
+            let outcome = run_checks_detailed(Workspace { root: cwd.clone(), ignore: agy_core.IgnoreSet.empty() }, commands, concurrency, timeout_sec, output_mode, max_chars, redact)
+            .ChecksDone { job_id, cwd, session_id, outcome }
         }
         .CtxExecute { job_id, req, child_env } => .ExecDone { job_id, req: req.clone(), raw: run_exec_subprocess(req, child_env) },
         .CtxBatch { job_id, commands, queries, cwd, session_id, child_env, redact } => .BatchDone { job_id, queries, cwd: cwd.clone(), session_id, raw: run_batch_subprocess(commands, cwd, child_env, redact) },
@@ -73,6 +74,13 @@ pub fn execute_slow_item(move item: SlowWorkItem) -> SlowWorkResult needs { std.
 pub fn finalize_slow_result(mut st: DaemonState, move res: SlowWorkResult) -> (u64, mcp.Tool.Result) needs { std.sys.Fs, std.sys.Clock } {
     match move res {
         .Direct { job_id, text, ok } => (job_id, tool_res(text, ok)),
+        .ChecksDone { job_id, cwd, session_id, outcome } => {
+            let (t, ok, jobs) = finalize_checks_in_store(mut st.store, cwd, session_id, outcome, st.cfg.async_trigram_index)
+            let indexed = !jobs.is_empty() || t.contains("[run_checks indexed ")
+            if !jobs.is_empty() { st.enqueue_trigrams(move jobs) }
+            if indexed { st.invalidate_hot_chunks() }
+            (job_id, tool_res(t, ok))
+        }
         .ExecDone { job_id, req, raw } => {
             let (t, ok, jobs) = finalize_exec_in_store(mut st.store, req, raw, st.cfg.async_trigram_index)
             if !jobs.is_empty() { st.enqueue_trigrams(move jobs) }

@@ -12,6 +12,24 @@ test "manifests parse as valid JSON and hooks escape quotes" {
     assert cs.get("url") is .Some(cu) && cu.as_str() == .Some("http://127.0.0.1:47891/mcp/context")
     assert fs.get("command") is .None
     assert cs.get("command") is .None
+    let .Some(ct) = cs.get("tools") else { assert false; return }
+    assert ct.get("ctx_execute") is .Some(ce) && ce.get("eager") is .Some(eb) && eb.as_bool() == .Some(true)
+    assert ct.get("ctx_search") is .Some(cse) && cse.get("eager") is .Some(sb) && sb.as_bool() == .Some(true)
+    assert ct.get("ctx_purge") is .None
+
+    let ml_doc = std.json.Doc.parse(render_mcp_config_json("lazy", "http://127.0.0.1:47891"))?
+    let .Some(l_srvs) = ml_doc.root().get("mcpServers") else { assert false; return }
+    assert l_srvs.get("fast") is .Some(lfs) && lfs.get("tools") is .None
+    assert l_srvs.get("context") is .Some(lcs) && lcs.get("tools") is .None
+
+    let me_doc = std.json.Doc.parse(render_mcp_config_json("eager", "http://127.0.0.1:47891"))?
+    let .Some(e_srvs) = me_doc.root().get("mcpServers") else { assert false; return }
+    let .Some(ecs) = e_srvs.get("context") else { assert false; return }
+    let .Some(ect) = ecs.get("tools") else { assert false; return }
+    let all_ctx: [str; 8] = ["ctx_batch","ctx_doctor","ctx_execute","ctx_index","ctx_purge","ctx_resume","ctx_search","ctx_stats"]
+    for i in 0..8u64 {
+        assert ect.get(all_ctx[i]) is .Some(ti) && ti.get("eager") is .Some(eb) && eb.as_bool() == .Some(true)
+    }
 
     let h_raw = render_hooks_json()
     let h_doc = std.json.Doc.parse(h_raw)?

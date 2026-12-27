@@ -188,8 +188,24 @@ pub fn line_window_bytes(content: str, start_line: u64, end_line: u64) -> Result
     .Ok((lo_byte, hi_byte))
 }
 
-pub fn run_checks(ws: Workspace, commands: [CheckCommand], concurrency: u64, default_timeout_sec: u64, output_mode: str, max_chars: u64, redact: bool) -> (str, bool) needs { std.sys.Fs, std.sys.Process } {
-    if commands.is_empty() { return ("No commands provided.\n", false) }
+pub struct CheckOverflow {
+    pub label: str,
+    pub command: str,
+    pub rule: str,
+    pub exit_code: i64,
+    pub raw_bytes: u64,
+    pub returned_bytes: u64,
+    pub content: str,
+}
+
+pub struct ChecksOutcome {
+    pub text: str,
+    pub ok: bool,
+    pub overflows: Vec<CheckOverflow>,
+}
+
+pub fn run_checks_detailed(ws: Workspace, commands: [CheckCommand], concurrency: u64, default_timeout_sec: u64, output_mode: str, max_chars: u64, redact: bool) -> ChecksOutcome needs { std.sys.Fs, std.sys.Process } {
+    if commands.is_empty() { return ChecksOutcome { text: "No commands provided.\n", ok: false, overflows: [] } }
     let count = if commands.len() > 12u64 { 12u64 } else { commands.len() }
     let width = if concurrency == 0u64 { 4u64 } else if concurrency > 8u64 { 8u64 } else { concurrency }
     let def_to = if default_timeout_sec == 0u64 { 60u64 } else if default_timeout_sec > 170u64 { 170u64 } else { default_timeout_sec }
@@ -212,9 +228,10 @@ pub fn run_checks(ws: Workspace, commands: [CheckCommand], concurrency: u64, def
         pre_err.push(.None); bidx.push(.Some(cmds.len())); cmds.push(c)
     }
     let outputs: Vec<std.sys.Output> = if cmds.is_empty() { [] } else {
-        match try { std.sys.run_batch(cmds, width)? } { .Ok(outs) => outs, .Err(_) => return ("ERROR: failed to execute check batch\n", false) }
+        match try { std.sys.run_batch(cmds, width)? } { .Ok(outs) => outs, .Err(_) => return ChecksOutcome { text: "ERROR: failed to execute check batch\n", ok: false, overflows: [] } }
     }
     let sections: Vec<str> = []
+    let overflows: Vec<CheckOverflow> = []
     for i in 0..count {
         let sec = if pre_err[i] is .Some(m) { "### ${labels[i]} [ERROR]\n$m\n" }
             else if bidx[i] is .Some(bi) && bi < outputs.len() {
@@ -222,11 +239,43 @@ pub fn run_checks(ws: Workspace, commands: [CheckCommand], concurrency: u64, def
                 if code != 0i64 || o.timed_out { all_ok = false }
                 let tag = if o.timed_out { "TIMEOUT" } else if code == 0i64 { "PASS" } else { "FAIL exit=$code" }
                 let comb = if o.stderr.is_empty() { o.stdout } else { "${o.stdout}\n${o.stderr}" }
-                let clean = agy_core.strip_ansi_and_progress(comb)
-                let body = if output_mode == "full" { clean } else { agy_core.filter_cli_output("cargo-test", clean, code, 2400u64) }
+                let rule = agy_core.match_filter_rule(commands[i].command) ?? "cargo-test"
+                let clean = agy_core.redact_secrets(agy_core.strip_ansi_and_progress(comb), redact).text
+                let body = if output_mode == "full" { clean.clone() } else { agy_core.filter_cli_output(rule, clean, code, 2400u64) }
+                let spill = if output_mode != "full" && clean.len() > body.len() && clean.len() > 2400u64 { clean.clone() } else { "" }
+                overflows.push(CheckOverflow { label: labels[i].clone(), command: commands[i].command.clone(), rule, exit_code: code, raw_bytes: clean.len(), returned_bytes: body.len(), content: spill })
                 "### ${labels[i]} [$tag]\n$body\n"
             } else { all_ok = false; "### ${labels[i]} [ERROR]\nmissing check output\n" }
         sections.push(sec)
     }
-    (agy_core.redact_secrets(agy_core.render_water_filled(sections, max_chars), redact).text, all_ok)
+    ChecksOutcome { text: agy_core.render_water_filled(sections, max_chars), ok: all_ok, overflows }
+}
+
+pub fn run_checks(ws: Workspace, commands: [CheckCommand], concurrency: u64, default_timeout_sec: u64, output_mode: str, max_chars: u64, redact: bool) -> (str, bool) needs { std.sys.Fs, std.sys.Process } {
+    let res = run_checks_detailed(ws, commands, concurrency, default_timeout_sec, output_mode, max_chars, redact)
+    (res.text, res.ok)
+}
+
+pub fn finalize_checks_in_store(mut store: Store, cwd: str, session_id: str, outcome: ChecksOutcome, async_trigrams: bool) -> (str, bool, Vec<TrigramJob>) needs { std.sys.Fs, std.sys.Clock } {
+    let jobs: Vec<TrigramJob> = []
+    let hints = std.bytes.Bytes.new()
+    for ov in outcome.overflows {
+        let src_id = ""
+        if !ov.content.is_empty() {
+            let ireq = IndexRequest { session_id: session_id.clone(), worktree: cwd.clone(), agent: "antigravity", kind: "run_checks", label: "${ov.label}: ${ov.command}", content: ov.content.clone() }
+            if async_trigrams {
+                if (try { store.index_content_fast(ireq)? }) is .Ok((ir, j)) {
+                    src_id = ir.source_id
+                    for jj in j { jobs.push(jj.clone()) }
+                }
+            } else if (try { store.index_content(ireq)? }) is .Ok(ir) { src_id = ir.source_id }
+        }
+        let _ = try { store.record_event(EventRecord { session_id: session_id.clone(), worktree: cwd.clone(), kind: "run_checks", tool: ov.rule.clone(), key: ov.label.clone(), ok: ov.exit_code == 0i64, exit_code: ov.exit_code, bytes: ov.raw_bytes.to_i64(), body: "", sandbox_bytes: ov.raw_bytes.to_i64(), returned_bytes: ov.returned_bytes.to_i64(), source_id: src_id.clone() })? }
+        if !src_id.is_empty() {
+            hints.push_str("\n[run_checks indexed ${ov.label} as $src_id (${ov.raw_bytes}B -> ${ov.returned_bytes}B); query via ctx_search]")
+        }
+    }
+    let htxt = hints.into_str_lossy()
+    let fin = if htxt.is_empty() { outcome.text } else { agy_core.truncate_utf8_bytes("${outcome.text}$htxt\n", agy_core.MAX_INLINE_BYTES) }
+    (fin, outcome.ok, jobs)
 }

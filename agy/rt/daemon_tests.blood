@@ -92,7 +92,7 @@ test "latency p95/max, per-session LS isolation, and slow worker execute/finaliz
         st.keepalive_sessions.insert("conv-b", kb)
         assert !st.render_keepalive_json().contains("tok-a") && !st.render_keepalive_json().contains("tok-b")
 
-        let rc_item = SlowWorkItem.RunChecks { job_id: 1u64, cwd: root.clone(), commands: [CheckCommand { name: "echo", command: "echo SLOW_UNIT_OK" }], concurrency: 1u64, timeout_sec: 10u64, output_mode: "compact", max_chars: 4000u64, redact: true }
+        let rc_item = SlowWorkItem.RunChecks { job_id: 1u64, cwd: root.clone(), session_id: "s1", commands: [CheckCommand { name: "echo", command: "echo SLOW_UNIT_OK" }], concurrency: 1u64, timeout_sec: 10u64, output_mode: "compact", max_chars: 4000u64, redact: true }
         let (j1, r1) = finalize_slow_result(mut st, execute_slow_item(move rc_item))
         assert j1 == 1u64 && std.text.show(r1).contains("SLOW_UNIT_OK")
 
@@ -103,5 +103,38 @@ test "latency p95/max, per-session LS isolation, and slow worker execute/finaliz
         let bt_item = SlowWorkItem.CtxBatch { job_id: 3u64, commands: ["echo BATCH_UNIT_OK"], queries: ["BATCH_UNIT_OK"], cwd: root.clone(), session_id: "s1", child_env: ["PATH=/usr/bin:/bin"], redact: true }
         let (j3, r3) = finalize_slow_result(mut st, execute_slow_item(move bt_item))
         assert j3 == 3u64 && std.text.show(r3).contains("BATCH_UNIT_OK")
+    }
+}
+
+test "run_checks compresses overflow, indexes to FTS5, records event, and honors full mode" {
+    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        let td = std.r#test.TempDir.with_prefix("agy-daemon-rc-ovf")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = td.path()
+        let db_path = std.path.join(root, "ovf.db")
+        let st = DaemonState.open(agy_core.Config.default(), db_path, root, root)?
+        defer DaemonState.close(move st)
+
+        let gen = r#"python3 -c 'print("\n".join("UNIQUE_SPILL_TOKEN_987654 line padding padding padding" if i==75 else f"test line number {i} padding padding padding padding" for i in range(1,151))); print("error: final failure anchor"); raise SystemExit(1)'"#
+        let ws = Workspace.open(root)?
+        let out_c = run_checks_detailed(ws.clone(), [CheckCommand { name: "big", command: gen.clone() }], 1u64, 15u64, "compact", 4000u64, true)
+        let (ctxt, cok, jobs_c) = finalize_checks_in_store(mut st.store, root, "s-ovf", out_c, st.cfg.async_trigram_index)
+        if !jobs_c.is_empty() { st.enqueue_trigrams(move jobs_c) }
+        assert !cok
+        assert ctxt.contains("[run_checks indexed big as src_") && ctxt.contains("query via ctx_search")
+        assert ctxt.contains("final failure anchor")
+
+        let sr = st.dispatch_tool("ctx_search", "{\"queries\":[\"UNIQUE_SPILL_TOKEN_987654\"]}", root, "s-ovf")
+        assert std.text.show(sr).contains("UNIQUE_SPILL_TOKEN_987654")
+
+        let evs = st.store.db.query_params("SELECT sandbox_bytes, returned_bytes FROM events WHERE kind='run_checks' ORDER BY seq DESC LIMIT 1", [])?
+        assert evs.len() == 1u64
+        let sb = cell_i64(evs, 0u64, 0u64)
+        let rb = cell_i64(evs, 0u64, 1u64)
+        assert sb > rb && rb > 0i64
+
+        let out_f = run_checks_detailed(ws, [CheckCommand { name: "bigfull", command: gen }], 1u64, 15u64, "full", 8800u64, true)
+        let (ftxt, _, _) = finalize_checks_in_store(mut st.store, root, "s-full", out_f, st.cfg.async_trigram_index)
+        assert !ftxt.contains("[run_checks indexed bigfull")
     }
 }

@@ -167,13 +167,13 @@ pub fn render_plugin_json() -> str {
 pub fn render_mcp_config_json(tool_loading: str, daemon_url: str) -> str {
     let mode = agy_core.ascii_lower(tool_loading.trim())
     let fast_tools = if mode == "lazy" { "" } else { ",\"tools\":{\"apply_edits\":{\"eager\":true},\"batch_search\":{\"eager\":true},\"read_slices\":{\"eager\":true},\"run_checks\":{\"eager\":true}}" }
-    let ctx_tools = if mode == "eager" { ",\"tools\":{\"ctx_batch\":{\"eager\":true},\"ctx_doctor\":{\"eager\":true},\"ctx_execute\":{\"eager\":true},\"ctx_index\":{\"eager\":true},\"ctx_purge\":{\"eager\":true},\"ctx_resume\":{\"eager\":true},\"ctx_search\":{\"eager\":true},\"ctx_stats\":{\"eager\":true}}" } else { "" }
+    let ctx_tools = if mode == "eager" { ",\"tools\":{\"ctx_batch\":{\"eager\":true},\"ctx_doctor\":{\"eager\":true},\"ctx_execute\":{\"eager\":true},\"ctx_index\":{\"eager\":true},\"ctx_purge\":{\"eager\":true},\"ctx_resume\":{\"eager\":true},\"ctx_search\":{\"eager\":true},\"ctx_stats\":{\"eager\":true}}" } else if mode == "lazy" { "" } else { ",\"tools\":{\"ctx_execute\":{\"eager\":true},\"ctx_search\":{\"eager\":true}}" }
     let base = daemon_url.trim()
     let b = if base.is_empty() { "http://127.0.0.1:47891" } else if base.ends_with("/") { let v: view str = base[0..(base.len() - 1u64)]; v.to_owned() } else { base }
     "{\"mcpServers\":{\"fast\":{\"url\":\"$b/mcp/fast\"$fast_tools},\"context\":{\"url\":\"$b/mcp/context\",\"timeoutSeconds\":310$ctx_tools}}}\n"
 }
 
-priv fn hc(sub: str) -> str { "sh -c 'exec \"$${PLUGIN_ROOT:-$$HOME/.gemini/config/plugins/agy-blood}/bin/agy-blood\" hook $sub'" }
+priv fn hc(sub: str) -> str { "exec \"$${PLUGIN_ROOT:-$$HOME/.gemini/config/plugins/agy-blood}/bin/agy-blood\" hook $sub" }
 
 pub fn render_hooks_json() -> str {
     let out = std.bytes.Bytes.new()
