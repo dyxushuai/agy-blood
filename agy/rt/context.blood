@@ -349,9 +349,10 @@ pub fn audit_cache(home: str, explicit_path: str, cfg: agy_core.Config) -> str n
     let tx = if !explicit_path.trim().is_empty() { explicit_path.trim() } else { discover_newest_transcript(home) }
     if tx.is_empty() { return "## KV-Cache Audit\nNo transcript.jsonl found.\n" }
     let .Some(txt) = read_text_opt(tx) else { return "## KV-Cache Audit\nUnable to read $tx\n" }
-    let m = agy_core.analyze_transcript_jsonl(txt)
-    let p = if m.last_context_tokens >= cfg.critical_tokens { "critical" } else if m.last_context_tokens >= cfg.warn_tokens { "warn" } else { "ok" }
-    "Source: $tx\n${agy_core.format_cache_summary_md(m)}- Window budget: ${m.last_context_tokens}/${cfg.window_tokens} tokens (status=$p, warn=${cfg.warn_tokens}, critical=${cfg.critical_tokens})\n"
+    let (m, _, tx_model, _) = agy_core.analyze_transcript_delta(agy_core.CacheMetrics {}, agy_core.DoomLoopState {}, "", txt)
+    let (win_tok, warn_tok, crit_tok) = agy_core.resolve_cache_watch_thresholds(tx_model, cfg)
+    let p = if m.last_context_tokens >= crit_tok { "critical" } else if m.last_context_tokens >= warn_tok { "warn" } else { "ok" }
+    "Source: $tx\n${agy_core.format_cache_summary_md(m)}- Window budget: ${m.last_context_tokens}/$win_tok tokens (status=$p, warn=$warn_tok, critical=$crit_tok)\n"
 }
 
 priv fn read_tail_256k(path: str) -> Option<str> needs { std.sys.Fs } {

@@ -35,6 +35,9 @@ test "model_profile and keepalive_guards" {
     assert !k3 && u3
     let (k4, u4) = classify_pre_invocation_keepalive("new task", "commit", "", false, -1i64)
     assert !k4 && u4
+    assert resolve_cache_watch_thresholds("gemini-4-neon-high", cfg) == (512000u64, 332800u64, 409600u64)
+    assert resolve_cache_watch_thresholds("claude-sonnet-4-1m", cfg) == (1000000u64, 650000u64, 800000u64)
+    assert resolve_cache_watch_thresholds("", cfg) == (200000u64, 130000u64, 160000u64)
     assert evaluate_keepalive(KeepaliveInput { enabled: false, manual: true, last_context_tokens: 0u64, ..base.clone() }, cfg, 1000i64) is .Fire { .. }
 }
 

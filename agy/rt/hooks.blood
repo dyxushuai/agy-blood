@@ -369,15 +369,19 @@ pub fn handle_pre_invocation(mut st: DaemonState, raw_stdin: str, env_root: str,
         }
     }
     if !st.cfg.post_compact_auto_inject || tx_tail.is_empty() { return "{}" }
-    let metrics = agy_core.analyze_transcript_jsonl(tx_tail)
+    let (metrics, _, tx_model, _) = agy_core.analyze_transcript_delta(agy_core.CacheMetrics {}, agy_core.DoomLoopState {}, "", tx_tail)
     let has_compact = metrics.compactions > 0u64 && !metrics.last_compaction_id.is_empty()
-    let watch = if st.cfg.cache_watch && metrics.last_context_tokens >= st.cfg.critical_tokens { "critical" } else if st.cfg.cache_watch && metrics.last_context_tokens >= st.cfg.warn_tokens { "warn" } else { "" }
+    let eff_model = if !tx_model.is_empty() { tx_model } else {
+        match st.transcript_cursors.get_view(direct_conv) { .Some(c) => c.model_id.clone(), .None => "" }
+    }
+    let (win_tok, warn_tok, crit_tok) = agy_core.resolve_cache_watch_thresholds(eff_model, st.cfg)
+    let watch = if st.cfg.cache_watch && metrics.last_context_tokens >= crit_tok { "critical" } else if st.cfg.cache_watch && metrics.last_context_tokens >= warn_tok { "warn" } else { "" }
     if !has_compact && watch.is_empty() { return "{}" }
     // FORMAL FIX #2: atomic transaction_immediate CAS prevents concurrent double-emit.
     if !has_compact {
         let won = (try { st.store.cas_meta("cache_watch_$watch:$direct_conv", "1")? }) is .Ok(true)
         if !won { return "{}" }
-        return agy_core.encode_pre_invocation_anchor("[agy-blood cache-watch] Context at ${metrics.last_context_tokens}/${st.cfg.window_tokens} tokens ($watch). Consider /compact soon.")
+        return agy_core.encode_pre_invocation_anchor("[agy-blood cache-watch] Context at ${metrics.last_context_tokens}/$win_tok tokens ($watch). Consider /compact soon.")
     }
     let won = (try { st.store.cas_meta("compact_anchor_injected:$direct_conv", metrics.last_compaction_id)? }) is .Ok(true)
     if !won { return "{}" }

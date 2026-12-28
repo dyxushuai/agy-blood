@@ -256,30 +256,78 @@ pub fn filter_cli_output(rule_id: str, raw: str, exit_code: i64, max_bytes: u64)
     let lines = clean.lines()
     let out = std.bytes.Bytes.new()
     if rule_id == "git-diff" {
-        let files = 0u64; let added = 0u64; let removed = 0u64; let preview = std.bytes.Bytes.new()
-        for l in lines {
-            if l.starts_with("diff --git ") { files += 1u64; if preview.len() + l.len() + 1u64 <= max_bytes / 2u64 { preview.push_str("$l\n") } }
+        let files = 0u64; let added = 0u64; let removed = 0u64
+        let hdr_idxs: Vec<u64> = []
+        for i in 0..lines.len() {
+            let l = lines[i]
+            if l.starts_with("diff --git ") { files += 1u64; hdr_idxs.push(i) }
             else if l.starts_with("+") && !l.starts_with("+++") { added += 1u64 }
             else if l.starts_with("-") && !l.starts_with("---") { removed += 1u64 }
-            else if l.starts_with("@@ ") && preview.len() + l.len() + 1u64 <= max_bytes / 2u64 { preview.push_str("$l\n") }
         }
-        out.push_str("[git-diff summary: $files files, +$added -$removed lines]\n"); out.push_bytes(preview)
+        out.push_str("[git-diff summary: $files files, +$added -$removed lines]\n")
+        if files > 1u64 {
+            out.push_str("Files:\n")
+            let fbud = out.len() + max_bytes / 4u64
+            let shown = 0u64
+            for hi in hdr_idxs {
+                let hl = lines[hi]
+                if out.len() + hl.len() + 1u64 > fbud {
+                    out.push_str("... (+${hdr_idxs.len() - shown} more files)\n")
+                    break
+                }
+                out.push_str("$hl\n")
+                shown += 1u64
+            }
+        }
+        let body_bud = if max_bytes > 96u64 { max_bytes - 96u64 } else { max_bytes }
+        let truncated = false
+        for i in 0..lines.len() {
+            let l = lines[i]
+            if out.len() + l.len() + 1u64 > body_bud { truncated = true; break }
+            out.push_str("$l\n")
+        }
+        if truncated {
+            out.push_str("... [diff truncated; use ctx_search with sourceId for remaining hunks]\n")
+        }
         return truncate_utf8_bytes(out.into_str_lossy(), max_bytes)
     }
     if rule_id.starts_with("cargo-") || rule_id.starts_with("blood-") || rule_id.starts_with("test-") || rule_id == "go-test" || rule_id.starts_with("pkg-") {
-        let anchors: Vec<str> = []
-        for l in lines {
-            if !l.trim().is_empty() && (is_failure_anchor(l) || l.contains("passed") || l.contains("test result:") || l.contains("Ran ")) {
-                anchors.push(l.clone())
+        let n = lines.len()
+        let kept: Vec<bool> = Vec.with_capacity(n)
+        for _ in 0..n { kept.push(false) }
+        for i in 0..n {
+            let l = lines[i]
+            let lt = l.trim()
+            if !lt.is_empty() && is_failure_anchor(l) {
+                let lo = if i > 0u64 { i - 1u64 } else { 0u64 }
+                let hi = if i + 6u64 < n { i + 6u64 } else { n }
+                for j in lo..hi { kept[j] = true }
+            } else if l.contains("passed") || l.contains("test result:") || l.contains("Ran ") || lt == "failures:" {
+                kept[i] = true
             }
         }
-        out.push_str("[filtered exit=$exit_code, ${lines.len()} lines, ${anchors.len()} key lines]\n")
+        let kept_cnt = 0u64
+        for i in 0..n { if kept[i] { kept_cnt += 1u64 } }
+        out.push_str("[filtered exit=$exit_code, $n lines, $kept_cnt key lines]\n")
         let bud = if max_bytes > 200u64 { max_bytes - 160u64 } else { max_bytes }
-        for a in anchors { if out.len() + a.len() + 1u64 > bud { break }; out.push_str("$a\n") }
+        let last_emitted = 0u64; let any_emitted = false
+        for i in 0..n {
+            if !kept[i] { continue }
+            if any_emitted && i > last_emitted + 1u64 {
+                if out.len() + 4u64 > bud { break }
+                out.push_str("...\n")
+            }
+            let ln = lines[i]
+            if out.len() + ln.len() + 1u64 > bud { break }
+            out.push_str("$ln\n")
+            last_emitted = i; any_emitted = true
+        }
         if out.len() + 64u64 < max_bytes {
-            out.push_str("--- tail ---\n")
-            let ts = if lines.len() > 25u64 { lines.len() - 25u64 } else { 0u64 }
-            for i in ts..lines.len() { if out.len() + lines[i].len() + 1u64 > max_bytes { break }; out.push_str("${lines[i]}\n") }
+            let ts = if n > 25u64 { n - 25u64 } else { 0u64 }
+            if !any_emitted || last_emitted + 1u64 < ts {
+                out.push_str("--- tail ---\n")
+                for i in ts..n { if out.len() + lines[i].len() + 1u64 > max_bytes { break }; out.push_str("${lines[i]}\n") }
+            }
         }
         return truncate_utf8_bytes(out.into_str_lossy(), max_bytes)
     }

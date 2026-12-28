@@ -33,6 +33,18 @@ pub fn resolve_model_profile(model_name: str) -> ModelCacheProfile {
     ModelCacheProfile { id: "default-200k", window_tokens: 200000u64, ttl_sec: 300u64, min_turn_delta: 0u64, roi_min_tokens: 4000u64 }
 }
 
+/// Scales default `(window, warn, critical)` thresholds (`65%`/`80%`) by detected model profile.
+/// Explicit non-default `cfg.window_tokens` overrides are preserved as-is.
+pub fn resolve_cache_watch_thresholds(model_id: str, cfg: Config) -> (u64, u64, u64) {
+    let mid = model_id.trim()
+    if mid.is_empty() || cfg.window_tokens != 200000u64 {
+        return (cfg.window_tokens, cfg.warn_tokens, cfg.critical_tokens)
+    }
+    let prof = resolve_model_profile(mid)
+    let w = prof.window_tokens
+    (w, (w * 65u64) / 100u64, (w * 80u64) / 100u64)
+}
+
 pub struct KeepaliveInput {
     pub enabled: bool = false,
     pub manual: bool = false,

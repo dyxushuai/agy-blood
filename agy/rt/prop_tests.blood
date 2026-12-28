@@ -229,6 +229,14 @@ test "dogfood regressions: sliding tail, checkpoint classifier, repo_cache, wal,
         assert handle_pre_invocation(mut st, cw_req, "", "", "df-cw").contains("cache-watch")
         assert handle_pre_invocation(mut st, cw_req, "", "", "df-cw") == "{}"
 
+        // 2b. cache_watch scales by model profile (gemini-4-neon uses 512k window)
+        let tx_g4 = std.path.join(root, "g4.jsonl")
+        let g4_req = "{\"conversationId\":\"df-g4\",\"cwd\":\"$root\",\"transcriptPath\":\"$tx_g4\"}"
+        std.sys.write_text(tx_g4, "{\"step_index\":21,\"type\":\"PLANNER_RESPONSE\",\"model\":\"gemini-4-neon\",\"input_tokens\":2000,\"cache_read_tokens\":178000}\n")?
+        assert handle_pre_invocation(mut st, g4_req, "", "", "df-g4") == "{}"
+        std.sys.write_text(tx_g4, "{\"step_index\":22,\"type\":\"PLANNER_RESPONSE\",\"model\":\"gemini-4-neon\",\"input_tokens\":2000,\"cache_read_tokens\":348000}\n")?
+        assert handle_pre_invocation(mut st, g4_req, "", "", "df-g4").contains("350000/512000")
+
         // 3. PostToolUse newline stripping + avoiding false positives on echo "CHECK" / ls
         assert handle_post_tool_use(mut st, "{\"conversationId\":\"df1\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"echo hi\\nblood test --trials 1\"}},\"toolResult\":\"ok exit=0\"}", "", "", "df1") == "{}"
         assert handle_post_tool_use(mut st, "{\"conversationId\":\"df1\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"echo === EMBED CHECK === && ls -la\"}},\"toolResult\":\"FAIL\"}", "", "", "df1") == "{}"
