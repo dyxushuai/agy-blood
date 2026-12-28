@@ -109,16 +109,43 @@ pub fn probe_conversation_live(conv_id: str, ls_addr: str, csrf_token: str) -> O
     .Some((is_running, is_archived, is_sub))
 }
 
-pub fn send_keepalive_ping(conv_id: str, message: str) -> Result<(), str> needs { std.sys.Process } {
+priv fn resolve_agy_bin(home: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    if std.sys.Env.var("ANTIGRAVITY_AGENTAPI_EXE") is .Some(v) && !v.trim().is_empty() {
+        let vp = v.trim()
+        if (try { std.sys.Fs.exists(vp)? }) is .Ok(true) { return vp }
+    }
+    let cands: [str; 3] = [
+        std.path.join(home, ".local/bin/agy"),
+        "/usr/local/bin/agy",
+        "/usr/bin/agy",
+    ]
+    for i in 0..3u64 {
+        if (try { std.sys.Fs.exists(cands[i])? }) is .Ok(true) { return cands[i].clone() }
+    }
+    "agy"
+}
+
+pub fn send_keepalive_ping(conv_id: str, message: str, ls_addr: str, csrf_token: str, home: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
     if !agy_core.is_safe_conv_id(conv_id) { return .Err("invalid conversationId") }
-    let c = std.sys.command("agy")
+    let addr = ls_addr.trim(); let tok = csrf_token.trim()
+    if addr.is_empty() || tok.is_empty() { return .Err("missing ls_addr or csrf_token") }
+    if agy_core.parse_loopback_addr(addr) is .None { return .Err("non-loopback ls_addr") }
+    let c = std.sys.command(resolve_agy_bin(home))
+    std.sys.timeout(mut c, 10u64 * 1000000000u64)
     std.sys.arg(mut c, "agentapi"); std.sys.arg(mut c, "send-message"); std.sys.arg(mut c, conv_id); std.sys.arg(mut c, message)
+    let env_vec: Vec<str> = []
+    for (k, v) in std.sys.Env.vars() {
+        if k != "ANTIGRAVITY_LS_ADDRESS" && k != "ANTIGRAVITY_CSRF_TOKEN" { env_vec.push("$k=$v") }
+    }
+    env_vec.push("ANTIGRAVITY_LS_ADDRESS=$addr")
+    env_vec.push("ANTIGRAVITY_CSRF_TOKEN=$tok")
+    c.env = .Some(env_vec)
     let .Ok(res) = (try { std.sys.Process.run_status(c)? }) else { return .Err("failed to spawn agy agentapi") }
     let code = match res.status { .Code { code } => code, _ => 1u8 }
     if code == 0u8 { .Ok(()) } else { .Err(agy_core.truncate_utf8_bytes(if !res.stderr.is_empty() { res.stderr } else { res.stdout }, 200u64)) }
 }
 
-priv fn attempt_keepalive(mut st: DaemonState, conv_id: str, manual: bool, ts: i64) -> Result<str, str> needs { std.sys.Env, std.sys.Process, http.Client } {
+priv fn attempt_keepalive(mut st: DaemonState, conv_id: str, manual: bool, ts: i64) -> Result<str, str> needs { std.sys.Fs, std.sys.Env, std.sys.Process, http.Client } {
     if !agy_core.is_safe_conv_id(conv_id) { return .Err("invalid conversationId") }
     let kr = ensure_ka(mut st, conv_id)
     let ls_env = std.sys.Env.var("ANTIGRAVITY_LS_ADDRESS") ?? ""
@@ -149,7 +176,7 @@ priv fn attempt_keepalive(mut st: DaemonState, conv_id: str, manual: bool, ts: i
             .Err("skipped:$reason")
         }
         .Fire { message, .. } => {
-            match send_keepalive_ping(conv_id, message) {
+            match send_keepalive_ping(conv_id, message, ls_addr, csrf, st.home) {
                 .Ok(()) => {
                     kr.pings_used += 1u64; kr.last_sent_ms = ts; kr.pending_ack = true; kr.last_result = "sent"
                     st.metrics.keepalive_sent += 1u64
@@ -166,7 +193,7 @@ priv fn attempt_keepalive(mut st: DaemonState, conv_id: str, manual: bool, ts: i
     }
 }
 
-pub fn run_keepalive_sweep(mut st: DaemonState, ts: i64) needs { std.sys.Env, std.sys.Process, http.Client } {
+pub fn run_keepalive_sweep(mut st: DaemonState, ts: i64) needs { std.sys.Fs, std.sys.Env, std.sys.Process, http.Client } {
     st.last_keepalive_sweep_ms = ts
     let keys: Vec<str> = []
     for i in 0..st.keepalive_sessions.keys_view().len() { keys.push(st.keepalive_sessions.keys_view()[i].clone()) }
@@ -177,7 +204,7 @@ pub fn run_keepalive_sweep(mut st: DaemonState, ts: i64) needs { std.sys.Env, st
     }
 }
 
-pub fn trigger_manual_warm(mut st: DaemonState, conv_id: str, ts: i64) -> Result<str, str> needs { std.sys.Env, std.sys.Process, http.Client } {
+pub fn trigger_manual_warm(mut st: DaemonState, conv_id: str, ts: i64) -> Result<str, str> needs { std.sys.Fs, std.sys.Env, std.sys.Process, http.Client } {
     attempt_keepalive(mut st, conv_id, true, ts)
 }
 

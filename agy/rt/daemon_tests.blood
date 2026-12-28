@@ -216,3 +216,10 @@ test "batch_search parallel deep walk matches serial with gitignore and ignored 
         assert out_s.contains("l4.txt") && out_s.contains("xyz") && !out_s.contains("skip.ignored") && !out_s.contains("target/debug")
     }
 }
+
+test "send_keepalive_ping rejects missing credentials and non-loopback addresses" {
+    provide { std.sys.Host } {
+        assert send_keepalive_ping("conv-test", "ping", "", "", "/tmp") is .Err("missing ls_addr or csrf_token")
+        assert send_keepalive_ping("conv-test", "ping", "evil.com:443", "tok", "/tmp") is .Err("non-loopback ls_addr")
+    }
+}
