@@ -24,7 +24,7 @@ pub struct Config {
     pub daemon_host: str = "127.0.0.1", pub daemon_port: u64 = 47891u64, pub daemon_token: str = "",
     pub daemon_tick_ms: u64 = 500u64, pub async_trigram_index: bool = true,
     pub keepalive_enabled: bool = false, pub keepalive_ttl_sec: u64 = 300u64, pub keepalive_trigger_lead_sec: u64 = 45u64,
-    pub keepalive_min_tokens: u64 = 10000u64, pub keepalive_max_pings: u64 = 1u64, pub keepalive_cooldown_ms: u64 = 15000u64,
+    pub keepalive_min_tokens: u64 = 60000u64, pub keepalive_max_pings: u64 = 1u64, pub keepalive_cooldown_ms: u64 = 15000u64,
 }
 
 pub fn Config.default() -> Config { Config {} }

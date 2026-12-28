@@ -294,14 +294,14 @@ test "pre_invocation keeps synthetic keepalive turns silent and resets pings_use
 
         // Simulate keepalive sent + stale carried-over lastUserInput on agentapi wakeup
         let k_sent = ensure_ka(mut st, cid)
-        k_sent.pings_used = 1u64; k_sent.pending_ack = true; k_sent.last_sent_ms = now_ms()
+        k_sent.pings_used = 1u64; k_sent.pending_ack = true; k_sent.last_sent_ms = now_ms(); k_sent.idle_anchor_ms = 123456i64
         st.keepalive_sessions.insert(cid.clone(), k_sent)
         assert handle_pre_invocation(mut st, user_raw, "", "", cid) == "{}"
-        assert st.keepalive_sessions.get_view(cid) is .Some(k3) && k3.pings_used == 1u64
+        assert st.keepalive_sessions.get_view(cid) is .Some(k3) && k3.pings_used == 1u64 && k3.idle_anchor_ms == 0i64
 
         // Real new user turn resets pings_used
         let next_raw = "{\"conversationId\":\"conv-ka-silent\",\"transcriptPath\":\"/tmp/tx.jsonl\",\"lastUserInput\":\"next task\"}"
         let _ = handle_pre_invocation(mut st, next_raw, "", "", cid)
-        assert st.keepalive_sessions.get_view(cid) is .Some(k4) && k4.pings_used == 0u64 && k4.last_user_input == "next task"
+        assert st.keepalive_sessions.get_view(cid) is .Some(k4) && k4.pings_used == 0u64 && k4.last_user_input == "next task" && k4.idle_anchor_ms == 0i64
     }
 }

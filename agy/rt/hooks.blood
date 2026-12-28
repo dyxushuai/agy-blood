@@ -348,7 +348,7 @@ pub fn handle_pre_invocation(mut st: DaemonState, raw_stdin: str, env_root: str,
         let kr = ensure_ka(mut st, direct_conv)
         let ms_since = if kr.last_sent_ms > 0i64 { ts - kr.last_sent_ms } else { -1i64 }
         let (is_ka, is_genuine_user) = agy_core.classify_pre_invocation_keepalive(last_user_input, kr.last_user_input, tx_tail, kr.pending_ack, ms_since)
-        kr.is_running = true; kr.pending_ack = false
+        kr.is_running = true; kr.pending_ack = false; kr.idle_anchor_ms = 0i64
         if is_genuine_user {
             kr.pings_used = 0u64
             let trimmed_in = last_user_input.trim()

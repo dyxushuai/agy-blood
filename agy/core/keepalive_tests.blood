@@ -6,7 +6,7 @@ test "model_profile and keepalive_guards" {
     let cl = resolve_model_profile("claude-sonnet-4-1m")
     assert cl.window_tokens == 1000000u64 && cl.roi_min_tokens == 4000u64
     let cfg = Config.default()
-    let base = KeepaliveInput { enabled: true, idle_anchor_ms: 1000i64, last_context_tokens: 50000u64, model_id: "gemini-4-neon" }
+    let base = KeepaliveInput { enabled: true, idle_anchor_ms: 1000i64, last_context_tokens: 80000u64, model_id: "gemini-4-neon" }
     let now_due = 1000i64 + 270_000i64
     assert evaluate_keepalive(KeepaliveInput { is_subagent: true, ..base.clone() }, cfg, now_due) is .Skip { reason: "subagent" }
     assert evaluate_keepalive(KeepaliveInput { is_running: true, ..base.clone() }, cfg, now_due) is .Skip { reason: "active_run" }
@@ -17,7 +17,8 @@ test "model_profile and keepalive_guards" {
     assert evaluate_keepalive(KeepaliveInput { enabled: false, ..base.clone() }, cfg, now_due) is .Skip { reason: "disabled" }
     assert cfg.keepalive_max_pings == 1u64
     assert evaluate_keepalive(KeepaliveInput { pings_used: 1u64, ..base.clone() }, cfg, now_due) is .Skip { reason: "max_pings" }
-    assert evaluate_keepalive(KeepaliveInput { last_context_tokens: 8000u64, ..base.clone() }, cfg, now_due) is .Skip { reason: "below_roi_tokens" }
+    assert cfg.keepalive_min_tokens == 60000u64
+    assert evaluate_keepalive(KeepaliveInput { last_context_tokens: 50000u64, ..base.clone() }, cfg, now_due) is .Skip { reason: "below_roi_tokens" }
     assert evaluate_keepalive(base.clone(), cfg, 1000i64 + 310_000i64) is .Skip { reason: "expired" }
     assert evaluate_keepalive(base.clone(), cfg, 1000i64 + 60_000i64) is .Skip { reason: "not_due" }
     assert evaluate_keepalive(base.clone(), cfg, now_due) is .Fire { message: "[agy-blood TTL Keepalive 1/1] Reply OK only to keep the prompt cache warm. Do not call any tools or modify any files.", .. }
