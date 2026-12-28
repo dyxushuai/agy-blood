@@ -148,10 +148,11 @@
       --ink-dark: #111318;
       --muted-dark: #4a515d;
       --crimson: #e11d2a;
-      --crimson-hover: #ff313f;
+      --crimson-hover: #c41622;
       --crimson-soft: rgba(225, 29, 42, 0.14);
-      --bar-ref: #3b4252;
-      --bar-ref-2: #525b6e;
+      --control-border: #636c80;
+      --bar-ref: #6b768f;
+      --bar-ref-2: #6b768f;
       --font-sans: "Space Grotesk", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
       --text-h2: clamp(1.75rem, 3vw, 2.5rem);
@@ -166,11 +167,14 @@
     }
 
     html {
+      color-scheme: dark;
       scroll-behavior: smooth;
+      scroll-padding-block-start: 76px;
       background: var(--obsidian);
       color: var(--ink-light);
       font-family: var(--font-sans);
       -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
       text-rendering: optimizeLegibility;
     }
 
@@ -180,7 +184,38 @@
       line-height: 1.62;
       color: var(--ink-light);
       background: var(--obsidian);
-      overflow-x: hidden;
+      overflow-x: clip;
+    }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+    .skip-link {
+      position: fixed;
+      top: 12px;
+      left: 12px;
+      z-index: 100;
+      padding: 9px 14px;
+      border-radius: 6px;
+      background: var(--crimson);
+      color: #ffffff;
+      font-size: var(--text-sm);
+      font-weight: 700;
+      text-decoration: none;
+      transform: translateY(-200%);
+    }
+    .skip-link:focus-visible {
+      transform: translateY(0);
+      outline: 2px solid #ffffff;
+      outline-offset: 2px;
     }
 
     a { color: inherit; }
@@ -200,10 +235,10 @@
       left: 0;
       right: 0;
       z-index: 40;
-      height: 64px;
+      min-height: 64px;
       border-bottom: 1px solid transparent;
       background: transparent;
-      transition: background-color 220ms var(--ease), border-color 220ms var(--ease), backdrop-filter 220ms var(--ease);
+      transition: background-color 220ms var(--ease), border-color 220ms var(--ease);
     }
 
     .site-header.scrolled {
@@ -214,11 +249,11 @@
     }
 
     .header-inner {
-      height: 100%;
+      min-height: 64px;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 24px;
+      gap: 20px;
     }
 
     .wordmark {
@@ -228,6 +263,7 @@
       text-decoration: none;
       color: var(--ink-light);
       white-space: nowrap;
+      padding: 6px 0;
     }
 
     .wordmark-dot { color: var(--crimson); }
@@ -235,7 +271,7 @@
     .nav {
       display: flex;
       align-items: center;
-      gap: 26px;
+      gap: 22px;
     }
 
     .nav a {
@@ -244,10 +280,56 @@
       color: var(--muted-light);
       text-decoration: none;
       white-space: nowrap;
+      padding: 7px 0;
       transition: color 180ms var(--ease);
     }
 
-    .nav a:hover { color: var(--ink-light); }
+    @media (hover: hover) {
+      .nav a:hover { color: var(--ink-light); }
+    }
+
+    .mobile-menu { display: none; position: relative; }
+    .mobile-menu summary {
+      list-style: none;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-height: 36px;
+      padding: 0 12px;
+      border-radius: 6px;
+      border: 1px solid var(--control-border);
+      background: var(--obsidian-elev);
+      color: var(--ink-light);
+      font-size: var(--text-sm);
+      font-weight: 600;
+    }
+    .mobile-menu summary::-webkit-details-marker { display: none; }
+    .mobile-menu-panel {
+      position: absolute;
+      right: 0;
+      top: calc(100% + 8px);
+      min-width: 190px;
+      background: var(--obsidian-elev);
+      border: 1px solid var(--control-border);
+      border-radius: 8px;
+      padding: 6px;
+      display: flex;
+      flex-direction: column;
+      box-shadow: 0 16px 36px rgba(0, 0, 0, 0.5);
+    }
+    .mobile-menu-panel a {
+      padding: 10px 12px;
+      border-radius: 5px;
+      font-size: var(--text-sm);
+      font-weight: 500;
+      color: var(--ink-light);
+      text-decoration: none;
+    }
+    .mobile-menu-panel a:focus-visible {
+      outline: 2px solid var(--crimson);
+      outline-offset: -2px;
+    }
 
     /* Hero + Canvas */
     .hero-wrap {
@@ -272,7 +354,7 @@
       pointer-events: none;
       z-index: 1;
       background:
-        radial-gradient(ellipse 68% 48% at 50% 18%, rgba(225, 29, 42, 0.14), rgba(9, 10, 13, 0) 68%),
+        radial-gradient(ellipse 68% 48% at 50% 18%, var(--crimson-soft), rgba(9, 10, 13, 0) 68%),
         linear-gradient(180deg, rgba(9, 10, 13, 0.25) 0%, rgba(9, 10, 13, 0.0) 32%, rgba(9, 10, 13, 0.88) 84%, var(--obsidian) 100%);
     }
 
@@ -287,9 +369,10 @@
       margin: 0 auto 18px;
       font-size: clamp(2.75rem, 6.2vw, 5.25rem);
       font-weight: 700;
-      line-height: 0.96;
+      line-height: 1.08;
       letter-spacing: -0.048em;
       max-width: 14.5ch;
+      text-wrap: balance;
       color: var(--ink-light);
     }
 
@@ -304,9 +387,10 @@
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      height: 46px;
-      padding: 0 24px;
+      min-height: 46px;
+      padding: 10px 24px;
       border-radius: 6px;
+      border: 1px solid transparent;
       background: var(--crimson);
       color: #ffffff;
       font-size: var(--text-sm);
@@ -317,10 +401,14 @@
       box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08) inset, 0 10px 28px rgba(225, 29, 42, 0.26);
     }
 
-    .cta:hover {
-      background: var(--crimson-hover);
-      transform: translateY(-1px);
-      box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14) inset, 0 14px 36px rgba(225, 29, 42, 0.34);
+    @media (hover: hover) {
+      .cta:hover {
+        background: var(--crimson-hover);
+        box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14) inset, 0 14px 36px rgba(225, 29, 42, 0.34);
+      }
+    }
+    @media (hover: hover) and (prefers-reduced-motion: no-preference) {
+      .cta:hover { transform: translateY(-1px); }
     }
 
     /* Interactive Workbench Stage */
@@ -364,7 +452,7 @@
 
     .tab {
       appearance: none;
-      border: 0;
+      border: 1px solid transparent;
       background: transparent;
       color: var(--muted-light);
       font-family: var(--font-sans);
@@ -374,24 +462,31 @@
       border-radius: 5px;
       cursor: pointer;
       white-space: nowrap;
-      transition: background-color 180ms var(--ease), color 180ms var(--ease);
+      transition: background-color 180ms var(--ease), color 180ms var(--ease), border-color 180ms var(--ease);
     }
 
-    .tab:hover { color: var(--ink-light); }
+    @media (hover: hover) {
+      .tab:hover { color: var(--ink-light); }
+    }
 
     .tab[aria-selected="true"] {
       background: var(--obsidian-elev-2);
       color: var(--ink-light);
       font-weight: 600;
-      box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08) inset;
+      border-color: var(--control-border);
     }
 
     .tab:focus-visible,
     .copy-btn:focus-visible,
     .cta:focus-visible,
+    .nav a:focus-visible,
+    .wordmark:focus-visible,
+    .mobile-menu summary:focus-visible,
+    .footer-links a:focus-visible,
+    [tabindex="0"]:focus-visible,
     summary:focus-visible,
     .arch-node:focus-visible {
-      outline: 2px solid var(--crimson);
+      outline: 2px solid #ffffff;
       outline-offset: 2px;
     }
 
@@ -436,7 +531,7 @@
 
     .bar-row {
       display: grid;
-      grid-template-columns: 230px 1fr 165px;
+      grid-template-columns: minmax(11rem, 14.5rem) minmax(0, 1fr) minmax(8.5rem, auto);
       align-items: center;
       gap: 22px;
     }
@@ -457,11 +552,12 @@
       display: flex;
       flex-direction: column;
       gap: 8px;
+      min-width: 0;
     }
 
     .track-line {
       display: grid;
-      grid-template-columns: 1fr 82px;
+      grid-template-columns: minmax(0, 1fr) auto;
       align-items: center;
       gap: 12px;
     }
@@ -472,6 +568,7 @@
       font-variant-numeric: tabular-nums;
       text-align: right;
       white-space: nowrap;
+      min-width: 4.75rem;
     }
 
     .track-tag.primary {
@@ -484,7 +581,7 @@
       background: #0c0e13;
       border-radius: 3px;
       overflow: hidden;
-      border: 1px solid rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.08);
     }
 
     .fill {
@@ -492,11 +589,10 @@
       width: 100%;
       border-radius: 2px;
       transform-origin: left center;
-      transition: transform 260ms var(--ease);
     }
 
     .fill-blood {
-      background: linear-gradient(90deg, #b81420 0%, var(--crimson) 75%, #ff4752 100%);
+      background: linear-gradient(90deg, var(--crimson) 0%, #ff4752 100%);
     }
 
     .fill-ref {
@@ -509,7 +605,6 @@
       font-variant-numeric: tabular-nums;
       text-align: right;
       color: var(--ink-light);
-      white-space: nowrap;
     }
 
     .stage-note {
@@ -524,23 +619,34 @@
     .arch-panel {
       padding: 22px 0 8px;
     }
+    .arch-svg-scroll {
+      overflow-x: auto;
+      scrollbar-width: thin;
+      padding-bottom: 6px;
+    }
 
     .arch-svg {
       width: 100%;
+      min-width: 720px;
       height: auto;
       display: block;
     }
 
     .arch-node {
       cursor: pointer;
-      transition: opacity 180ms var(--ease);
     }
 
     .arch-node rect {
+      stroke: var(--control-border);
       transition: stroke 180ms var(--ease), fill 180ms var(--ease);
     }
 
-    .arch-node:hover rect,
+    @media (hover: hover) {
+      .arch-node:hover rect {
+        stroke: var(--crimson);
+        fill: #1b151a;
+      }
+    }
     .arch-node[data-active="true"] rect {
       stroke: var(--crimson);
       fill: #1b151a;
@@ -751,6 +857,7 @@
       line-height: 1.58;
       color: #c8ceda;
       overflow-x: auto;
+      scrollbar-width: thin;
       white-space: pre;
     }
 
@@ -774,6 +881,7 @@
       border-radius: 10px;
       padding: 22px 24px;
       overflow-x: auto;
+      scrollbar-width: thin;
     }
 
     .code-frame pre {
@@ -786,22 +894,24 @@
 
     .copy-btn {
       appearance: none;
-      border: 1px solid var(--obsidian-line);
+      border: 1px solid var(--control-border);
       background: var(--obsidian-elev);
       color: var(--ink-light);
       font-family: var(--font-sans);
       font-size: var(--text-sm);
       font-weight: 500;
-      height: 38px;
-      padding: 0 16px;
+      min-height: 38px;
+      padding: 8px 16px;
       border-radius: 6px;
       cursor: pointer;
       transition: border-color 180ms var(--ease), color 180ms var(--ease), background-color 180ms var(--ease);
     }
 
-    .copy-btn:hover {
-      border-color: var(--ink-light);
-      background: var(--obsidian-elev-2);
+    @media (hover: hover) {
+      .copy-btn:hover {
+        border-color: var(--ink-light);
+        background: var(--obsidian-elev-2);
+      }
     }
 
     .install-note {
@@ -818,6 +928,7 @@
       color: var(--ink-light);
       padding: 1px 5px;
       border-radius: 4px;
+      overflow-wrap: anywhere;
     }
 
     /* FAQ */
@@ -888,16 +999,21 @@
     }
 
     .footer-links a {
-      text-decoration: none;
+      text-decoration: underline;
+      text-decoration-color: var(--control-border);
+      text-underline-offset: 3px;
       color: var(--muted-light);
+      padding: 4px 0;
       transition: color 180ms var(--ease);
     }
 
-    .footer-links a:hover { color: var(--ink-light); }
+    @media (hover: hover) {
+      .footer-links a:hover { color: var(--ink-light); text-decoration-color: var(--ink-light); }
+    }
 
     @media (max-width: 900px) {
       .editorial-split {
-        grid-template-columns: 1fr;
+        grid-template-columns: minmax(0, 1fr);
         gap: 32px;
       }
 
@@ -906,29 +1022,24 @@
       }
 
       .sim-grid {
-        grid-template-columns: 1fr;
+        grid-template-columns: minmax(0, 1fr);
       }
 
       .bar-row {
-        grid-template-columns: 1fr auto;
+        grid-template-columns: minmax(0, 1fr) auto;
         gap: 8px 12px;
       }
 
       .bar-tracks {
         grid-column: 1 / -1;
-        order: 3;
       }
-
-      .bar-delta { order: 2; }
     }
 
     @media (max-width: 640px) {
       .container { padding: 0 18px; }
 
-      .nav { gap: 14px; }
-      .nav a[href="#architecture"],
-      .nav a[href="#context"],
-      .nav a[href="#faq"] { display: none; }
+      .nav { display: none; }
+      .mobile-menu { display: block; }
 
       .hero { padding: 40px 0 28px; }
 
@@ -950,7 +1061,7 @@
       }
 
       .track-line {
-        grid-template-columns: 1fr 72px;
+        grid-template-columns: minmax(0, 1fr) auto;
         gap: 8px;
       }
 
@@ -962,13 +1073,15 @@
 
     @media (prefers-reduced-motion: reduce) {
       html { scroll-behavior: auto; }
-      .site-header, .cta, .nav a, .tab, .fill, .sim-meter-fill, .copy-btn, .faq-list summary::after, .footer-links a, .arch-node, .arch-node rect {
+      .site-header, .cta, .nav a, .tab, .sim-meter-fill, .copy-btn, .faq-list summary::after, .footer-links a, .arch-node rect {
         transition: none;
       }
     }
   </style>
 </head>
 <body>
+  <a class="skip-link" href="#top">Skip to main content</a>
+  <span class="sr-only" id="copy-status" role="status" aria-live="polite"></span>
   <header id="site-header" class="site-header">
     <div class="container header-inner">
       <a class="wordmark" href="#top">agy-blood<span class="wordmark-dot">.</span></a>
@@ -980,6 +1093,17 @@
         <a href="#faq">FAQ</a>
         <a href="https://github.com/dyxushuai/agy-blood">GitHub</a>
       </nav>
+      <details class="mobile-menu" id="mobile-menu">
+        <summary>Menu</summary>
+        <nav class="mobile-menu-panel" aria-label="Mobile navigation">
+          <a href="#benchmarks">Benchmarks</a>
+          <a href="#architecture">Architecture</a>
+          <a href="#context">Context</a>
+          <a href="#install">Install</a>
+          <a href="#faq">FAQ</a>
+          <a href="https://github.com/dyxushuai/agy-blood">GitHub</a>
+        </nav>
+      </details>
     </div>
   </header>
 
@@ -1001,65 +1125,66 @@
           <div class="workbench">
             <div class="wb-head">
               <div class="tablist" role="tablist" aria-label="Workbench view">
-                <button class="tab" type="button" role="tab" aria-selected="true" data-bench="search">Search vs rg &amp; bgrep</button>
-                <button class="tab" type="button" role="tab" aria-selected="false" data-bench="daemon">Daemon &amp; hooks</button>
-                <button class="tab" type="button" role="tab" aria-selected="false" data-bench="savings">Context savings</button>
-                <button class="tab" type="button" role="tab" aria-selected="false" data-bench="arch">Architecture</button>
+                <button class="tab" type="button" role="tab" id="btab-search" aria-controls="bench-panel" aria-selected="true" tabindex="0" data-bench="search">Search vs rg &amp; bgrep</button>
+                <button class="tab" type="button" role="tab" id="btab-daemon" aria-controls="bench-panel" aria-selected="false" tabindex="-1" data-bench="daemon">Daemon &amp; hooks</button>
+                <button class="tab" type="button" role="tab" id="btab-savings" aria-controls="bench-panel" aria-selected="false" tabindex="-1" data-bench="savings">Context savings</button>
+                <button class="tab" type="button" role="tab" id="btab-arch" aria-controls="bench-panel" aria-selected="false" tabindex="-1" data-bench="arch">Architecture</button>
               </div>
-              <div id="bench-legend" class="legend" aria-hidden="true">
-                <span class="legend-item"><span class="swatch swatch-blood"></span>agy-blood</span>
-                <span class="legend-item"><span class="swatch swatch-ref"></span>Baseline</span>
+              <div id="bench-legend" class="legend">
+                <span class="legend-item"><span class="swatch swatch-blood" aria-hidden="true"></span>agy-blood</span>
+                <span class="legend-item"><span class="swatch swatch-ref" aria-hidden="true"></span>Baseline</span>
               </div>
             </div>
 
-            <div id="bench-panel" role="tabpanel" aria-live="polite">
+            <div id="bench-panel" role="tabpanel" aria-labelledby="btab-search">
               <div id="bench-bars" class="bars"></div>
               <div id="arch-panel" class="arch-panel" hidden>
-                <svg class="arch-svg" viewBox="0 0 980 300" role="img" aria-label="agy-blood single-writer daemon and 16-core worker topology">
+                <div class="arch-svg-scroll" tabindex="0" role="region" aria-label="Architecture topology diagram">
+                <svg class="arch-svg" viewBox="0 0 980 300" role="group" aria-label="agy-blood single-writer daemon and 16-core worker topology">
                   <defs>
                     <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                      <path d="M 0 1 L 10 5 L 0 9 z" fill="#525b6e"></path>
+                      <path d="M 0 1 L 10 5 L 0 9 z" fill="#6b768f"></path>
                     </marker>
                     <marker id="arrow-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
                       <path d="M 0 1 L 10 5 L 0 9 z" fill="#e11d2a"></path>
                     </marker>
                   </defs>
 
-                  <path d="M 210 62 L 298 118" stroke="#525b6e" stroke-width="1.5" fill="none" marker-end="url(#arrow)"></path>
-                  <path d="M 210 120 L 298 134" stroke="#525b6e" stroke-width="1.5" fill="none" marker-end="url(#arrow)"></path>
-                  <path d="M 210 180 L 298 164" stroke="#525b6e" stroke-width="1.5" fill="none" marker-end="url(#arrow)"></path>
-                  <path d="M 210 238 L 298 182" stroke="#525b6e" stroke-width="1.5" fill="none" marker-end="url(#arrow)"></path>
+                  <path d="M 210 62 L 298 118" stroke="#6b768f" stroke-width="1.5" fill="none" marker-end="url(#arrow)"></path>
+                  <path d="M 210 120 L 298 134" stroke="#6b768f" stroke-width="1.5" fill="none" marker-end="url(#arrow)"></path>
+                  <path d="M 210 180 L 298 164" stroke="#6b768f" stroke-width="1.5" fill="none" marker-end="url(#arrow)"></path>
+                  <path d="M 210 238 L 298 182" stroke="#6b768f" stroke-width="1.5" fill="none" marker-end="url(#arrow)"></path>
 
                   <path d="M 432 150 L 498 150" stroke="#e11d2a" stroke-width="2" fill="none" marker-end="url(#arrow-red)"></path>
                   <path d="M 712 130 L 768 102" stroke="#e11d2a" stroke-width="1.75" fill="none" marker-end="url(#arrow-red)"></path>
-                  <path d="M 712 170 L 768 198" stroke="#525b6e" stroke-width="1.75" fill="none" marker-end="url(#arrow)"></path>
+                  <path d="M 712 170 L 768 198" stroke="#6b768f" stroke-width="1.75" fill="none" marker-end="url(#arrow)"></path>
 
-                  <g class="arch-node" tabindex="0" data-node="clients">
-                    <rect x="28" y="34" width="182" height="44" rx="8" fill="#13161d" stroke="#262b38" stroke-width="1.25"></rect>
+                  <g class="arch-node" tabindex="0" role="button" aria-pressed="false" aria-label="Antigravity client" data-node="clients">
+                    <rect x="28" y="34" width="182" height="44" rx="8" fill="#13161d" stroke="#636c80" stroke-width="1.25"></rect>
                     <text x="119" y="61" text-anchor="middle" fill="#f4f2ed" font-family="Space Grotesk, sans-serif" font-size="14" font-weight="600">Antigravity</text>
                   </g>
-                  <g class="arch-node" tabindex="0" data-node="clients">
-                    <rect x="28" y="96" width="182" height="44" rx="8" fill="#13161d" stroke="#262b38" stroke-width="1.25"></rect>
+                  <g class="arch-node" tabindex="0" role="button" aria-pressed="false" aria-label="Claude Code client" data-node="clients">
+                    <rect x="28" y="96" width="182" height="44" rx="8" fill="#13161d" stroke="#636c80" stroke-width="1.25"></rect>
                     <text x="119" y="123" text-anchor="middle" fill="#f4f2ed" font-family="Space Grotesk, sans-serif" font-size="14" font-weight="600">Claude Code</text>
                   </g>
-                  <g class="arch-node" tabindex="0" data-node="clients">
-                    <rect x="28" y="158" width="182" height="44" rx="8" fill="#13161d" stroke="#262b38" stroke-width="1.25"></rect>
+                  <g class="arch-node" tabindex="0" role="button" aria-pressed="false" aria-label="Codex CLI client" data-node="clients">
+                    <rect x="28" y="158" width="182" height="44" rx="8" fill="#13161d" stroke="#636c80" stroke-width="1.25"></rect>
                     <text x="119" y="185" text-anchor="middle" fill="#f4f2ed" font-family="Space Grotesk, sans-serif" font-size="14" font-weight="600">Codex CLI</text>
                   </g>
-                  <g class="arch-node" tabindex="0" data-node="clients">
-                    <rect x="28" y="220" width="182" height="44" rx="8" fill="#13161d" stroke="#262b38" stroke-width="1.25"></rect>
+                  <g class="arch-node" tabindex="0" role="button" aria-pressed="false" aria-label="Pi and hooks client" data-node="clients">
+                    <rect x="28" y="220" width="182" height="44" rx="8" fill="#13161d" stroke="#636c80" stroke-width="1.25"></rect>
                     <text x="119" y="247" text-anchor="middle" fill="#f4f2ed" font-family="Space Grotesk, sans-serif" font-size="14" font-weight="600">Pi &amp; hooks</text>
                   </g>
 
-                  <g class="arch-node" tabindex="0" data-node="http">
-                    <rect x="304" y="98" width="128" height="104" rx="8" fill="#13161d" stroke="#262b38" stroke-width="1.25"></rect>
+                  <g class="arch-node" tabindex="0" role="button" aria-pressed="false" aria-label="HTTP MCP and RPC endpoint" data-node="http">
+                    <rect x="304" y="98" width="128" height="104" rx="8" fill="#13161d" stroke="#636c80" stroke-width="1.25"></rect>
                     <text x="368" y="138" text-anchor="middle" fill="#f4f2ed" font-family="Space Grotesk, sans-serif" font-size="14" font-weight="600">HTTP</text>
                     <text x="368" y="158" text-anchor="middle" fill="#9ca4b2" font-family="JetBrains Mono, monospace" font-size="12">/mcp/fast</text>
                     <text x="368" y="176" text-anchor="middle" fill="#9ca4b2" font-family="JetBrains Mono, monospace" font-size="12">/mcp/context</text>
                     <text x="368" y="194" text-anchor="middle" fill="#9ca4b2" font-family="JetBrains Mono, monospace" font-size="12">POST /rpc</text>
                   </g>
 
-                  <g class="arch-node" tabindex="0" data-node="core" data-active="true">
+                  <g class="arch-node" tabindex="0" role="button" aria-pressed="true" aria-label="Single-writer core" data-node="core" data-active="true">
                     <rect x="504" y="64" width="208" height="172" rx="10" fill="#1b151a" stroke="#e11d2a" stroke-width="1.5"></rect>
                     <text x="608" y="98" text-anchor="middle" fill="#f4f2ed" font-family="Space Grotesk, sans-serif" font-size="15" font-weight="700">Single-writer core</text>
                     <text x="608" y="124" text-anchor="middle" fill="#9ca4b2" font-family="JetBrains Mono, monospace" font-size="12">epoll keep-alive loop</text>
@@ -1069,21 +1194,22 @@
                     <text x="608" y="218" text-anchor="middle" fill="#ff6670" font-family="JetBrains Mono, monospace" font-size="12">Zero lock contention</text>
                   </g>
 
-                  <g class="arch-node" tabindex="0" data-node="simd">
-                    <rect x="774" y="48" width="178" height="92" rx="8" fill="#13161d" stroke="#262b38" stroke-width="1.25"></rect>
+                  <g class="arch-node" tabindex="0" role="button" aria-pressed="false" aria-label="slow_worker SIMD pool" data-node="simd">
+                    <rect x="774" y="48" width="178" height="92" rx="8" fill="#13161d" stroke="#636c80" stroke-width="1.25"></rect>
                     <text x="863" y="80" text-anchor="middle" fill="#f4f2ed" font-family="Space Grotesk, sans-serif" font-size="14" font-weight="600">slow_worker pool</text>
                     <text x="863" y="102" text-anchor="middle" fill="#9ca4b2" font-family="JetBrains Mono, monospace" font-size="12">batch_search SIMD</text>
                     <text x="863" y="120" text-anchor="middle" fill="#9ca4b2" font-family="JetBrains Mono, monospace" font-size="12">16-core cold walk</text>
                   </g>
 
-                  <g class="arch-node" tabindex="0" data-node="subproc">
-                    <rect x="774" y="160" width="178" height="92" rx="8" fill="#13161d" stroke="#262b38" stroke-width="1.25"></rect>
+                  <g class="arch-node" tabindex="0" role="button" aria-pressed="false" aria-label="Async subprocess runner" data-node="subproc">
+                    <rect x="774" y="160" width="178" height="92" rx="8" fill="#13161d" stroke="#636c80" stroke-width="1.25"></rect>
                     <text x="863" y="192" text-anchor="middle" fill="#f4f2ed" font-family="Space Grotesk, sans-serif" font-size="14" font-weight="600">Async subprocess</text>
                     <text x="863" y="214" text-anchor="middle" fill="#9ca4b2" font-family="JetBrains Mono, monospace" font-size="12">run_checks + overflow</text>
                     <text x="863" y="232" text-anchor="middle" fill="#9ca4b2" font-family="JetBrains Mono, monospace" font-size="12">ctx_execute sandbox</text>
                   </g>
                 </svg>
-                <div class="arch-caption" id="arch-caption">
+                </div>
+                <div class="arch-caption" id="arch-caption" role="status" aria-live="polite">
                   <span class="arch-cap-title" id="arch-cap-title">Single-writer core</span>
                   <span class="arch-cap-body" id="arch-cap-body">Owns SQLite WAL, edit locks, LRU caches, and keepalive in one epoll loop with zero SQLITE_BUSY contention.</span>
                 </div>
@@ -1163,29 +1289,29 @@
         <p class="section-intro">Inspect real tool payloads before and after <code>agy-blood</code> filters, redacts, and indexes overflow into SQLite FTS5.</p>
         <div class="sim-bar">
           <div class="tablist" role="tablist" aria-label="Compression example">
-            <button class="tab" type="button" role="tab" aria-selected="true" data-sim="diff">git diff</button>
-            <button class="tab" type="button" role="tab" aria-selected="false" data-sim="cargo">cargo test</button>
-            <button class="tab" type="button" role="tab" aria-selected="false" data-sim="read">read_file 208 KB</button>
+            <button class="tab" type="button" role="tab" id="stab-diff" aria-controls="sim-panel" aria-selected="true" tabindex="0" data-sim="diff">git diff</button>
+            <button class="tab" type="button" role="tab" id="stab-cargo" aria-controls="sim-panel" aria-selected="false" tabindex="-1" data-sim="cargo">cargo test</button>
+            <button class="tab" type="button" role="tab" id="stab-read" aria-controls="sim-panel" aria-selected="false" tabindex="-1" data-sim="read">read_file 208 KB</button>
           </div>
           <span id="sim-summary" class="sim-summary"></span>
         </div>
         <div class="sim-meter" aria-hidden="true">
           <div id="sim-meter-fill" class="sim-meter-fill"></div>
         </div>
-        <div class="sim-grid">
+        <div class="sim-grid" id="sim-panel" role="tabpanel" aria-labelledby="stab-diff">
           <div class="term-pane">
             <div class="term-head">
               <span class="term-title">Raw tool output</span>
               <span id="sim-raw-size" class="term-size"></span>
             </div>
-            <pre><code id="sim-raw-code"></code></pre>
+            <pre tabindex="0" role="region" aria-label="Raw tool output"><code id="sim-raw-code"></code></pre>
           </div>
           <div class="term-pane after">
             <div class="term-head">
               <span class="term-title">Returned to agent</span>
               <span id="sim-out-size" class="term-size"></span>
             </div>
-            <pre><code id="sim-out-code"></code></pre>
+            <pre tabindex="0" role="region" aria-label="Returned to agent"><code id="sim-out-code"></code></pre>
           </div>
         </div>
       </div>
@@ -1197,16 +1323,18 @@
         <p class="section-intro">Prebuilt installer verifies SHA-256 checksums, stages all manifests before replacing, and defaults to <code>fast-eager</code> Streamable HTTP MCP.</p>
         <div class="install-bar">
           <div class="tablist" role="tablist" aria-label="Client configuration">
-            <button class="tab" type="button" role="tab" aria-selected="true" data-client="antigravity">Antigravity</button>
-            <button class="tab" type="button" role="tab" aria-selected="false" data-client="claude">Claude Code</button>
-            <button class="tab" type="button" role="tab" aria-selected="false" data-client="codex">Codex CLI</button>
-            <button class="tab" type="button" role="tab" aria-selected="false" data-client="pi">Pi</button>
-            <button class="tab" type="button" role="tab" aria-selected="false" data-client="systemd">systemd</button>
+            <button class="tab" type="button" role="tab" id="ctab-antigravity" aria-controls="install-panel" aria-selected="true" tabindex="0" data-client="antigravity">Antigravity</button>
+            <button class="tab" type="button" role="tab" id="ctab-claude" aria-controls="install-panel" aria-selected="false" tabindex="-1" data-client="claude">Claude Code</button>
+            <button class="tab" type="button" role="tab" id="ctab-codex" aria-controls="install-panel" aria-selected="false" tabindex="-1" data-client="codex">Codex CLI</button>
+            <button class="tab" type="button" role="tab" id="ctab-pi" aria-controls="install-panel" aria-selected="false" tabindex="-1" data-client="pi">Pi</button>
+            <button class="tab" type="button" role="tab" id="ctab-systemd" aria-controls="install-panel" aria-selected="false" tabindex="-1" data-client="systemd">systemd</button>
           </div>
           <button id="copy-btn" class="copy-btn" type="button">Copy snippet</button>
         </div>
-        <div class="code-frame">
-          <pre><code id="install-code"></code></pre>
+        <div id="install-panel" role="tabpanel" aria-labelledby="ctab-antigravity">
+          <div class="code-frame" tabindex="0" role="region" aria-label="Install snippet">
+            <pre><code id="install-code"></code></pre>
+          </div>
         </div>
         <p id="install-note" class="install-note"></p>
       </div>
@@ -1252,18 +1380,18 @@
   <footer class="site-footer">
     <div class="container footer-inner">
       <span>MIT License. Built by <a href="https://github.com/dyxushuai">dyxushuai</a>.</span>
-      <div class="footer-links">
+      <nav class="footer-links" aria-label="Documentation">
         <a href="https://github.com/dyxushuai/agy-blood">GitHub</a>
-        <a href="https://github.com/dyxushuai/agy-blood/blob/main/docs/cli-and-mcp.md">Reference</a>
-        <a href="https://github.com/dyxushuai/agy-blood/blob/main/docs/architecture.md">Architecture</a>
-        <a href="https://github.com/dyxushuai/agy-blood/blob/main/docs/comparison.md">Comparison</a>
-        <a href="https://github.com/dyxushuai/agy-blood/blob/main/docs/operations.md">Operations</a>
-        <a href="https://github.com/dyxushuai/agy-blood/blob/main/SECURITY.md">Security</a>
+        <a href="https://github.com/dyxushuai/agy-blood/blob/main/docs/cli-and-mcp.md">CLI and MCP reference</a>
+        <a href="https://github.com/dyxushuai/agy-blood/blob/main/docs/architecture.md">Architecture guide</a>
+        <a href="https://github.com/dyxushuai/agy-blood/blob/main/docs/comparison.md">Benchmark comparison</a>
+        <a href="https://github.com/dyxushuai/agy-blood/blob/main/docs/operations.md">Operations guide</a>
+        <a href="https://github.com/dyxushuai/agy-blood/blob/main/SECURITY.md">Security policy</a>
         <a href="llms.txt">llms.txt</a>
         <a href="llms-full.txt">llms-full.txt</a>
         <a href="https://github.com/dyxushuai/agy-blood/blob/main/CITATION.cff">CITATION.cff</a>
         <a href="https://github.com/dyxushuai/agy-blood/blob/main/codemeta.json">codemeta.json</a>
-      </div>
+      </nav>
     </div>
   </footer>
 
@@ -1294,7 +1422,7 @@
             { label: "SessionStart hook", sub: "Workspace snapshot", a: 1.20, aTag: "1.20 ms", b: 68.06, bTag: "68.06 ms", delta: "56.6x faster" },
             { label: "PreToolUse hook", sub: "Read guard evaluation", a: 1.22, aTag: "1.22 ms", b: 47.46, bTag: "47.46 ms", delta: "38.8x faster" },
             { label: "Stop hook", sub: "Clean exit & checkpoint", a: 1.25, aTag: "1.25 ms", b: 32.84, bTag: "32.84 ms", delta: "26.2x faster" },
-            { label: "Daemon RSS", sub: "45 to 80 MB serving 8 agents", a: 45.4, aTag: "45.4 MB", b: 318.4, bTag: "318.4 MB", delta: "Shared across sessions" }
+            { label: "Daemon RSS", sub: "1 shared daemon vs 8 Node sessions", a: 45.4, aTag: "45.4 MB", b: 318.4, bTag: "318.4 MB", delta: "Shared across sessions" }
           ]
         },
         savings: {
@@ -1308,7 +1436,7 @@
           ]
         },
         arch: {
-          note: "Click or focus any node above to inspect its role and single-writer guarantee.",
+          note: "Select any node above to inspect its role and single-writer guarantee.",
           legend: null,
           rows: []
         }
@@ -1480,43 +1608,63 @@
         archEl.hidden = true;
         legendEl.hidden = false;
         legendEl.innerHTML =
-          "<span class=\"legend-item\"><span class=\"swatch swatch-blood\"></span>" + ds.legend[0] + "</span>" +
-          "<span class=\"legend-item\"><span class=\"swatch swatch-ref\"></span>" + ds.legend[1] + "</span>";
-        var maxVal = 0;
-        ds.rows.forEach(function (r) {
-          if (r.a > maxVal) maxVal = r.a;
-          if (r.b > maxVal) maxVal = r.b;
-        });
+          "<span class=\"legend-item\"><span class=\"swatch swatch-blood\" aria-hidden=\"true\"></span>" + ds.legend[0] + "</span>" +
+          "<span class=\"legend-item\"><span class=\"swatch swatch-ref\" aria-hidden=\"true\"></span>" + ds.legend[1] + "</span>";
         barsEl.innerHTML = "";
         ds.rows.forEach(function (r) {
-          var aPct = Math.max(0.03, r.a / maxVal);
-          var bPct = Math.max(0.03, r.b / maxVal);
+          var rowMax = Math.max(r.a, r.b) || 1;
+          var aPct = Math.max(0.03, r.a / rowMax);
+          var bPct = Math.max(0.03, r.b / rowMax);
           var row = document.createElement("div");
           row.className = "bar-row";
           row.innerHTML =
             "<div class=\"bar-label\">" + r.label + "<span class=\"bar-sub\">" + r.sub + "</span></div>" +
+            "<div class=\"bar-delta\">" + r.delta + "</div>" +
             "<div class=\"bar-tracks\">" +
               "<div class=\"track-line\">" +
-                "<div class=\"track\"><div class=\"fill fill-blood\" style=\"transform:scaleX(" + aPct.toFixed(4) + ")\"></div></div>" +
-                "<span class=\"track-tag primary\">" + r.aTag + "</span>" +
+                "<div class=\"track\" aria-hidden=\"true\"><div class=\"fill fill-blood\" style=\"transform:scaleX(" + aPct.toFixed(4) + ")\"></div></div>" +
+                "<span class=\"track-tag primary\"><span class=\"sr-only\">" + ds.legend[0] + ": </span>" + r.aTag + "</span>" +
               "</div>" +
               "<div class=\"track-line\">" +
-                "<div class=\"track\"><div class=\"fill fill-ref\" style=\"transform:scaleX(" + bPct.toFixed(4) + ")\"></div></div>" +
-                "<span class=\"track-tag\">" + r.bTag + "</span>" +
+                "<div class=\"track\" aria-hidden=\"true\"><div class=\"fill fill-ref\" style=\"transform:scaleX(" + bPct.toFixed(4) + ")\"></div></div>" +
+                "<span class=\"track-tag\"><span class=\"sr-only\">" + ds.legend[1] + ": </span>" + r.bTag + "</span>" +
               "</div>" +
-            "</div>" +
-            "<div class=\"bar-delta\">" + r.delta + "</div>";
+            "</div>";
           barsEl.appendChild(row);
         });
       }
 
-      document.querySelectorAll("[data-bench]").forEach(function (btn) {
-        btn.addEventListener("click", function () {
-          document.querySelectorAll("[data-bench]").forEach(function (b) {
-            b.setAttribute("aria-selected", b === btn ? "true" : "false");
+      function wireTabGroup(selector, panelId, onSelect) {
+        var tabs = Array.prototype.slice.call(document.querySelectorAll(selector));
+        var panel = document.getElementById(panelId);
+        function activate(btn) {
+          tabs.forEach(function (b) {
+            var active = b === btn;
+            b.setAttribute("aria-selected", active ? "true" : "false");
+            b.setAttribute("tabindex", active ? "0" : "-1");
           });
-          renderBench(btn.getAttribute("data-bench"));
+          if (panel && btn.id) panel.setAttribute("aria-labelledby", btn.id);
+          onSelect(btn);
+        }
+        tabs.forEach(function (btn, idx) {
+          btn.addEventListener("click", function () { activate(btn); });
+          btn.addEventListener("keydown", function (e) {
+            var next = -1;
+            if (e.key === "ArrowRight") next = (idx + 1) % tabs.length;
+            else if (e.key === "ArrowLeft") next = (idx - 1 + tabs.length) % tabs.length;
+            else if (e.key === "Home") next = 0;
+            else if (e.key === "End") next = tabs.length - 1;
+            if (next !== -1) {
+              e.preventDefault();
+              activate(tabs[next]);
+              tabs[next].focus();
+            }
+          });
         });
+      }
+
+      wireTabGroup("[data-bench]", "bench-panel", function (btn) {
+        renderBench(btn.getAttribute("data-bench"));
       });
 
       var capTitle = document.getElementById("arch-cap-title");
@@ -1526,7 +1674,9 @@
         var info = ARCH_INFO[key];
         if (!info) return;
         document.querySelectorAll(".arch-node").forEach(function (n) {
-          n.setAttribute("data-active", n.getAttribute("data-node") === key ? "true" : "false");
+          var active = n.getAttribute("data-node") === key;
+          n.setAttribute("data-active", active ? "true" : "false");
+          n.setAttribute("aria-pressed", active ? "true" : "false");
         });
         capTitle.textContent = info[0];
         capBody.textContent = info[1];
@@ -1535,7 +1685,27 @@
         node.addEventListener("mouseenter", function () { selectArch(node); });
         node.addEventListener("click", function () { selectArch(node); });
         node.addEventListener("focus", function () { selectArch(node); });
+        node.addEventListener("keydown", function (e) {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            selectArch(node);
+          }
+        });
       });
+
+      var mobileMenu = document.getElementById("mobile-menu");
+      if (mobileMenu) {
+        mobileMenu.querySelectorAll("a").forEach(function (link) {
+          link.addEventListener("click", function () { mobileMenu.open = false; });
+        });
+        document.addEventListener("keydown", function (e) {
+          if (e.key === "Escape" && mobileMenu.open) {
+            mobileMenu.open = false;
+            var sum = mobileMenu.querySelector("summary");
+            if (sum) sum.focus();
+          }
+        });
+      }
 
       var simSummary = document.getElementById("sim-summary");
       var simMeter = document.getElementById("sim-meter-fill");
@@ -1554,18 +1724,21 @@
         simOutCode.textContent = d.out;
       }
 
-      document.querySelectorAll("[data-sim]").forEach(function (btn) {
-        btn.addEventListener("click", function () {
-          document.querySelectorAll("[data-sim]").forEach(function (b) {
-            b.setAttribute("aria-selected", b === btn ? "true" : "false");
-          });
-          renderSim(btn.getAttribute("data-sim"));
-        });
+      wireTabGroup("[data-sim]", "sim-panel", function (btn) {
+        renderSim(btn.getAttribute("data-sim"));
       });
 
       var codeEl = document.getElementById("install-code");
       var installNoteEl = document.getElementById("install-note");
       var copyBtn = document.getElementById("copy-btn");
+      var copyStatus = document.getElementById("copy-status");
+      var copyTimer = null;
+
+      function announceCopy(msg) {
+        if (!copyStatus) return;
+        copyStatus.textContent = "";
+        setTimeout(function () { copyStatus.textContent = msg; }, 20);
+      }
 
       function renderInstall(key) {
         var item = INSTALL_DATA[key];
@@ -1574,22 +1747,32 @@
         copyBtn.textContent = "Copy snippet";
       }
 
-      document.querySelectorAll("[data-client]").forEach(function (btn) {
-        btn.addEventListener("click", function () {
-          document.querySelectorAll("[data-client]").forEach(function (b) {
-            b.setAttribute("aria-selected", b === btn ? "true" : "false");
-          });
-          renderInstall(btn.getAttribute("data-client"));
-        });
+      wireTabGroup("[data-client]", "install-panel", function (btn) {
+        renderInstall(btn.getAttribute("data-client"));
       });
 
       copyBtn.addEventListener("click", function () {
-        var txt = codeEl.textContent;
+        var txt = codeEl.textContent || "";
+        if (copyTimer) clearTimeout(copyTimer);
+        function onFail() {
+          copyBtn.textContent = "Copy failed";
+          announceCopy("Unable to copy automatically. Select the snippet and press Ctrl+C.");
+          try {
+            var range = document.createRange();
+            range.selectNodeContents(codeEl);
+            var sel = window.getSelection();
+            if (sel) { sel.removeAllRanges(); sel.addRange(range); }
+          } catch (e) {}
+          copyTimer = setTimeout(function () { copyBtn.textContent = "Copy snippet"; }, 2400);
+        }
         if (navigator.clipboard && navigator.clipboard.writeText) {
           navigator.clipboard.writeText(txt).then(function () {
             copyBtn.textContent = "Copied";
-            setTimeout(function () { copyBtn.textContent = "Copy snippet"; }, 1800);
-          });
+            announceCopy("Snippet copied to clipboard.");
+            copyTimer = setTimeout(function () { copyBtn.textContent = "Copy snippet"; }, 1800);
+          }).catch(onFail);
+        } else {
+          onFail();
         }
       });
 
@@ -1597,12 +1780,16 @@
       renderSim("diff");
       renderInstall("antigravity");
 
-      /* Restrained architectural grid canvas with crimson signal pulses */
+      /* Restrained architectural grid canvas with crimson signal pulses (settles < 5s) */
       var canvas = document.getElementById("hero-canvas");
       if (canvas && canvas.getContext) {
         var ctx = canvas.getContext("2d");
-        var reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        var mq = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
+        var reduce = mq ? mq.matches : false;
         var w = 0, h = 0, dpr = 1;
+        var rafId = null;
+        var startTs = performance.now();
+        var MAX_MS = 4500;
         var pulses = [];
         for (var i = 0; i < 6; i++) {
           pulses.push({ lane: i, t: i / 6, speed: 0.0028 + (i % 3) * 0.0007 });
@@ -1615,6 +1802,13 @@
           canvas.width = Math.max(1, Math.floor(w * dpr));
           canvas.height = Math.max(1, Math.floor(h * dpr));
           ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        }
+
+        function stopLoop() {
+          if (rafId !== null) {
+            cancelAnimationFrame(rafId);
+            rafId = null;
+          }
         }
 
         function drawFrame(animate) {
@@ -1672,16 +1866,28 @@
             }
           }
 
-          if (animate) {
-            requestAnimationFrame(function () { drawFrame(true); });
+          if (animate && !document.hidden && (performance.now() - startTs < MAX_MS)) {
+            rafId = requestAnimationFrame(function () { drawFrame(true); });
+          } else {
+            rafId = null;
           }
         }
 
         resize();
         window.addEventListener("resize", function () {
           resize();
-          if (reduce) drawFrame(false);
+          if (reduce || rafId === null) drawFrame(false);
         });
+        document.addEventListener("visibilitychange", function () {
+          if (document.hidden) stopLoop();
+          else if (!reduce && performance.now() - startTs < MAX_MS) drawFrame(true);
+        });
+        if (mq && mq.addEventListener) {
+          mq.addEventListener("change", function (e) {
+            reduce = e.matches;
+            if (reduce) { stopLoop(); drawFrame(false); }
+          });
+        }
         drawFrame(!reduce);
       }
     })();
