@@ -13,7 +13,9 @@ test "seeded manifests valid across tool loading modes" (seed: u64) {
         assert fs.get("url") is .Some(fu) && fu.as_str() == .Some("http://127.0.0.1:47891/mcp/fast")
         assert cs.get("url") is .Some(cu) && cu.as_str() == .Some("http://127.0.0.1:47891/mcp/context")
         assert fs.get("command") is .None && cs.get("command") is .None
-        let hdoc = std.json.Doc.parse(render_hooks_json())?
+        let hraw = render_hooks_json()
+        assert hraw.contains("schedule|manage_task")
+        let hdoc = std.json.Doc.parse(hraw)?
         assert hdoc.root().get("agy-blood-lifecycle") is .Some
     }
 }
