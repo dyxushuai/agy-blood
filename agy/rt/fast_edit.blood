@@ -256,19 +256,14 @@ pub fn run_checks(ws: Workspace, commands: [CheckCommand], concurrency: u64, def
     (res.text, res.ok)
 }
 
-pub fn finalize_checks_in_store(mut store: Store, cwd: str, session_id: str, outcome: ChecksOutcome, async_trigrams: bool) -> (str, bool, Vec<TrigramJob>) needs { std.sys.Fs, std.sys.Clock } {
-    let jobs: Vec<TrigramJob> = []
+pub fn finalize_checks_in_store(mut store: Store, cwd: str, session_id: str, outcome: ChecksOutcome) -> (str, bool, bool) needs { std.sys.Fs, std.sys.Clock } {
+    let indexed = false
     let hints = std.bytes.Bytes.new()
     for ov in outcome.overflows {
         let src_id = ""
         if !ov.content.is_empty() {
             let ireq = IndexRequest { session_id: session_id.clone(), worktree: cwd.clone(), agent: "antigravity", kind: "run_checks", label: "${ov.label}: ${ov.command}", content: ov.content.clone() }
-            if async_trigrams {
-                if (try { store.index_content_fast(ireq)? }) is .Ok((ir, j)) {
-                    src_id = ir.source_id
-                    for jj in j { jobs.push(jj.clone()) }
-                }
-            } else if (try { store.index_content(ireq)? }) is .Ok(ir) { src_id = ir.source_id }
+            if (try { store.index_content(ireq)? }) is .Ok(ir) { src_id = ir.source_id; indexed = true }
         }
         let _ = try { store.record_event(EventRecord { session_id: session_id.clone(), worktree: cwd.clone(), kind: "run_checks", tool: ov.rule.clone(), key: ov.label.clone(), ok: ov.exit_code == 0i64, exit_code: ov.exit_code, bytes: ov.raw_bytes.to_i64(), body: "", sandbox_bytes: ov.raw_bytes.to_i64(), returned_bytes: ov.returned_bytes.to_i64(), source_id: src_id.clone() })? }
         if !src_id.is_empty() {
@@ -277,5 +272,5 @@ pub fn finalize_checks_in_store(mut store: Store, cwd: str, session_id: str, out
     }
     let htxt = hints.into_str_lossy()
     let fin = if htxt.is_empty() { outcome.text } else { agy_core.truncate_utf8_bytes("${outcome.text}$htxt\n", agy_core.MAX_INLINE_BYTES) }
-    (fin, outcome.ok, jobs)
+    (fin, outcome.ok, indexed)
 }

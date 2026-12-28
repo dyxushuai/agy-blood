@@ -51,6 +51,7 @@ pub struct KeepaliveInput {
     pub is_subagent: bool = false,
     pub is_running: bool = false,
     pub is_archived: bool = false,
+    pub has_schedule: bool = false,
     pub stop_reason: str = "",
     pub idle_anchor_ms: i64 = 0i64,
     pub last_sent_ms: i64 = 0i64,
@@ -98,6 +99,7 @@ pub fn classify_pre_invocation_keepalive(
 ) -> (bool, bool) {
     let saw_ka_step = false
     let saw_real_user_step = false
+    let saw_task_msg = false
     if !tx_tail.is_empty() {
         let lines = tx_tail.lines()
         let idx = lines.len()
@@ -113,6 +115,7 @@ pub fn classify_pre_invocation_keepalive(
             if ty == "system_message" || ty == "user_input" {
                 if is_keepalive_prompt(ln) { saw_ka_step = true }
                 else if ty == "user_input" { saw_real_user_step = true }
+                else if ln.contains("[Message]") { saw_task_msg = true }
             }
         }
     }
@@ -120,16 +123,17 @@ pub fn classify_pre_invocation_keepalive(
     let direct_ka = is_keepalive_prompt(trimmed)
     let stale_carryover = trimmed.is_empty() || (!prev_user_input.is_empty() && trimmed == prev_user_input)
     let in_ack_window = pending_ack && ms_since_sent >= 0i64 && ms_since_sent < 60000i64
-    let is_ka_turn = direct_ka || (saw_ka_step && !saw_real_user_step) || (in_ack_window && stale_carryover && !saw_real_user_step)
+    let is_ka_turn = direct_ka || (saw_ka_step && !saw_real_user_step && !saw_task_msg) || (in_ack_window && stale_carryover && !saw_real_user_step && !saw_task_msg)
     let is_genuine_user_turn = !is_ka_turn && (saw_real_user_step || (!trimmed.is_empty() && !stale_carryover))
     (is_ka_turn, is_genuine_user_turn)
 }
 
-pub fn build_keepalive_message(manual: bool, next_used: u64, max_pings: u64) -> str {
+pub fn build_keepalive_message(manual: bool, next_used: u64, max_pings: u64, reply_token: str) -> str {
+    let tok = if reply_token.trim().is_empty() { "OK" } else { reply_token.trim() }
     if manual {
-        "[agy-blood TTL Keepalive Manual] Reply OK only to keep the prompt cache warm. Do not call any tools or modify any files."
+        "[agy-blood TTL Keepalive Manual] Reply $tok only to keep the prompt cache warm. Do not call any tools or modify any files."
     } else {
-        "[agy-blood TTL Keepalive ${next_used}/${max_pings}] Reply OK only to keep the prompt cache warm. Do not call any tools or modify any files."
+        "[agy-blood TTL Keepalive ${next_used}/${max_pings}] Reply $tok only to keep the prompt cache warm. Do not call any tools or modify any files."
     }
 }
 
@@ -140,8 +144,9 @@ pub fn evaluate_keepalive(inp: KeepaliveInput, cfg: Config, now_ms: i64) -> Keep
     if !inp.manual && is_ineligible_stop_reason(inp.stop_reason) { return .Skip { reason: "ineligible_stop_reason" } }
     if inp.pending_ack && inp.last_sent_ms > 0i64 && (now_ms - inp.last_sent_ms) < 60000i64 { return .Skip { reason: "pending_ack" } }
     if inp.last_sent_ms > 0i64 && (now_ms - inp.last_sent_ms) < cfg.keepalive_cooldown_ms.to_i64() { return .Skip { reason: "cooldown" } }
-    if inp.manual { return .Fire { message: build_keepalive_message(true, 0u64, cfg.keepalive_max_pings), remaining_sec: 0i64 } }
+    if inp.manual { return .Fire { message: build_keepalive_message(true, 0u64, cfg.keepalive_max_pings, ""), remaining_sec: 0i64 } }
     if !inp.enabled { return .Skip { reason: "disabled" } }
+    if inp.has_schedule { return .Skip { reason: "active_schedule" } }
     if cfg.keepalive_max_pings == 0u64 || inp.pings_used >= cfg.keepalive_max_pings { return .Skip { reason: "max_pings" } }
     let prof = resolve_model_profile(inp.model_id)
     let min_tok = if cfg.keepalive_min_tokens > prof.roi_min_tokens { cfg.keepalive_min_tokens } else { prof.roi_min_tokens }
@@ -152,7 +157,7 @@ pub fn evaluate_keepalive(inp: KeepaliveInput, cfg: Config, now_ms: i64) -> Keep
     let rem = ttl.to_i64() - idle_sec
     if rem <= 0i64 { return .Skip { reason: "expired" } }
     if rem > cfg.keepalive_trigger_lead_sec.to_i64() { return .Skip { reason: "not_due" } }
-    .Fire { message: build_keepalive_message(false, inp.pings_used + 1u64, cfg.keepalive_max_pings), remaining_sec: rem }
+    .Fire { message: build_keepalive_message(false, inp.pings_used + 1u64, cfg.keepalive_max_pings, ""), remaining_sec: rem }
 }
 
 pub struct DoomLoopState {

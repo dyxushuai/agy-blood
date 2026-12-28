@@ -1,4 +1,4 @@
-/// Pure-Blood SQLite 3 storage: schema, WAL, batched trigram indexing, BM25/RRF search, CAS meta, reads, checkpoints.
+/// Pure-Blood SQLite 3 storage: schema, WAL, FTS5/BM25/RRF search, CAS meta, reads, checkpoints.
 namespace agy_rt
 
 pub const MAX_CHUNK_BYTES: u64 = 4096u64
@@ -7,7 +7,6 @@ pub const RRF_K: f64 = 60.0
 pub linear struct Store { pub db: bsqlite.Database, pub path: str }
 pub struct IndexRequest { pub session_id: str, pub worktree: str, pub agent: str, pub kind: str, pub label: str, pub content: str }
 pub struct IndexResult { pub source_id: str, pub bytes_total: u64, pub chunk_count: u64, pub deduped: bool }
-pub struct TrigramJob { pub source_id: str, pub session_id: str, pub ord: i64, pub body: str }
 pub struct HotChunk { pub source_id: str, pub session_id: str, pub worktree: str, pub ord: i64, pub title: str, pub body: str, pub body_lower: str }
 pub struct SearchHit { pub source_id: str, pub ord: i64, pub title: str, pub snippet: str, pub score: f64, pub truncated: bool }
 pub struct FileReadRecord { pub session_id: str, pub file_path: str, pub start_line: i64, pub end_line: i64, pub mtime_ns: i64, pub file_size: i64, pub ctime_ns: i64, pub ino: i64, pub byte_est: i64, pub read_ts: i64, pub bypass_armed: bool, pub read_step: i64, pub read_turn_seq: i64, pub read_context_tokens: i64 }
@@ -48,7 +47,7 @@ pub fn Store.open(path: str, hook_mode: bool) -> Store needs { std.sys.Fs, std.s
         let _ = try { db.exec("PRAGMA cache_size = -16384;")? }
     }
     let ready = match try { db.query("SELECT value FROM meta WHERE key = 'schema_version' LIMIT 1")? } {
-        .Ok(r) => r.len() > 0u64 && cell_str(r, 0u64, 0u64) == "blood-1",
+        .Ok(r) => r.len() > 0u64 && cell_str(r, 0u64, 0u64) == "blood-2",
         .Err(e) => if e is .NotFound { false } else { fail e },
     }
     if !ready { init_schema(mut db)? }
@@ -72,34 +71,24 @@ CREATE INDEX IF NOT EXISTS idx_sources_hash ON sources(session_id, content_hash)
 CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, worktree TEXT NOT NULL, agent TEXT NOT NULL, kind TEXT NOT NULL, tool TEXT, key TEXT, path TEXT, ok INTEGER NOT NULL DEFAULT 1, exit_code INTEGER, bytes INTEGER NOT NULL DEFAULT 0, body TEXT, turn INTEGER NOT NULL DEFAULT 0, sandbox_bytes INTEGER NOT NULL DEFAULT 0, returned_bytes INTEGER NOT NULL DEFAULT 0, output_bytes INTEGER, execution_receipt TEXT, source_id TEXT, created_at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_events_session ON events(session_id);
 CREATE TABLE IF NOT EXISTS file_reads (session_id TEXT NOT NULL, file_path TEXT NOT NULL, start_line INTEGER NOT NULL, end_line INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, file_size INTEGER NOT NULL, ctime_ns INTEGER NOT NULL, ino INTEGER NOT NULL, byte_est INTEGER NOT NULL DEFAULT 0, read_ts INTEGER NOT NULL, bypass_armed INTEGER NOT NULL DEFAULT 0, read_step INTEGER NOT NULL DEFAULT 0, read_turn_seq INTEGER NOT NULL DEFAULT 0, read_context_tokens INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (session_id, file_path, start_line, end_line));
-CREATE TABLE IF NOT EXISTS file_snapshots (session_id TEXT NOT NULL, file_path TEXT NOT NULL, start_line INTEGER NOT NULL, end_line INTEGER NOT NULL, sha256 TEXT NOT NULL, mtime_ns INTEGER NOT NULL, file_size INTEGER NOT NULL, ino INTEGER NOT NULL, raw_bytes INTEGER NOT NULL DEFAULT 0, content_gz BLOB NOT NULL, updated_ts INTEGER NOT NULL, bypass_armed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (session_id, file_path, start_line, end_line));
 CREATE TABLE IF NOT EXISTS repo_cache (workspace_dir TEXT NOT NULL, head_sha TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, updated_ts INTEGER NOT NULL, PRIMARY KEY (workspace_dir, head_sha, kind));
-CREATE TABLE IF NOT EXISTS ghost_interceptions (session_id TEXT NOT NULL, file_path TEXT NOT NULL, file_size INTEGER NOT NULL DEFAULT 0, cutoff_bytes INTEGER NOT NULL DEFAULT 46080, blocked_ts INTEGER NOT NULL, recall_reads INTEGER NOT NULL DEFAULT 0, recall_bytes INTEGER NOT NULL DEFAULT 0, recall_closed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (session_id, file_path));
 CREATE TABLE IF NOT EXISTS session_checkpoints (session_id TEXT PRIMARY KEY, worktree TEXT NOT NULL DEFAULT '', modified_files_json TEXT NOT NULL DEFAULT '[]', last_test_json TEXT, last_build_json TEXT, updated_ts INTEGER NOT NULL, updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS outline_cache (file_path TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL, file_size INTEGER NOT NULL, line_count INTEGER NOT NULL, symbols_json TEXT NOT NULL, updated_ts INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS chunk_bodies (id INTEGER PRIMARY KEY AUTOINCREMENT, source_id TEXT NOT NULL, session_id TEXT NOT NULL, ord INTEGER NOT NULL, worktree TEXT NOT NULL, agent TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, UNIQUE(source_id, session_id, ord));
-CREATE TABLE IF NOT EXISTS chunk_trigrams (tri TEXT NOT NULL, source_id TEXT NOT NULL, session_id TEXT NOT NULL, ord INTEGER NOT NULL);
-CREATE INDEX IF NOT EXISTS idx_chunk_trigrams_tri ON chunk_trigrams(tri);
-CREATE INDEX IF NOT EXISTS idx_chunk_trigrams_src ON chunk_trigrams(source_id, session_id);
 CREATE VIRTUAL TABLE IF NOT EXISTS chunks USING fts5(body, title, content='chunk_bodies', content_rowid='id', tokenize='porter unicode61 remove_diacritics 2');
 CREATE TRIGGER IF NOT EXISTS chunks_ai AFTER INSERT ON chunk_bodies BEGIN INSERT INTO chunks(rowid, body, title) VALUES (new.id, new.body, new.title); END;
 CREATE TRIGGER IF NOT EXISTS chunks_ad AFTER DELETE ON chunk_bodies BEGIN INSERT INTO chunks(chunks, rowid, body, title) VALUES('delete', old.id, old.body, old.title); END;
 CREATE TRIGGER IF NOT EXISTS chunks_au AFTER UPDATE ON chunk_bodies BEGIN INSERT INTO chunks(chunks, rowid, body, title) VALUES('delete', old.id, old.body, old.title); INSERT INTO chunks(rowid, body, title) VALUES (new.id, new.body, new.title); END;
-INSERT INTO meta(key, value) VALUES ('schema_version', 'blood-1') ON CONFLICT(key) DO UPDATE SET value = excluded.value;
+DROP TABLE IF EXISTS chunk_trigrams;
+DROP TABLE IF EXISTS file_snapshots;
+DROP TABLE IF EXISTS ghost_interceptions;
+INSERT INTO meta(key, value) VALUES ('schema_version', 'blood-2') ON CONFLICT(key) DO UPDATE SET value = excluded.value;
 "#)?
     ()
 }
 
 pub fn cell_str(rows: bsqlite.RowSet, row: u64, col: u64) -> str { if rows.cell(row, col) is .Some(v) && v.as_str() is .Some(s) { s.clone() } else { "" } }
 pub fn cell_i64(rows: bsqlite.RowSet, row: u64, col: u64) -> i64 { if rows.cell(row, col) is .Some(v) && v.as_i64() is .Some(n) { n } else { 0i64 } }
-priv fn cell_blob(rows: bsqlite.RowSet, row: u64, col: u64) -> Vec<u8> {
-    if rows.cell(row, col) is .Some(v) && v.as_blob() is .Some(bs) {
-        let out: Vec<u8> = Vec.with_capacity(bs.len())
-        for b in bs { out.push(b) }
-        return out
-    }
-    []
-}
 
 pub fn Store.get_meta(mut s: Store, key: str) -> Option<str> needs { std.sys.Fs } fails { bsqlite.Error } {
     let rows = s.db.query_params("SELECT value FROM meta WHERE key = ? LIMIT 1", [bsqlite.OwnedVal.text(key)])?
@@ -219,8 +208,8 @@ priv fn step_stmt(mut st: bsqlite.Statement, mut db: bsqlite.Database) needs { s
     st.reset(mut db)?
 }
 
-/// Inserts source + chunk_bodies (updating FTS5 immediately) and returns pending trigram jobs.
-pub fn Store.index_content_fast(mut s: Store, req: IndexRequest) -> (IndexResult, Vec<TrigramJob>) needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+/// Collision-free `source_id` incorporating session + content hash + timestamp inside `transaction_immediate`.
+pub fn Store.index_content(mut s: Store, req: IndexRequest) -> IndexResult needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
     s.touch_clock()
     let hash = sha256_hex(req.content)
     let sid_hash = sha256_hex("${req.session_id}:$hash")
@@ -236,7 +225,7 @@ pub fn Store.index_content_fast(mut s: Store, req: IndexRequest) -> (IndexResult
             let bytes = cell_i64(existing, 0u64, 1u64).to_u64()
             let cc = cell_i64(existing, 0u64, 2u64).to_u64()
             let _ = db.exec_params("UPDATE sources SET accessed_ts = ? WHERE id = ?", [bsqlite.OwnedVal.Int(ts), bsqlite.OwnedVal.text(sid)])?
-            return (IndexResult { source_id: sid, bytes_total: bytes, chunk_count: cc, deduped: true }, [])
+            return IndexResult { source_id: sid, bytes_total: bytes, chunk_count: cc, deduped: true }
         }
         let short_id: view str = sid_hash[0..16]
         let source_id = "src_${short_id}_${ts}"
@@ -244,7 +233,6 @@ pub fn Store.index_content_fast(mut s: Store, req: IndexRequest) -> (IndexResult
             "INSERT INTO sources(id, session_id, worktree, agent, kind, label, bytes_total, chunk_count, created_ts, created_at, accessed_ts, content_hash, origin_session_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?, ?, ?)",
             [bsqlite.OwnedVal.text(source_id), bsqlite.OwnedVal.text(req.session_id), bsqlite.OwnedVal.text(req.worktree), bsqlite.OwnedVal.text(req.agent), bsqlite.OwnedVal.text(req.kind), bsqlite.OwnedVal.text(req.label), bsqlite.OwnedVal.Int(req.content.len().to_i64()), bsqlite.OwnedVal.Int(chunks.len().to_i64()), bsqlite.OwnedVal.Int(ts), bsqlite.OwnedVal.Int(ts), bsqlite.OwnedVal.text(hash), bsqlite.OwnedVal.text(req.session_id)],
         )?
-        let jobs: Vec<TrigramJob> = Vec.with_capacity(chunks.len())
         let st_body = db.prepare("INSERT INTO chunk_bodies(source_id, session_id, ord, worktree, agent, title, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")?
         let body_res = try {
             st_body.bind(1u32, bsqlite.OwnedVal.text(source_id))?
@@ -257,68 +245,12 @@ pub fn Store.index_content_fast(mut s: Store, req: IndexRequest) -> (IndexResult
                 st_body.bind(3u32, bsqlite.OwnedVal.Int(ord_i64))?
                 st_body.bind(7u32, bsqlite.OwnedVal.text(body))?
                 step_stmt(mut st_body, mut db)?
-                jobs.push(TrigramJob { source_id: source_id.clone(), session_id: req.session_id.clone(), ord: ord_i64, body: body.clone() })
             }
         }
         finish_stmt(move st_body, mut db)
         body_res?
-        (IndexResult { source_id, bytes_total: req.content.len(), chunk_count: chunks.len(), deduped: false }, jobs)
+        IndexResult { source_id, bytes_total: req.content.len(), chunk_count: chunks.len(), deduped: false }
     })?
-}
-
-/// Inserts batched trigrams for pending jobs, skipping any source purged before drain.
-pub fn Store.index_trigram_batch(mut s: Store, jobs: [TrigramJob]) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
-    if jobs.is_empty() { return 0u64 }
-    let tri_batch_sql = build_tri_batch_sql(16u64)
-    s.db.transaction_immediate(|mut db| {
-        let done = 0u64
-        let st_t16 = db.prepare(tri_batch_sql)?
-        let t16_res = try {
-            let st_t1 = db.prepare("INSERT INTO chunk_trigrams(tri, source_id, session_id, ord) VALUES (?1, ?2, ?3, ?4)")?
-            let t1_res = try {
-                for j in 0..jobs.len() {
-                    let job = jobs[j]
-                    let alive = db.query_params("SELECT 1 FROM sources WHERE id = ? LIMIT 1", [bsqlite.OwnedVal.text(job.source_id)])?
-                    if alive.len() == 0u64 { continue }
-                    let tris = extract_trigrams(job.body)
-                    for slot in 0..16u64 {
-                        st_t16.bind((slot * 4u64 + 2u64).to_u32(), bsqlite.OwnedVal.text(job.source_id))?
-                        st_t16.bind((slot * 4u64 + 3u64).to_u32(), bsqlite.OwnedVal.text(job.session_id))?
-                        st_t16.bind((slot * 4u64 + 4u64).to_u32(), bsqlite.OwnedVal.Int(job.ord))?
-                    }
-                    st_t1.bind(2u32, bsqlite.OwnedVal.text(job.source_id))?
-                    st_t1.bind(3u32, bsqlite.OwnedVal.text(job.session_id))?
-                    st_t1.bind(4u32, bsqlite.OwnedVal.Int(job.ord))?
-                    let idx = 0u64
-                    while idx + 16u64 <= tris.len() {
-                        for slot in 0..16u64 {
-                            st_t16.bind((slot * 4u64 + 1u64).to_u32(), bsqlite.OwnedVal.text(tris[idx + slot]))?
-                        }
-                        step_stmt(mut st_t16, mut db)?
-                        idx += 16u64
-                    }
-                    while idx < tris.len() {
-                        st_t1.bind(1u32, bsqlite.OwnedVal.text(tris[idx]))?
-                        step_stmt(mut st_t1, mut db)?
-                        idx += 1u64
-                    }
-                    done += 1u64
-                }
-            }
-            finish_stmt(move st_t1, mut db)
-            t1_res?
-        }
-        finish_stmt(move st_t16, mut db)
-        t16_res?
-        done
-    })?
-}
-
-/// Collision-free `source_id` incorporating session + content hash + timestamp inside `transaction_immediate`.
-pub fn Store.index_content(mut s: Store, req: IndexRequest) -> IndexResult needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
-    let (res, jobs) = s.index_content_fast(req)?
-    if !jobs.is_empty() { let _ = s.index_trigram_batch(jobs)? }
-    res
 }
 
 priv fn merge_rrf(
@@ -402,37 +334,21 @@ pub fn Store.search(
         }
         merge_rrf(items, q_terms, mut scores, mut sids, mut ords, mut titles, mut bodies)
     }
-    // Skip Pass 2 trigram scan when Pass 1 FTS5 satisfied the page or matched a pure ASCII word query.
+    // Pass 2: scoped chunk_bodies substring scan for CJK, arbitrary substrings, or FTS5 misses.
     let need_hits = limit + offset
-    if exact_fts_hits < need_hits && !(exact_fts_hits > 0u64 && is_pure_ascii_word_query(q_lower)) {
-        let q_tris = extract_trigrams(q_lower)
-        if !q_tris.is_empty() && pick_rarest_trigram(mut s, q_tris)? is .Some(probe) {
-            let (sc_sql, sc_params) = scope_sql_clause(sc, "b.")
-            let tri_params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(probe)]
-            for p in sc_params { tri_params.push(p.clone()) }
-            let tri_rows = s.db.query_params("SELECT DISTINCT b.source_id, b.ord, b.title, b.body FROM chunk_trigrams t JOIN chunk_bodies b ON b.source_id = t.source_id AND b.session_id = t.session_id AND b.ord = t.ord WHERE t.tri = ?${sc_sql} LIMIT 120", tri_params)?
-            let matched: Vec<(str, i64, str, str)> = []
-            for r in 0..tri_rows.len() {
-                let body = cell_str(tri_rows, r, 3u64)
-                if agy_core.ascii_lower(body).contains(q_lower) {
-                    matched.push((cell_str(tri_rows, r, 0u64), cell_i64(tri_rows, r, 1u64), cell_str(tri_rows, r, 2u64), body))
-                }
-            }
-            let fallback_terms: Vec<str> = [q_lower.clone()]
-            merge_rrf(matched, if q_terms.is_empty() { fallback_terms } else { q_terms.clone() }, mut scores, mut sids, mut ords, mut titles, mut bodies)
-        }
-    }
-    if scores.len() == 0u64 && q_lower.len() >= 2u64 {
+    if (exact_fts_hits < need_hits && !(exact_fts_hits > 0u64 && is_pure_ascii_word_query(q_lower))) || scores.len() == 0u64 {
         let (sc_sql, sc_params) = scope_sql_clause(sc, "")
-        let scan_rows = s.db.query_params("SELECT source_id, ord, title, body FROM chunk_bodies WHERE 1=1${sc_sql} ORDER BY id DESC LIMIT 256", sc_params)?
-        let rank = 0u64
+        let scan_rows = s.db.query_params("SELECT source_id, ord, title, body FROM chunk_bodies WHERE 1=1${sc_sql} ORDER BY id DESC LIMIT 2048", sc_params)?
+        let matched: Vec<(str, i64, str, str)> = []
         for r in 0..scan_rows.len() {
             let body = cell_str(scan_rows, r, 3u64)
-            if !agy_core.ascii_lower(body).contains(q_lower) { continue }
-            let sid = cell_str(scan_rows, r, 0u64); let ord = cell_i64(scan_rows, r, 1u64)
-            rank += 1u64; let key = "$sid:$ord"
-            scores.insert(key.clone(), (scores.lookup(key) ?? 0.0) + (1.0 / (RRF_K + rank.to_f64())))
-            sids.insert(key.clone(), sid); ords.insert(key.clone(), ord); titles.insert(key.clone(), cell_str(scan_rows, r, 2u64)); bodies.insert(key, body)
+            if agy_core.ascii_lower(body).contains(q_lower) {
+                matched.push((cell_str(scan_rows, r, 0u64), cell_i64(scan_rows, r, 1u64), cell_str(scan_rows, r, 2u64), body))
+            }
+        }
+        if !matched.is_empty() {
+            let fallback_terms: Vec<str> = [q_lower.clone()]
+            merge_rrf(matched, if q_terms.is_empty() { fallback_terms } else { q_terms.clone() }, mut scores, mut sids, mut ords, mut titles, mut bodies)
         }
     }
     let hits: Vec<SearchHit> = []; let keys = scores.keys_view()
@@ -596,30 +512,10 @@ pub fn Store.load_hot_chunks(mut s: Store, max_chunks: u64) -> (Vec<HotChunk>, b
 
 pub fn Store.invalidate_file_reads_all_sessions(mut s: Store, file_path: str) needs { std.sys.Fs } fails { bsqlite.Error } {
     let _ = s.db.exec_params("DELETE FROM file_reads WHERE file_path = ?", [bsqlite.OwnedVal.text(file_path)])?
-    let _ = s.db.exec_params("DELETE FROM file_snapshots WHERE file_path = ?", [bsqlite.OwnedVal.text(file_path)])?
 }
 
-pub fn Store.clear_session_reads(mut s: Store, session_id: str, clear_snaps: bool) needs { std.sys.Fs } fails { bsqlite.Error } {
+pub fn Store.clear_session_reads(mut s: Store, session_id: str) needs { std.sys.Fs } fails { bsqlite.Error } {
     let _ = s.db.exec_params("DELETE FROM file_reads WHERE session_id = ?", [bsqlite.OwnedVal.text(session_id)])?
-    if clear_snaps { let _ = s.db.exec_params("DELETE FROM file_snapshots WHERE session_id = ?", [bsqlite.OwnedVal.text(session_id)])? }
-}
-
-pub fn Store.save_snapshot(mut s: Store, session_id: str, file_path: str, start_line: i64, end_line: i64, content: str, mtime_ns: i64, ino: i64) needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
-    let _ = s.db.exec_params("INSERT INTO file_snapshots(session_id, file_path, start_line, end_line, sha256, mtime_ns, file_size, ino, raw_bytes, content_gz, updated_ts, bypass_armed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0) ON CONFLICT(session_id, file_path, start_line, end_line) DO UPDATE SET sha256 = excluded.sha256, mtime_ns = excluded.mtime_ns, file_size = excluded.file_size, ino = excluded.ino, raw_bytes = excluded.raw_bytes, content_gz = excluded.content_gz, updated_ts = excluded.updated_ts",
-        [bsqlite.OwnedVal.text(session_id), bsqlite.OwnedVal.text(file_path), bsqlite.OwnedVal.Int(start_line), bsqlite.OwnedVal.Int(end_line), bsqlite.OwnedVal.text(sha256_hex(content)), bsqlite.OwnedVal.Int(mtime_ns), bsqlite.OwnedVal.Int(content.len().to_i64()), bsqlite.OwnedVal.Int(ino), bsqlite.OwnedVal.Int(content.len().to_i64()), bsqlite.OwnedVal.Blob(std.compress.gzip.compress(content)), bsqlite.OwnedVal.Int(now_ms())])?
-}
-
-pub fn Store.load_snapshot(mut s: Store, session_id: str, file_path: str, start_line: i64, end_line: i64) -> Option<str> needs { std.sys.Fs } fails { bsqlite.Error } {
-    let r = s.db.query_params("SELECT content_gz FROM file_snapshots WHERE session_id = ? AND file_path = ? AND start_line = ? AND end_line = ? LIMIT 1", [bsqlite.OwnedVal.text(session_id), bsqlite.OwnedVal.text(file_path), bsqlite.OwnedVal.Int(start_line), bsqlite.OwnedVal.Int(end_line)])?
-    if r.len() == 0u64 { return .None }
-    let dec = std.compress.gzip.Decoder.new(); let out: Vec<u8> = []
-    let _ = try { dec.push_bounded(cell_blob(r, 0u64, 0u64), 512u64 * 1024u64, mut out)? } catch { std.compress.gzip.Error.BadMagic | std.compress.gzip.Error.Corrupt | std.compress.gzip.Error.Truncated | std.compress.gzip.Error.ChecksumMismatch | std.compress.gzip.Error.OutputTooLarge => return .None }
-    let _ = try { dec.finish(mut out)? } catch { std.compress.gzip.Error.BadMagic | std.compress.gzip.Error.Corrupt | std.compress.gzip.Error.Truncated | std.compress.gzip.Error.ChecksumMismatch | std.compress.gzip.Error.OutputTooLarge => return .None }
-    match try { std.text.from_utf8(out)? } { .Ok(t) => .Some(t), .Err(_) => .None }
-}
-
-pub fn Store.record_ghost_block(mut s: Store, session_id: str, file_path: str, file_size: i64, cutoff: i64) needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
-    let _ = s.db.exec_params("INSERT INTO ghost_interceptions(session_id, file_path, file_size, cutoff_bytes, blocked_ts, recall_reads, recall_bytes, recall_closed) VALUES (?, ?, ?, ?, ?, 0, 0, 0) ON CONFLICT(session_id, file_path) DO UPDATE SET file_size = excluded.file_size, blocked_ts = excluded.blocked_ts, recall_closed = 0", [bsqlite.OwnedVal.text(session_id), bsqlite.OwnedVal.text(file_path), bsqlite.OwnedVal.Int(file_size), bsqlite.OwnedVal.Int(cutoff), bsqlite.OwnedVal.Int(now_ms())])?
 }
 
 pub fn Store.get_outline_cache(mut s: Store, file_path: str, mtime_ns: i64, file_size: i64) -> Option<str> needs { std.sys.Fs } fails { bsqlite.Error } {
@@ -676,15 +572,9 @@ pub fn Store.purge(mut s: Store, scope: str, session_id: str, worktree: str, old
     let deleted = s.db.transaction_immediate(|mut db| {
         let d = 0i64
         if scope == "all" {
-            let tbls: [str; 8] = ["chunk_trigrams","chunk_bodies","sources","events","file_reads","file_snapshots","ghost_interceptions","session_checkpoints"]
-            for i in 0..8u64 { d += db.exec_params("DELETE FROM ${tbls[i]}", [])? }
+            let tbls: [str; 5] = ["chunk_bodies","sources","events","file_reads","session_checkpoints"]
+            for i in 0..5u64 { d += db.exec_params("DELETE FROM ${tbls[i]}", [])? }
         } else if scope == "worktree" && !worktree.is_empty() {
-            let seen: Set<str> = Set.new(); let ids: Vec<str> = []
-            let cr = db.query_params("SELECT DISTINCT source_id FROM chunk_bodies WHERE worktree = ?", [bsqlite.OwnedVal.text(worktree)])?
-            for r in 0..cr.len() { let id = cell_str(cr, r, 0u64); if seen.insert(id.clone()) { ids.push(id) } }
-            let sr = db.query_params("SELECT id FROM sources WHERE worktree = ?", [bsqlite.OwnedVal.text(worktree)])?
-            for r in 0..sr.len() { let id = cell_str(sr, r, 0u64); if seen.insert(id.clone()) { ids.push(id) } }
-            for id in ids { d += db.exec_params("DELETE FROM chunk_trigrams WHERE source_id = ?", [bsqlite.OwnedVal.text(id)])? }
             d += db.exec_params("DELETE FROM chunk_bodies WHERE worktree = ?", [bsqlite.OwnedVal.text(worktree)])?
             d += db.exec_params("DELETE FROM sources WHERE worktree = ?", [bsqlite.OwnedVal.text(worktree)])?
             d += db.exec_params("DELETE FROM events WHERE worktree = ?", [bsqlite.OwnedVal.text(worktree)])?
@@ -692,13 +582,12 @@ pub fn Store.purge(mut s: Store, scope: str, session_id: str, worktree: str, old
             let sr = db.query_params("SELECT id FROM sources WHERE accessed_ts < ?", [bsqlite.OwnedVal.Int(cutoff)])?
             for r in 0..sr.len() {
                 let id = cell_str(sr, r, 0u64)
-                d += db.exec_params("DELETE FROM chunk_trigrams WHERE source_id = ?", [bsqlite.OwnedVal.text(id)])?
                 d += db.exec_params("DELETE FROM chunk_bodies WHERE source_id = ?", [bsqlite.OwnedVal.text(id)])?
                 d += db.exec_params("DELETE FROM sources WHERE id = ?", [bsqlite.OwnedVal.text(id)])?
             }
         } else if !session_id.is_empty() {
-            let tbls: [str; 6] = ["chunk_trigrams","chunk_bodies","sources","events","file_reads","file_snapshots"]
-            for i in 0..6u64 { d += db.exec_params("DELETE FROM ${tbls[i]} WHERE session_id = ?", [bsqlite.OwnedVal.text(session_id)])? }
+            let tbls: [str; 4] = ["chunk_bodies","sources","events","file_reads"]
+            for i in 0..4u64 { d += db.exec_params("DELETE FROM ${tbls[i]} WHERE session_id = ?", [bsqlite.OwnedVal.text(session_id)])? }
         }
         d
     })?

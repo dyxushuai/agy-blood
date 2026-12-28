@@ -175,10 +175,11 @@ priv fn evaluate_read_tool(mut st: DaemonState, proto: agy_core.HookProtocol, to
     let info_opt: Option<std.sys.Stat> = try { std.sys.Fs.stat(abs)? }
     let .Some(info) = info_opt else { return agy_core.encode_pre_tool_allow(proto) }
     if info.kind != std.sys.FileKind.File { return agy_core.encode_pre_tool_allow(proto) }
+    let has_range = args.get("StartLine") is .Some(_) || args.get("EndLine") is .Some(_)
     let s_line: i64 = if args.get("StartLine") is .Some(n) && n.as_i64() is .Some(v) { v } else { 1i64 }
     let e_line: i64 = if args.get("EndLine") is .Some(n) && n.as_i64() is .Some(v) { v } else { 0i64 }
     let is_bounded = e_line > 0i64 && e_line >= s_line && (e_line - s_line + 1i64).to_u64() <= st.cfg.max_line_range
-    if st.cfg.read_dedup && info.len >= st.cfg.read_dedup_min_bytes {
+    if st.cfg.read_dedup && !has_range && info.len >= st.cfg.read_dedup_min_bytes {
         if (try { st.store.find_file_read(session_id, abs, s_line, e_line)? }) is .Ok(.Some(prev)) {
             let age_ok = st.cfg.diff_read_max_age_ms == 0u64 || (now_ms() - prev.read_ts) <= st.cfg.diff_read_max_age_ms.to_i64()
             let unchanged = prev.mtime_ns == info.modified.ns && prev.file_size == info.len.to_i64() && prev.ino == info.inode.to_i64()
@@ -190,16 +191,6 @@ priv fn evaluate_read_tool(mut st: DaemonState, proto: agy_core.HookProtocol, to
             if age_ok && unchanged {
                 let _ = try { st.store.upsert_file_read(FileReadRecord { bypass_armed: true, ..prev })? }
                 return agy_core.encode_pre_tool_deny(proto, "Unchanged file already read ($raw_path, L$s_line-$e_line). Retry once to bypass.")
-            }
-            if age_ok && st.cfg.diff_read && !unchanged && info.len <= st.cfg.inline_outline_max_bytes {
-                if (try { st.store.load_snapshot(session_id, abs, s_line, e_line)? }) is .Ok(.Some(old_snap)) && read_text_opt(abs) is .Some(full_cur) {
-                    let cur_sl = if e_line > 0i64 && e_line >= s_line { slice_lines_raw(full_cur, s_line.to_u64(), e_line.to_u64()) } else { full_cur }
-                    let d = agy_core.unified_diff(old_snap, cur_sl, "a/$raw_path", "b/$raw_path", 2u64, 2400u64)
-                    if !d.patch.is_empty() && d.patch.len() < cur_sl.len() / 2u64 {
-                        let _ = try { st.store.upsert_file_read(FileReadRecord { bypass_armed: true, ..prev })? }
-                        return agy_core.encode_pre_tool_deny(proto, "File changed since last read (retry once for full file):\n${d.patch}")
-                    }
-                }
             }
         }
     }
@@ -214,22 +205,12 @@ priv fn evaluate_read_tool(mut st: DaemonState, proto: agy_core.HookProtocol, to
                 let saved = (try { st.store.upsert_file_read(FileReadRecord { session_id: session_id.clone(), file_path: abs.clone(), start_line: 0i64, end_line: 0i64, mtime_ns: info.modified.ns, file_size: info.len.to_i64(), ctime_ns: info.changed.ns, ino: info.inode.to_i64(), byte_est: info.len.to_i64(), read_ts: now_ms(), bypass_armed: true, read_step: 0i64, read_turn_seq: 0i64, read_context_tokens: 0i64 })? }) is .Ok
                 if !saved { return agy_core.encode_pre_tool_allow(proto) }
             }
-            let _ = try { st.store.record_ghost_block(session_id, abs, info.len.to_i64(), cutoff.to_i64())? }
             let outline = if info.len <= st.cfg.inline_outline_max_bytes { st.get_or_build_outline(abs, raw_path, info) } else { "" }
             let base = "File exceeds read guard (${info.len}B > ${cutoff}B): $raw_path. Use ranged read_file (<=800 lines) or read_slices({ outlines: [...] }), or retry once in soft mode."
             return agy_core.encode_pre_tool_deny(proto, if outline.is_empty() { base } else { "$base\n$outline" })
         }
     }
     agy_core.encode_pre_tool_allow(proto)
-}
-
-pub fn slice_lines_raw(content: str, start_line: u64, end_line: u64) -> str {
-    let lines = content.lines(); let lo = if start_line < 1u64 { 0u64 } else { start_line - 1u64 }
-    if lo >= lines.len() { return "" }
-    let hi = if end_line == 0u64 || end_line > lines.len() { lines.len() } else { end_line }
-    let out = std.bytes.Bytes.new()
-    for i in lo..hi { out.push_str(lines[i]); out.push_byte('\n') }
-    out.into_str_lossy()
 }
 
 pub fn handle_post_tool_use(mut st: DaemonState, raw_stdin: str, env_root: str, env_parent: str, env_conv: str) -> str needs { std.sys.Fs, std.sys.Clock } {
@@ -285,19 +266,36 @@ pub fn handle_post_tool_use(mut st: DaemonState, raw_stdin: str, env_root: str, 
             std.text.join(parts, "; ")
         }
         if !lbl.is_empty() { update_cmd_cp(mut st.store, session_id, cwd, lbl, res_txt) }
+    } else if tool_name == "schedule" {
+        let direct_conv = agy_core.resolve_direct_conv_id(root, env_conv)
+        if direct_conv != "default" {
+            let kr = ensure_ka(mut st, direct_conv)
+            if !first_str(args, ["CronExpression", "cronExpression"]).is_empty() {
+                kr.has_active_cron = true
+            } else if args.get("DurationSeconds") is .Some(dn) && dn.as_i64() is .Some(dur) && dur > 0i64 {
+                let until = now_ms() + (dur + 30i64) * 1000i64
+                if until > kr.schedule_suppress_until_ms { kr.schedule_suppress_until_ms = until }
+            }
+            st.keepalive_sessions.insert(direct_conv.clone(), kr)
+        }
+    } else if tool_name == "manage_task" {
+        if agy_core.ascii_lower(first_str(args, ["Action", "action"])) == "kill" {
+            let direct_conv = agy_core.resolve_direct_conv_id(root, env_conv)
+            if direct_conv != "default" && st.keepalive_sessions.lookup(direct_conv) is .Some(kr) {
+                kr.has_active_cron = false; kr.schedule_suppress_until_ms = 0i64
+                st.keepalive_sessions.insert(direct_conv.clone(), kr)
+            }
+        }
     } else if tool_name.ends_with("ctx_resume") && !(args.get("seq") is .Some(_)) {
-        let _ = try { st.store.clear_session_reads(session_id, true)? }
+        let _ = try { st.store.clear_session_reads(session_id)? }
     } else if (tool_name == "read_file" || tool_name == "view_file") && st.cfg.read_dedup {
         let p = first_str(args, ["Path", "path", "file_path", "filePath", "AbsolutePath"])
         if !p.is_empty() {
             let abs = if p.starts_with("/") { p } else { std.path.join(cwd, p) }
             if (try { std.sys.Fs.stat(abs)? }) is .Ok(info) && info.kind == std.sys.FileKind.File {
-                let s_line: i64 = if args.get("StartLine") is .Some(n) && n.as_i64() is .Some(v) { v } else { 1i64 }
-                let e_line: i64 = if args.get("EndLine") is .Some(n) && n.as_i64() is .Some(v) { v } else { 0i64 }
-                let _ = try { st.store.upsert_file_read(FileReadRecord { session_id: session_id.clone(), file_path: abs.clone(), start_line: s_line, end_line: e_line, mtime_ns: info.modified.ns, file_size: info.len.to_i64(), ctime_ns: info.changed.ns, ino: info.inode.to_i64(), byte_est: info.len.to_i64(), read_ts: now_ms(), bypass_armed: false, read_step: 0i64, read_turn_seq: 0i64, read_context_tokens: 0i64 })? }
-                if st.cfg.diff_read && info.len <= st.cfg.inline_outline_max_bytes && read_text_opt(abs) is .Some(full_t) {
-                    let sn = if e_line > 0i64 && e_line >= s_line { slice_lines_raw(full_t, s_line.to_u64(), e_line.to_u64()) } else { full_t }
-                    let _ = try { st.store.save_snapshot(session_id, abs, s_line, e_line, sn, info.modified.ns, info.inode.to_i64())? }
+                let has_range = args.get("StartLine") is .Some(_) || args.get("EndLine") is .Some(_)
+                if !has_range {
+                    let _ = try { st.store.upsert_file_read(FileReadRecord { session_id: session_id.clone(), file_path: abs.clone(), start_line: 1i64, end_line: 0i64, mtime_ns: info.modified.ns, file_size: info.len.to_i64(), ctime_ns: info.changed.ns, ino: info.inode.to_i64(), byte_est: info.len.to_i64(), read_ts: now_ms(), bypass_armed: false, read_step: 0i64, read_turn_seq: 0i64, read_context_tokens: 0i64 })? }
                 }
             }
         }
@@ -314,7 +312,7 @@ priv fn update_cmd_cp(mut store: Store, session_id: str, cwd: str, cmd_label: st
     let rlow = agy_core.ascii_lower(result_text)
     let failed = rlow.contains("fail") || rlow.contains("error") || (rlow.contains("exit=") && !rlow.contains("exit=0")) || (rlow.contains("exited with code ") && !rlow.contains("exited with code 0"))
     let tag = if failed { "FAIL" } else { "PASS" }
-    let sc = agy_core.truncate_utf8_bytes(flat, 80u64)
+    let sc = agy_core.summarize_cmd_label(cmd_label, 120u64)
     let ex = if failed && !result_text.is_empty() { agy_core.extract_failure_excerpt(result_text, 1u64, 96u64) } else { "" }
     let sum = agy_core.truncate_utf8_bytes(if ex.is_empty() { "$tag: $sc" } else { "$tag: $sc — $ex" }, 200u64)
     let mod_json = "[]"; let lt = ""; let lb = ""; let wt = cwd.clone()
@@ -392,23 +390,33 @@ pub fn handle_pre_invocation(mut st: DaemonState, raw_stdin: str, env_root: str,
     let watch = if st.cfg.cache_watch && metrics.last_context_tokens >= crit_tok { "critical" } else if st.cfg.cache_watch && metrics.last_context_tokens >= warn_tok { "warn" } else { "" }
     if !has_compact && watch.is_empty() { return "{}" }
     // FORMAL FIX #2: atomic transaction_immediate CAS prevents concurrent double-emit.
-    if !has_compact {
-        let won = (try { st.store.cas_meta("cache_watch_$watch:$direct_conv", "1")? }) is .Ok(true)
-        if !won { return "{}" }
-        return agy_core.encode_pre_invocation_anchor("[agy-blood cache-watch] Context at ${metrics.last_context_tokens}/$win_tok tokens ($watch). Consider /compact soon.")
-    }
-    let won = (try { st.store.cas_meta("compact_anchor_injected:$direct_conv", metrics.last_compaction_id)? }) is .Ok(true)
-    if !won { return "{}" }
-    let _ = try { st.store.clear_session_reads(session_id, false)? }
-    let mod_files: Vec<str> = []; let lt = ""; let lb = ""
-    if (try { st.store.get_checkpoint(session_id)? }) is .Ok(.Some(cp)) {
-        lt = cp.last_test_json; lb = cp.last_build_json
-        if (try { std.json.Doc.parse(cp.modified_files_json)? }) is .Ok(d) && d.root().is_array() {
-            let a = d.root()
-            for i in 0..a.len() { if a.at(i) is .Some(el) && el.as_str() is .Some(s) { mod_files.push(s) } }
+    if has_compact {
+        let won = (try { st.store.cas_meta("compact_anchor_injected:$direct_conv", metrics.last_compaction_id)? }) is .Ok(true)
+        if won {
+            let _ = try { st.store.clear_session_reads(session_id)? }
+            let mod_files: Vec<str> = []; let lt = ""; let lb = ""
+            if (try { st.store.get_checkpoint(session_id)? }) is .Ok(.Some(cp)) {
+                lt = cp.last_test_json; lb = cp.last_build_json
+                if (try { std.json.Doc.parse(cp.modified_files_json)? }) is .Ok(d) && d.root().is_array() {
+                    let a = d.root()
+                    for i in 0..a.len() { if a.at(i) is .Some(el) && el.as_str() is .Some(s) { mod_files.push(s) } }
+                }
+            }
+            return agy_core.encode_pre_invocation_anchor(agy_core.build_post_compact_anchor(session_id, mod_files, lt, lb, st.cfg.post_compact_anchor_max_bytes))
         }
     }
-    agy_core.encode_pre_invocation_anchor(agy_core.build_post_compact_anchor(session_id, mod_files, lt, lb, st.cfg.post_compact_anchor_max_bytes))
+    if !watch.is_empty() {
+        let epoch = if !metrics.last_compaction_id.is_empty() {
+            metrics.last_compaction_id
+        } else {
+            match try { st.store.get_meta("compact_anchor_injected:$direct_conv")? } { .Ok(.Some(v)) => v, _ => "epoch-0" }
+        }
+        let won = (try { st.store.cas_meta("cache_watch_$watch:$direct_conv", epoch)? }) is .Ok(true)
+        if won {
+            return agy_core.encode_pre_invocation_anchor("[agy-blood cache-watch] Context at ${metrics.last_context_tokens}/$win_tok tokens ($watch). Consider /compact soon.")
+        }
+    }
+    "{}"
 }
 
 pub fn handle_stop(mut st: DaemonState, raw_stdin: str, env_conv: str) -> str needs { std.sys.Fs, std.sys.Clock } {
@@ -429,7 +437,7 @@ pub fn handle_stop(mut st: DaemonState, raw_stdin: str, env_conv: str) -> str ne
     STOP_ALLOW_JSON
 }
 
-pub fn run_cli_filter(args: [str], cfg: agy_core.Config) -> (str, str, u8) needs { std.sys.Env, std.sys.Process, http.Client } {
+pub fn run_cli_filter(args: [str], cfg: agy_core.Config) -> (str, str, u8) needs { std.sys.Fs, std.sys.Env, std.sys.Process, http.Client } {
     let rule = ""; let cb = ""; let ob = ""; let sb = ""; let i = 0u64
     while i < args.len() {
         if i + 1u64 < args.len() && args[i] == "--rule" { rule = args[i + 1u64]; i += 2u64 }
@@ -459,7 +467,8 @@ pub fn run_cli_filter(args: [str], cfg: agy_core.Config) -> (str, str, u8) needs
         (agy_core.filter_cli_output(rule, ro, code_i, agy_core.MAX_FILTER_BYTES), if re.is_empty() { "" } else { agy_core.filter_cli_output(rule, re, code_i, 2000u64) })
     }
     let truncated = red_all.len() > agy_core.MAX_FILTER_BYTES; let src_id = ""
-    let wt = match uw.cd_path { .Some(d) => d, .None => "." }
+    let raw_wt = match uw.cd_path { .Some(d) => d, .None => "." }
+    let wt = match try { std.sys.Fs.resolve(raw_wt)? } { .Ok(r) => r, .Err(_) => raw_wt }
     let ls_addr = (std.sys.Env.var("ANTIGRAVITY_LS_ADDRESS") ?? "").trim()
     let csrf_tok = (std.sys.Env.var("ANTIGRAVITY_CSRF_TOKEN") ?? "").trim()
     let env_conv = (std.sys.Env.var("ANTIGRAVITY_CONVERSATION_ID") ?? "").trim()

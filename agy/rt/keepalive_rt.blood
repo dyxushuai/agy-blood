@@ -147,6 +147,15 @@ priv fn resolve_agy_bin(home: str) -> str needs { std.sys.Fs, std.sys.Env } {
     "agy"
 }
 
+priv fn local_hhmmss() -> str needs { std.sys.Process } {
+    let c = std.sys.command("date")
+    std.sys.timeout(mut c, 2u64 * 1000000000u64)
+    std.sys.arg(mut c, "+%H:%M:%S")
+    let .Ok(res) = (try { std.sys.Process.run_status(c)? }) else { return "" }
+    let s = res.stdout.trim()
+    if s.len() == 8u64 && s.byte(2u64) == ':' && s.byte(5u64) == ':' { s } else { "" }
+}
+
 pub fn send_keepalive_ping(conv_id: str, message: str, ls_addr: str, csrf_token: str, home: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
     if !agy_core.is_safe_conv_id(conv_id) { return .Err("invalid conversationId") }
     let addr = ls_addr.trim(); let tok = csrf_token.trim()
@@ -188,9 +197,14 @@ priv fn attempt_keepalive(mut st: DaemonState, conv_id: str, manual: bool, ts: i
         .Some(c) => (c.metrics.last_context_tokens, c.model_id.clone()),
         .None => (0u64, ""),
     }
+    if kr.schedule_suppress_until_ms > 0i64 && ts >= kr.schedule_suppress_until_ms {
+        kr.schedule_suppress_until_ms = 0i64
+    }
+    let has_sched = kr.has_active_cron || (kr.schedule_suppress_until_ms > ts)
     let inp = agy_core.KeepaliveInput {
         enabled: st.effective_keepalive_enabled(conv_id), manual,
         is_subagent: kr.is_subagent, is_running: kr.is_running, is_archived: kr.is_archived,
+        has_schedule: has_sched,
         stop_reason: kr.stop_reason.clone(), idle_anchor_ms: kr.idle_anchor_ms,
         last_sent_ms: kr.last_sent_ms, pending_ack: kr.pending_ack,
         pings_used: kr.pings_used, last_context_tokens: tok, model_id,
@@ -201,13 +215,15 @@ priv fn attempt_keepalive(mut st: DaemonState, conv_id: str, manual: bool, ts: i
             st.keepalive_sessions.insert(conv_id.clone(), kr)
             .Err("skipped:$reason")
         }
-        .Fire { message, .. } => {
+        .Fire { .. } => {
             if ls_addr.is_empty() || csrf.is_empty() {
                 kr.last_result = "skip:no_ls_credentials"
                 st.keepalive_sessions.insert(conv_id.clone(), kr)
                 return .Err("skipped:no_ls_credentials")
             }
-            match send_keepalive_ping(conv_id, message, ls_addr, csrf, st.home) {
+            let ts_tok = local_hhmmss()
+            let msg = agy_core.build_keepalive_message(manual, if manual { 0u64 } else { kr.pings_used + 1u64 }, st.cfg.keepalive_max_pings, ts_tok)
+            match send_keepalive_ping(conv_id, msg, ls_addr, csrf, st.home) {
                 .Ok(()) => {
                     kr.pings_used += 1u64; kr.last_sent_ms = ts; kr.pending_ack = true; kr.last_result = "sent"
                     st.metrics.keepalive_sent += 1u64
@@ -242,7 +258,6 @@ pub fn trigger_manual_warm(mut st: DaemonState, conv_id: str, ts: i64) -> Result
 
 pub fn daemon_tick(mut st: DaemonState, ts: i64) -> http.TickAction needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, http.Client } {
     if st.shutdown_requested { return .Stop }
-    if !st.pending_trigrams.is_empty() { let _ = st.drain_trigrams(4u64) }
     if ts - st.last_telemetry_ms >= 2000i64 { refresh_telemetry(mut st, ts) }
     if st.lat_dirty { st.cached_p95_ms = st.p95_latency_ms(); st.lat_dirty = false }
     if ts - st.last_keepalive_sweep_ms >= 5000i64 {

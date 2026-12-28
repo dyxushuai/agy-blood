@@ -11,7 +11,7 @@ pub enum ToolLoadingMode { FastEager, Lazy, Eager }
 pub struct Config {
     pub db_path: str = "", pub default_cwd: str = "", pub stable_prefix_only: bool = false, pub subagent_include_git: bool = false,
     pub repo_hubs: bool = true, pub read_hook: bool = true, pub read_guard_mode: ReadGuardMode = .Soft, pub read_dedup: bool = true,
-    pub read_dedup_min_bytes: u64 = 4096u64, pub diff_read: bool = false, pub diff_read_max_age_ms: u64 = 900000u64,
+    pub read_dedup_min_bytes: u64 = 4096u64, pub diff_read_max_age_ms: u64 = 900000u64,
     pub max_read_bytes: u64 = 46080u64, pub inline_outline_max_bytes: u64 = 524288u64, pub noise_max_read_bytes: u64 = 16384u64,
     pub review_max_read_bytes: u64 = 131072u64, pub shell_dump_max_bytes: u64 = 16384u64, pub max_line_range: u64 = 800u64,
     pub exec_timeout_ms: u64 = 120000u64, pub exec_env_allowlist: Vec<str> = [], pub exempt_extensions: Vec<str> = [], pub exempt_paths: Vec<str> = [],
@@ -22,7 +22,7 @@ pub struct Config {
     pub safety_window_hours: u64 = 5u64, pub safety_precheck_warn_count: u64 = 3500u64, pub safety_precheck_limit: u64 = 4400u64,
     pub safety_log_paths: Vec<str> = [], pub tool_loading: ToolLoadingMode = .FastEager, pub parse_error: Option<str> = .None,
     pub daemon_host: str = "127.0.0.1", pub daemon_port: u64 = 47891u64, pub daemon_token: str = "",
-    pub daemon_tick_ms: u64 = 500u64, pub async_trigram_index: bool = true,
+    pub daemon_tick_ms: u64 = 500u64,
     pub keepalive_enabled: bool = false, pub keepalive_ttl_sec: u64 = 300u64, pub keepalive_trigger_lead_sec: u64 = 45u64,
     pub keepalive_min_tokens: u64 = 60000u64, pub keepalive_max_pings: u64 = 1u64, pub keepalive_cooldown_ms: u64 = 15000u64,
 }
@@ -91,7 +91,7 @@ pub fn Config.apply_json(mut cfg: Config, json_text: str) {
     if jbool(r, "repoHubs") is .Some(v) { cfg.repo_hubs = v }; if jbool(r, "readHook") is .Some(v) { cfg.read_hook = v }
     if jstr(r, "readGuardMode") is .Some(v) && parse_read_guard_mode(v) is .Some(m) { cfg.read_guard_mode = m }
     if jbool(r, "readDedup") is .Some(v) { cfg.read_dedup = v }; if ju64(r, "readDedupMinBytes") is .Some(v) { cfg.read_dedup_min_bytes = v }
-    if jbool(r, "diffRead") is .Some(v) { cfg.diff_read = v }; if ju64(r, "maxReadBytes") is .Some(v) && v >= 1024u64 { cfg.max_read_bytes = v }
+    if ju64(r, "maxReadBytes") is .Some(v) && v >= 1024u64 { cfg.max_read_bytes = v }
     if ju64(r, "noiseMaxReadBytes") is .Some(v) && v >= 1024u64 { cfg.noise_max_read_bytes = v }; if ju64(r, "reviewMaxReadBytes") is .Some(v) && v >= 1024u64 { cfg.review_max_read_bytes = v }
     if ju64(r, "shellDumpMaxBytes") is .Some(v) && v >= 1024u64 { cfg.shell_dump_max_bytes = v }; if ju64(r, "maxLineRange") is .Some(v) && v >= 10u64 { cfg.max_line_range = v }
     if ju64(r, "execTimeoutMs") is .Some(v) && v >= 1000u64 { cfg.exec_timeout_ms = v }; if jbool(r, "cliFilter") is .Some(v) { cfg.cli_filter = v }
@@ -108,7 +108,6 @@ pub fn Config.apply_json(mut cfg: Config, json_text: str) {
     if opt_str_list(r, "execEnvAllowlist", false) is .Some(l) { cfg.exec_env_allowlist = l }; if opt_str_list(r, "safetyLogPaths", false) is .Some(l) { cfg.safety_log_paths = l }
     if jstr(r, "daemonHost") is .Some(v) { cfg.daemon_host = v }; if ju64(r, "daemonPort") is .Some(v) && v >= 1u64 && v <= 65535u64 { cfg.daemon_port = v }
     if jstr(r, "daemonToken") is .Some(v) { cfg.daemon_token = v }; if ju64(r, "daemonTickMs") is .Some(v) && v >= 50u64 && v <= 10000u64 { cfg.daemon_tick_ms = v }
-    if jbool(r, "asyncTrigramIndex") is .Some(v) { cfg.async_trigram_index = v }
     if jbool(r, "keepaliveEnabled") is .Some(v) { cfg.keepalive_enabled = v }; if ju64(r, "keepaliveTtlSec") is .Some(v) && v >= 30u64 && v <= 3600u64 { cfg.keepalive_ttl_sec = v }
     if ju64(r, "keepaliveTriggerLeadSec") is .Some(v) && v >= 5u64 && v <= 300u64 { cfg.keepalive_trigger_lead_sec = v }
     if ju64(r, "keepaliveMinTokens") is .Some(v) { cfg.keepalive_min_tokens = v }
@@ -123,7 +122,6 @@ pub fn Config.apply_env_pair(mut cfg: Config, key: str, value: str) {
     else if key == "AGY_BLOOD_READ_HOOK" && parse_bool_flag(v) is .Some(b) { cfg.read_hook = b }
     else if key == "AGY_BLOOD_READ_GUARD_MODE" && parse_read_guard_mode(v) is .Some(m) { cfg.read_guard_mode = m }
     else if key == "AGY_BLOOD_READ_DEDUP" && parse_bool_flag(v) is .Some(b) { cfg.read_dedup = b }
-    else if key == "AGY_BLOOD_DIFF_READ" && parse_bool_flag(v) is .Some(b) { cfg.diff_read = b }
     else if key == "AGY_BLOOD_CLI_FILTER" && parse_bool_flag(v) is .Some(b) { cfg.cli_filter = b }
     else if (key == "AGY_BLOOD_NO_CLI_FILTER" || key == "AGY_BLOOD_DISABLE_CLI_FILTER") && parse_bool_flag(v) is .Some(b) { cfg.cli_filter = !b }
     else if key == "AGY_BLOOD_SECRET_REDACTION" && parse_bool_flag(v) is .Some(b) { cfg.secret_redaction = b }
@@ -136,7 +134,6 @@ pub fn Config.apply_env_pair(mut cfg: Config, key: str, value: str) {
     else if key == "AGY_BLOOD_DAEMON_HOST" && !v.is_empty() { cfg.daemon_host = v.clone() }
     else if key == "AGY_BLOOD_DAEMON_PORT" { let p: Option<u64> = try { std.num.parse_u64(v)? }; if p is .Some(n) && n >= 1u64 && n <= 65535u64 { cfg.daemon_port = n } }
     else if key == "AGY_BLOOD_DAEMON_TOKEN" { cfg.daemon_token = v.clone() }
-    else if key == "AGY_BLOOD_ASYNC_TRIGRAM_INDEX" && parse_bool_flag(v) is .Some(b) { cfg.async_trigram_index = b }
     else if key == "AGY_BLOOD_KEEPALIVE_ENABLED" && parse_bool_flag(v) is .Some(b) { cfg.keepalive_enabled = b }
     else if key == "AGY_BLOOD_KEEPALIVE_TTL_SEC" { let p: Option<u64> = try { std.num.parse_u64(v)? }; if p is .Some(n) && n >= 30u64 && n <= 3600u64 { cfg.keepalive_ttl_sec = n } }
     else if key == "AGY_BLOOD_KEEPALIVE_MIN_TOKENS" { let p: Option<u64> = try { std.num.parse_u64(v)? }; if p is .Some(n) { cfg.keepalive_min_tokens = n } }

@@ -796,18 +796,7 @@ def suite_e(plugin_dir):
                 }],
                 cwd=repo_dir,
             )
-            tri_deadline = time.monotonic() + 3.0
-            pending = -1
-            while time.monotonic() < tri_deadline:
-                _, _, hraw = _http_json(f"{p1_base}/health")
-                pending = json.loads(hraw).get("pendingTrigrams", -1)
-                if pending == 0:
-                    break
-                time.sleep(0.05)
-            assert pending == 0, f"pendingTrigrams did not drain to 0: {pending}"
-            stats_tri = _rpc_result(p1_base, "daemon.stats")
-            assert stats_tri.get("trigramQueued", 0) >= 1 and stats_tri.get("trigramDone", 0) >= 1, f"unexpected trigram stats: {stats_tri}"
-
+            # Immediate substring search & default-session worktree fallback
             tri_rep, _ = mcp_http_roundtrip(
                 p1_base,
                 "context",
@@ -816,10 +805,16 @@ def suite_e(plugin_dir):
                     "id": 21,
                     "method": "tools/call",
                     "params": {"name": "ctx_search", "arguments": {"cwd": repo_dir, "sessionId": "sess-tri", "queries": ["trigram_xyz"]}},
+                }, {
+                    "jsonrpc": "2.0",
+                    "id": 22,
+                    "method": "tools/call",
+                    "params": {"name": "ctx_search", "arguments": {"cwd": repo_dir, "queries": ["trigram_xyz"]}},
                 }],
                 cwd=repo_dir,
             )
-            assert "trigram_xyz" in tool_text(tri_rep[21]), f"async trigram search missed substring: {tool_text(tri_rep[21])}"
+            assert "trigram_xyz" in tool_text(tri_rep[21]), f"substring search missed: {tool_text(tri_rep[21])}"
+            assert "trigram_xyz" in tool_text(tri_rep[22]), f"default-session worktree search missed: {tool_text(tri_rep[22])}"
 
             # 5. Real-time incremental transcript tailing & doom-loop E2E
             tx_doom = os.path.join(tmp, "tx_doom.jsonl")

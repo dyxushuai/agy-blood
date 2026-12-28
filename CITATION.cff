@@ -13,7 +13,7 @@ abstract: >-
   Codex CLI, and Pi. Compiled to a single multicall binary with zero Node.js
   dependency and zero custom C FFI, it provides 12 Streamable HTTP MCP tools
   (/mcp/fast and /mcp/context), 5 lifecycle hooks over JSON-RPC /rpc, opt-in
-  KV-cache TTL keepalive, SQLite WAL storage with FTS5 and CJK trigram search,
+  KV-cache TTL keepalive, SQLite WAL storage with FTS5 and CJK substring search,
   hint-guarded secret redaction, SSRF protection, 16 seeded property test
   suites, and 4 TLA+ specifications verified with everystate.
 authors:

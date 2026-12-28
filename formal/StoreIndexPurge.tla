@@ -2,14 +2,13 @@
 EXTENDS Naturals, FiniteSets
 
 \* Models Store.index_content (collision-free source_id inside transaction_immediate),
-\* Store.search (session/worktree scoped), and Store.purge (worktree deletes trigrams).
+\* Store.search (session/worktree scoped), and Store.purge (worktree deletes chunk_bodies & sources).
 VARIABLES
     sources,    \* set of [id, sess, wt, hash]
     chunks,     \* set of [sid, sess, wt]
-    trigrams,   \* set of [sid, sess]
     collision
 
-vars == <<sources, chunks, trigrams, collision>>
+vars == <<sources, chunks, collision>>
 
 Sessions == {1, 2}
 Worktrees == {1, 2}
@@ -19,7 +18,6 @@ SameMs == {1} \* worst case: identical wall-clock millisecond
 Init ==
     /\ sources = {}
     /\ chunks = {}
-    /\ trigrams = {}
     /\ collision = FALSE
 
 \* Fixed source_id incorporates session_id + content hash + timestamp, preventing cross-session PK collision.
@@ -30,23 +28,19 @@ Index(s, w, h, ts) ==
        ELSE LET id == s * 100 + h * 10 + ts
             IN IF \E rec \in sources : rec.id = id
                THEN /\ collision' = TRUE
-                    /\ UNCHANGED <<sources, chunks, trigrams>>
+                    /\ UNCHANGED <<sources, chunks>>
                ELSE /\ sources' = sources \cup {[id |-> id, sess |-> s, wt |-> w, hash |-> h]}
                     /\ chunks' = chunks \cup {[sid |-> id, sess |-> s, wt |-> w]}
-                    /\ trigrams' = trigrams \cup {[sid |-> id, sess |-> s]}
                     /\ UNCHANGED collision
 
 PurgeWorktree(w) ==
-    LET deadIds == {r.id : r \in {x \in sources : x.wt = w}}
-    IN /\ sources' = {r \in sources : r.wt # w}
-       /\ chunks' = {c \in chunks : c.wt # w}
-       /\ trigrams' = {t \in trigrams : t.sid \notin deadIds}
-       /\ UNCHANGED collision
+    /\ sources' = {r \in sources : r.wt # w}
+    /\ chunks' = {c \in chunks : c.wt # w}
+    /\ UNCHANGED collision
 
 PurgeSession(s) ==
     /\ sources' = {r \in sources : r.sess # s}
     /\ chunks' = {c \in chunks : c.sess # s}
-    /\ trigrams' = {t \in trigrams : t.sess # s}
     /\ UNCHANGED collision
 
 Next ==
@@ -57,8 +51,7 @@ Next ==
 Spec == Init /\ [][Next]_vars
 
 ReferentialIntegrity ==
-    /\ \A c \in chunks : \E r \in sources : r.id = c.sid
-    /\ \A t \in trigrams : \E r \in sources : r.id = t.sid
+    \A c \in chunks : \E r \in sources : r.id = c.sid
 
 DedupCompleteness ==
     \A r \in sources : \E c \in chunks : c.sid = r.id

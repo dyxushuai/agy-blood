@@ -1,4 +1,4 @@
-/// `agy.rt`: consolidated runtime (SQLite FTS5/trigram store, fast tools, context tools, hooks, MCP host).
+/// `agy.rt`: consolidated runtime (SQLite FTS5 store, fast tools, context tools, hooks, MCP host).
 Package {
     name: "agy.rt"
     version: "0.3.1"

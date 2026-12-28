@@ -1,6 +1,6 @@
 namespace agy_rt
 
-test "daemon async trigram queue, global outline LRU, edit locks, and cross-session invalidation" {
+test "daemon immediate CJK search, default-session worktree fallback, outline LRU, and read_dedup" {
     provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         let td = std.r#test.TempDir.with_prefix("agy-daemon-state")?
         defer std.r#test.TempDir.close_quiet(move td)
@@ -10,12 +10,12 @@ test "daemon async trigram queue, global outline LRU, edit locks, and cross-sess
         let st = DaemonState.open(cfg, db_path, root, root)?
         defer DaemonState.close(move st)
 
-        // 1. Async ctx_index queues trigrams; ctx_search flushes for immediate CJK consistency
+        // 1. ctx_index is immediately searchable for CJK and visible from sid="default" in same worktree
         let _ = st.dispatch_tool("ctx_index", "{\"content\":\"路由网关和缓存保活设计文档\",\"label\":\"zh-doc\"}", root, "s1")
-        assert st.pending_trigrams.len() == 1u64
         let sr = st.dispatch_tool("ctx_search", "{\"queries\":[\"路由网关\"]}", root, "s1")
-        assert st.pending_trigrams.is_empty() && st.metrics.trigram_done >= 1u64
         assert std.text.show(sr).contains("zh-doc")
+        let sr_def = st.dispatch_tool("ctx_search", "{\"queries\":[\"路由网关\"]}", root, "default")
+        assert std.text.show(sr_def).contains("zh-doc")
 
         // 2. Global outline LRU hit/miss
         let src = std.path.join(root, "sample.blood")
@@ -28,27 +28,49 @@ test "daemon async trigram queue, global outline LRU, edit locks, and cross-sess
         let rs_out = st.dispatch_tool("read_slices", "{\"outlines\":[\"sample.blood\"]}", root, "s1")
         assert std.text.show(rs_out).contains("alpha") && st.metrics.outline_hits == 2u64
 
-        // 3. Cross-session edit lock conflict detection
-        assert st.try_acquire_edit_locks("s1", [src.clone()], 1000i64) is .Ok(())
-        assert st.try_acquire_edit_locks("s2", [src.clone()], 2000i64) is .Err(_)
-        assert st.metrics.edit_lock_conflicts == 1u64
-        st.release_edit_locks("s1", [src.clone()])
-        assert st.try_acquire_edit_locks("s2", [src.clone()], 3000i64) is .Ok(())
-        st.release_edit_locks("s2", [src.clone()])
-
-        // 4. Global read_dedup invalidation across two distinct sessions
+        // 3. Global read_dedup blocks unchanged whole-file reads, allows ranged reads, and invalidates across sessions
         let big = std.path.join(root, "big.txt")
         let pad = std.bytes.Bytes.with_capacity(6000u64)
         for _ in 0..200 { pad.push_str("012345678901234567890123456789\n") }
         std.sys.write_text(big, pad.into_str_lossy())?
         let binfo = std.sys.Fs.stat(big)?
         st.store.upsert_file_read(FileReadRecord { session_id: "s1", file_path: big.clone(), start_line: 1i64, end_line: 0i64, mtime_ns: binfo.modified.ns, file_size: binfo.len.to_i64(), ctime_ns: binfo.changed.ns, ino: binfo.inode.to_i64(), byte_est: binfo.len.to_i64(), read_ts: now_ms(), bypass_armed: false, read_step: 0i64, read_turn_seq: 0i64, read_context_tokens: 0i64 })?
-        // s1 reading unchanged file gets dedup-denied
+        // Ranged read bypasses read_dedup immediately
+        assert handle_pre_tool_use(mut st, "{\"conversationId\":\"s1\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"read_file\",\"args\":{\"Path\":\"$big\",\"StartLine\":1,\"EndLine\":50}}}", "", "", "s1", "", "").contains("\"allow\"")
+        // s1 reading unchanged whole file gets dedup-denied
         assert handle_pre_tool_use(mut st, "{\"conversationId\":\"s1\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"read_file\",\"args\":{\"Path\":\"$big\"}}}", "", "", "s1", "", "").contains("\"deny\"")
         // s2 edits the file -> global invalidation clears s1's file_read
         let _ = handle_post_tool_use(mut st, "{\"conversationId\":\"s2\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"edit_file\",\"args\":{\"Path\":\"$big\"}}}", "", "", "s2")
         // s1 reading now is immediately allowed
         assert handle_pre_tool_use(mut st, "{\"conversationId\":\"s1\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"read_file\",\"args\":{\"Path\":\"$big\"}}}", "", "", "s1", "", "").contains("\"allow\"")
+    }
+}
+
+test "cache_watch re-arms in a new compaction epoch after post-compact anchor" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("agy-daemon-cw-epoch")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = td.path()
+        let tx = std.path.join(root, "tx.jsonl")
+        let st = DaemonState.open(agy_core.Config.default(), std.path.join(root, "cw.db"), root, root)?
+        defer DaemonState.close(move st)
+        // Epoch 1: compaction + high usage emits post-compact anchor first, then cache_watch on next turn
+        let ep1 = "{\"type\":\"CHECKPOINT\",\"stepIndex\":5}\n{\"usage\":{\"inputTokens\":170000,\"cacheReadInputTokens\":0,\"outputTokens\":10}}\n"
+        std.sys.write_text(tx, ep1)?
+        let pay = "{\"conversationId\":\"cw-1\",\"cwd\":\"$root\",\"transcriptPath\":\"$tx\",\"lastUserInput\":\"hi\"}"
+        let r1 = handle_pre_invocation(mut st, pay, "", "", "cw-1")
+        assert r1.contains("post-compact anchor")
+        let r2 = handle_pre_invocation(mut st, pay, "", "", "cw-1")
+        assert r2.contains("cache-watch")
+        let r3 = handle_pre_invocation(mut st, pay, "", "", "cw-1")
+        assert r3 == "{}"
+        // Epoch 2: new compaction emits new anchor, then cache_watch re-fires once
+        let ep2 = "$ep1{\"type\":\"CHECKPOINT\",\"stepIndex\":12}\n{\"usage\":{\"inputTokens\":175000,\"cacheReadInputTokens\":0,\"outputTokens\":10}}\n"
+        std.sys.write_text(tx, ep2)?
+        let r4 = handle_pre_invocation(mut st, pay, "", "", "cw-1")
+        assert r4.contains("post-compact anchor")
+        let r5 = handle_pre_invocation(mut st, pay, "", "", "cw-1")
+        assert r5.contains("cache-watch")
     }
 }
 
@@ -118,8 +140,7 @@ test "run_checks compresses overflow, indexes to FTS5, records event, and honors
         let gen = r#"python3 -c 'print("\n".join("UNIQUE_SPILL_TOKEN_987654 line padding padding padding" if i==75 else f"test line number {i} padding padding padding padding" for i in range(1,151))); print("error: final failure anchor"); raise SystemExit(1)'"#
         let ws = Workspace.open(root)?
         let out_c = run_checks_detailed(ws.clone(), [CheckCommand { name: "big", command: gen.clone() }], 1u64, 15u64, "compact", 4000u64, true)
-        let (ctxt, cok, jobs_c) = finalize_checks_in_store(mut st.store, root, "s-ovf", out_c, st.cfg.async_trigram_index)
-        if !jobs_c.is_empty() { st.enqueue_trigrams(move jobs_c) }
+        let (ctxt, cok, _) = finalize_checks_in_store(mut st.store, root, "s-ovf", out_c)
         assert !cok
         assert ctxt.contains("[run_checks indexed big as src_") && ctxt.contains("query via ctx_search")
         assert ctxt.contains("final failure anchor")
@@ -134,8 +155,31 @@ test "run_checks compresses overflow, indexes to FTS5, records event, and honors
         assert sb > rb && rb > 0i64
 
         let out_f = run_checks_detailed(ws, [CheckCommand { name: "bigfull", command: gen }], 1u64, 15u64, "full", 8800u64, true)
-        let (ftxt, _, _) = finalize_checks_in_store(mut st.store, root, "s-full", out_f, st.cfg.async_trigram_index)
+        let (ftxt, _, _) = finalize_checks_in_store(mut st.store, root, "s-full", out_f)
         assert !ftxt.contains("[run_checks indexed bigfull")
+    }
+}
+
+test "schedule tool suppresses keepalive and manage_task kill clears it" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("agy-daemon-sched")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = td.path()
+        let st = DaemonState.open(agy_core.Config.default(), std.path.join(root, "sc.db"), root, root)?
+        defer DaemonState.close(move st)
+
+        let cron_pay = "{\"conversationId\":\"sc-1\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"schedule\",\"args\":{\"CronExpression\":\"*/5 * * * *\",\"Prompt\":\"ping\"}}}"
+        let _ = handle_post_tool_use(mut st, cron_pay, "", "", "sc-1")
+        assert st.keepalive_sessions.get_view("sc-1") is .Some(kr1) && kr1.has_active_cron
+        assert st.render_keepalive_json().contains("\"hasSchedule\":true")
+
+        let kill_pay = "{\"conversationId\":\"sc-1\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"manage_task\",\"args\":{\"Action\":\"kill\",\"TaskId\":\"t1\"}}}"
+        let _ = handle_post_tool_use(mut st, kill_pay, "", "", "sc-1")
+        assert st.keepalive_sessions.get_view("sc-1") is .Some(kr2) && !kr2.has_active_cron && kr2.schedule_suppress_until_ms == 0i64
+
+        let timer_pay = "{\"conversationId\":\"sc-2\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"schedule\",\"args\":{\"DurationSeconds\":600,\"Prompt\":\"wait\"}}}"
+        let _ = handle_post_tool_use(mut st, timer_pay, "", "", "sc-2")
+        assert st.keepalive_sessions.get_view("sc-2") is .Some(kr3) && kr3.schedule_suppress_until_ms > 0i64
     }
 }
 

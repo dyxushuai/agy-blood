@@ -82,16 +82,14 @@ pub fn run_exec_subprocess(req: ExecRequest, child_env: [str]) -> ExecRawOutcome
     ExecRawOutcome { lang, code, timed_out: res.timed_out, redacted }
 }
 
-pub fn finalize_exec_in_store(mut store: Store, req: ExecRequest, raw: ExecRawOutcome, async_trigrams: bool) -> (str, bool, Vec<TrigramJob>) needs { std.sys.Fs, std.sys.Clock } {
-    if !raw.err_msg.is_empty() { return (raw.err_msg.clone(), false, []) }
+pub fn finalize_exec_in_store(mut store: Store, req: ExecRequest, raw: ExecRawOutcome) -> (str, bool) needs { std.sys.Fs, std.sys.Clock } {
+    if !raw.err_msg.is_empty() { return (raw.err_msg.clone(), false) }
     let slen = raw.redacted.len()
     let label = if !req.intent.trim().is_empty() { req.intent.trim() } else { "ctx_execute:${raw.lang}" }
-    let src_id = ""; let jobs: Vec<TrigramJob> = []
+    let src_id = ""
     if slen > 1024u64 {
         let ireq = IndexRequest { session_id: req.session_id.clone(), worktree: req.cwd.clone(), agent: "antigravity", kind: "exec", label, content: raw.redacted.clone() }
-        if async_trigrams {
-            if (try { store.index_content_fast(ireq)? }) is .Ok((ir, j)) { src_id = ir.source_id; jobs = move j }
-        } else if (try { store.index_content(ireq)? }) is .Ok(ir) { src_id = ir.source_id }
+        if (try { store.index_content(ireq)? }) is .Ok(ir) { src_id = ir.source_id }
     }
     let preview = if slen <= 7600u64 { raw.redacted } else if agy_core.is_json_like(raw.redacted) { agy_core.smart_crush_json(raw.redacted, 7600u64) } else { agy_core.filter_cli_output("cargo-test", raw.redacted, raw.code, 7600u64) }
     let out = std.bytes.Bytes.new()
@@ -101,14 +99,13 @@ pub fn finalize_exec_in_store(mut store: Store, req: ExecRequest, raw: ExecRawOu
     let fin = agy_core.truncate_utf8_bytes(out.into_str_lossy(), agy_core.MAX_INLINE_BYTES)
     let ok = raw.code == 0i64 && !raw.timed_out
     let _ = try { store.record_event(EventRecord { session_id: req.session_id.clone(), worktree: req.cwd.clone(), kind: "exec", tool: "ctx_execute", key: raw.lang.clone(), ok, exit_code: raw.code, bytes: slen.to_i64(), body: agy_core.truncate_utf8_bytes(preview, 2000u64), sandbox_bytes: slen.to_i64(), returned_bytes: fin.len().to_i64(), source_id: src_id })? }
-    (fin, ok, jobs)
+    (fin, ok)
 }
 
 pub fn execute_and_index(mut store: Store, req: ExecRequest) -> (str, bool) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
     let env = build_safe_child_env(req.allowlist)
     let raw = run_exec_subprocess(req.clone(), env)
-    let (fin, ok, _) = finalize_exec_in_store(mut store, req, raw, false)
-    (fin, ok)
+    finalize_exec_in_store(mut store, req, raw)
 }
 
 pub struct BatchRawOutcome {
@@ -140,13 +137,11 @@ pub fn run_batch_subprocess(commands: [str], cwd: str, child_env: [str], redact:
     BatchRawOutcome { cap, all_ok, redacted: agy_core.redact_secrets(agy_core.strip_ansi_and_progress(joined.into_str_lossy()), redact).text }
 }
 
-pub fn finalize_batch_in_store(mut store: Store, queries: [str], cwd: str, session_id: str, raw: BatchRawOutcome, async_trigrams: bool) -> (str, bool, Vec<TrigramJob>) needs { std.sys.Fs, std.sys.Clock } {
-    if !raw.err_msg.is_empty() { return (raw.err_msg.clone(), false, []) }
+pub fn finalize_batch_in_store(mut store: Store, queries: [str], cwd: str, session_id: str, raw: BatchRawOutcome) -> (str, bool) needs { std.sys.Fs, std.sys.Clock } {
+    if !raw.err_msg.is_empty() { return (raw.err_msg.clone(), false) }
     let ireq = IndexRequest { session_id: session_id.clone(), worktree: cwd.clone(), agent: "antigravity", kind: "batch", label: "ctx_batch (${raw.cap} cmds)", content: raw.redacted.clone() }
-    let src_id = ""; let jobs: Vec<TrigramJob> = []
-    if async_trigrams {
-        if (try { store.index_content_fast(ireq)? }) is .Ok((ir, j)) { src_id = ir.source_id; jobs = move j }
-    } else if (try { store.index_content(ireq)? }) is .Ok(ir) { src_id = ir.source_id }
+    let src_id = ""
+    if (try { store.index_content(ireq)? }) is .Ok(ir) { src_id = ir.source_id }
     let out = std.bytes.Bytes.new()
     if !queries.is_empty() && !src_id.is_empty() {
         out.push_str("[ctx_batch indexed as $src_id]\n")
@@ -162,85 +157,71 @@ pub fn finalize_batch_in_store(mut store: Store, queries: [str], cwd: str, sessi
     }
     let fin = agy_core.truncate_utf8_bytes(out.into_str_lossy(), agy_core.MAX_INLINE_BYTES)
     let _ = try { store.record_event(EventRecord { session_id: session_id.clone(), worktree: cwd.clone(), kind: "batch", tool: "ctx_batch", ok: raw.all_ok, bytes: raw.redacted.len().to_i64(), sandbox_bytes: raw.redacted.len().to_i64(), returned_bytes: fin.len().to_i64(), source_id: src_id })? }
-    (fin, raw.all_ok, jobs)
+    (fin, raw.all_ok)
 }
 
 pub fn execute_batch_and_index(mut store: Store, commands: [str], queries: [str], cwd: str, session_id: str, allowlist: [str], redact: bool) -> (str, bool) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
     let env = build_safe_child_env(allowlist)
     let raw = run_batch_subprocess(commands, cwd, env, redact)
-    let (fin, ok, _) = finalize_batch_in_store(mut store, queries, cwd, session_id, raw, false)
-    (fin, ok)
+    finalize_batch_in_store(mut store, queries, cwd, session_id, raw)
 }
 
 pub fn run_ctx_index(mut store: Store, args: IndexArgs) -> (str, bool) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, http.Client } {
-    let (msg, ok, _) = run_ctx_index_with_mode(mut store, args, false)
-    (msg, ok)
-}
-
-pub fn run_ctx_index_with_mode(mut store: Store, args: IndexArgs, async_trigrams: bool) -> (str, bool, Vec<TrigramJob>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, http.Client } {
     if !args.content.is_empty() {
         let lbl = if !args.label.trim().is_empty() { args.label.trim() } else { "inline-text" }
-        return index_one_text(mut store, args.session_id, args.cwd, "text", lbl, args.content, args.redact, async_trigrams)
+        return index_one_text(mut store, args.session_id, args.cwd, "text", lbl, args.content, args.redact)
     }
     if !args.url.trim().is_empty() {
         let url = args.url.trim()
-        if agy_core.validate_url_syntax(url, args.allow_private_urls) is .Err(m) { return (m, false, []) }
+        if agy_core.validate_url_syntax(url, args.allow_private_urls) is .Err(m) { return (m, false) }
         let req = http.ClientRequest.get(url).with_timeout(http.ClientTimeout { total_ms: 15000u64 }).with_max_response_bytes(1048576u64)
         let resp_opt: Option<http.ClientResponse> = try { http.Client.execute(req)? }
-        let .Some(resp) = resp_opt else { return ("error: HTTP fetch failed or blocked for $url", false, []) }
-        if !resp.is_ok() { return ("error: HTTP ${resp.status} fetching $url", false, []) }
+        let .Some(resp) = resp_opt else { return ("error: HTTP fetch failed or blocked for $url", false) }
+        if !resp.is_ok() { return ("error: HTTP ${resp.status} fetching $url", false) }
         let raw_opt: Option<str> = try { resp.text()? }
-        let .Some(raw) = raw_opt else { return ("error: non-UTF-8 response for $url", false, []) }
+        let .Some(raw) = raw_opt else { return ("error: non-UTF-8 response for $url", false) }
         let body = if agy_core.looks_like_html(raw) { agy_core.strip_html_to_text(raw) } else { raw }
-        return index_one_text(mut store, args.session_id, args.cwd, "url", if !args.label.trim().is_empty() { args.label.trim() } else { url }, body, args.redact, async_trigrams)
+        return index_one_text(mut store, args.session_id, args.cwd, "url", if !args.label.trim().is_empty() { args.label.trim() } else { url }, body, args.redact)
     }
-    if args.path.trim().is_empty() { return ("error: provide one of path, url, or content for ctx_index", false, []) }
+    if args.path.trim().is_empty() { return ("error: provide one of path, url, or content for ctx_index", false) }
     let raw = args.path.trim()
     let target = if raw.starts_with("/") { raw.clone() } else { std.path.join(args.cwd, raw) }
     let res_opt: Option<str> = try { std.sys.Fs.resolve(target)? }
-    let .Some(resolved) = res_opt else { return ("error: path not found: $raw", false, []) }
+    let .Some(resolved) = res_opt else { return ("error: path not found: $raw", false) }
     let st_opt: Option<std.sys.Stat> = try { std.sys.Fs.stat(resolved)? }
-    let .Some(st) = st_opt else { return ("error: cannot stat: $raw", false, []) }
+    let .Some(st) = st_opt else { return ("error: cannot stat: $raw", false) }
     if st.kind == std.sys.FileKind.File {
         let sens = agy_core.detect_sensitive_file(resolved)
-        if sens.matched { return ("error: blocked sensitive file (${sens.reason}): $raw", false, []) }
+        if sens.matched { return ("error: blocked sensitive file (${sens.reason}): $raw", false) }
         let t_opt: Option<str> = read_text_opt(resolved)
-        let .Some(txt) = t_opt else { return ("error: unable to read UTF-8 text: $raw", false, []) }
-        return index_one_text(mut store, args.session_id, args.cwd, "file", if !args.label.trim().is_empty() { args.label.trim() } else { raw }, txt, args.redact, async_trigrams)
+        let .Some(txt) = t_opt else { return ("error: unable to read UTF-8 text: $raw", false) }
+        return index_one_text(mut store, args.session_id, args.cwd, "file", if !args.label.trim().is_empty() { args.label.trim() } else { raw }, txt, args.redact)
     }
     if st.kind == std.sys.FileKind.Dir {
-        let ws = match try { Workspace.open(resolved)? } { .Ok(w) => w, .Err(_) => return ("error: cannot open directory: $raw", false, []) }
+        let ws = match try { Workspace.open(resolved)? } { .Ok(w) => w, .Err(_) => return ("error: cannot open directory: $raw", false) }
         let max_f = if args.max_files < 1u64 { 100u64 } else if args.max_files > 500u64 { 500u64 } else { args.max_files }
         let (files, _) = collect_workspace_files(ws, resolved, args.glob_filter, "", max_f)
-        let indexed = 0u64; let deduped = 0u64; let skipped = 0u64; let pending: Vec<TrigramJob> = []
+        let indexed = 0u64; let deduped = 0u64; let skipped = 0u64
         for i in 0..files.len() {
             let (abs, rel) = files[i]
             let txt_opt: Option<str> = read_text_opt(abs)
             let .Some(txt) = txt_opt else { skipped += 1u64; continue }
             let ireq = IndexRequest { session_id: args.session_id.clone(), worktree: args.cwd.clone(), agent: "antigravity", kind: "file", label: rel.clone(), content: agy_core.redact_secrets(txt, args.redact).text }
-            match try { store.index_content_fast(ireq)? } {
-                .Ok((r, jobs)) => {
-                    indexed += 1u64; if r.deduped { deduped += 1u64 }
-                    if async_trigrams { for j in move jobs { pending.push(move j) } }
-                    else if !jobs.is_empty() { let _ = try { store.index_trigram_batch(jobs)? } }
-                }
+            match try { store.index_content(ireq)? } {
+                .Ok(r) => { indexed += 1u64; if r.deduped { deduped += 1u64 } }
                 .Err(_) => skipped += 1u64,
             }
         }
-        return ("Indexed directory '$raw': $indexed file(s) ($deduped deduped, $skipped skipped)", true, pending)
+        return ("Indexed directory '$raw': $indexed file(s) ($deduped deduped, $skipped skipped)", true)
     }
-    ("error: unsupported path kind for $raw", false, [])
+    ("error: unsupported path kind for $raw", false)
 }
 
-priv fn index_one_text(mut store: Store, sid: str, cwd: str, kind: str, lbl: str, raw: str, redact: bool, async_trigrams: bool) -> (str, bool, Vec<TrigramJob>) needs { std.sys.Fs, std.sys.Clock } {
+priv fn index_one_text(mut store: Store, sid: str, cwd: str, kind: str, lbl: str, raw: str, redact: bool) -> (str, bool) needs { std.sys.Fs, std.sys.Clock } {
     let ireq = IndexRequest { session_id: sid.clone(), worktree: cwd.clone(), agent: "antigravity", kind: kind.clone(), label: lbl.clone(), content: agy_core.redact_secrets(raw, redact).text }
-    match try { store.index_content_fast(ireq)? } {
-        .Ok((r, jobs)) => {
-            if async_trigrams { return ("Indexed $kind '$lbl' as ${r.source_id} (${r.bytes_total}B, ${r.chunk_count} chunk(s), deduped=${r.deduped}, async_trigrams=${jobs.len()})", true, jobs) }
-            if !jobs.is_empty() { let _ = try { store.index_trigram_batch(jobs)? } }
-            ("Indexed $kind '$lbl' as ${r.source_id} (${r.bytes_total}B, ${r.chunk_count} chunk(s), deduped=${r.deduped})", true, [])
-        }
-        .Err(_) => ("error: failed to index $kind", false, []),
+    match try { store.index_content(ireq)? } {
+        .Ok(r) => ("Indexed $kind '$lbl' as ${r.source_id} (${r.bytes_total}B, ${r.chunk_count} chunk(s), deduped=${r.deduped})", true),
+        .Err(_) => ("error: failed to index $kind", false),
     }
 }
 
@@ -274,7 +255,7 @@ pub fn run_ctx_search(mut store: Store, args: SearchArgs) -> (str, bool) needs {
         return (agy_core.redact_secrets(agy_core.truncate_utf8_bytes(out.into_str_lossy(), agy_core.MAX_INLINE_BYTES), args.redact).text, true)
     }
     if args.queries.is_empty() { return ("Provide queries: [...] or sourceId + ord for ctx_search.", false) }
-    let scope = if args.scope.is_empty() { "session" } else { args.scope }
+    let scope = agy_core.resolve_ctx_search_scope(args.scope, args.session_id, args.worktree)
     let limit = if args.limit == 0u64 { 8u64 } else if args.limit > 20u64 { 20u64 } else { args.limit }
     let lists: Vec<Vec<SearchHit>> = []; let had_err = false
     for q in args.queries {

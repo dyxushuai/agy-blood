@@ -122,6 +122,18 @@ test "json_crusher, text_diff, hook_proto, cache_model" {
     let anchor = encode_pre_invocation_anchor(build_post_compact_anchor("conv-1", ["src/a.blood"], "1 failed", "", 1500u64))
     assert anchor.contains("systemMessage")
     assert !anchor.contains("\"metadata\"")
+    assert !anchor.contains("FTS5")
+    let many_files: [str; 10] = ["f0.b","f1.b","f2.b","f3.b","f4.b","f5.b","f6.b","f7.b","f8.b","f9.b"]
+    let rev_anchor = build_post_compact_anchor("conv-1", many_files, "", "", 1500u64)
+    assert rev_anchor.contains("f9.b") && rev_anchor.contains("f2.b") && !rev_anchor.contains("f0.b") && !rev_anchor.contains("f1.b")
+    assert rev_anchor.contains("(+2 more)")
+    assert summarize_cmd_label("set -euo pipefail\nexport PATH=\"$$HOME/.blood/bin:$$PATH\"\ncd /repo\nblood test", 120u64) == "blood test"
+    assert summarize_cmd_label("cd /repo && ./scripts/check-gates.sh", 120u64) == "./scripts/check-gates.sh"
+    assert resolve_ctx_search_scope("session", "default", "/repo") == "session"
+    assert resolve_ctx_search_scope("", "uuid-123", "/repo") == "session"
+    assert resolve_ctx_search_scope("", "default", "/repo") == "worktree"
+    assert resolve_ctx_search_scope("", "default", ".") == "all"
+    assert resolve_ctx_search_scope("", "default", "") == "all"
     let m = analyze_transcript_jsonl("{\"type\":\"CHECKPOINT\",\"stepIndex\":5}\n{\"usage\":{\"inputTokens\":1000,\"cacheReadInputTokens\":800,\"outputTokens\":50}}\n")
     assert m.compactions == 1u64
     assert m.total_input_tokens == 1800u64 && m.hit_rate_pct() == 44u64

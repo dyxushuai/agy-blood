@@ -176,9 +176,7 @@ priv fn rpc_cli_filter_record(mut st: DaemonState, p: std.json.DocNode, id_raw: 
     let src_id = ""
     if jbool(p, "truncated", false) && !content.is_empty() {
         let ireq = IndexRequest { session_id: sid.clone(), worktree: wt.clone(), agent: "antigravity", kind: "cli_filter", label: orig, content }
-        if st.cfg.async_trigram_index {
-            if (try { st.store.index_content_fast(ireq)? }) is .Ok((ir, jobs)) { src_id = ir.source_id; if !jobs.is_empty() { st.enqueue_trigrams(move jobs) }; st.invalidate_hot_chunks() }
-        } else if (try { st.store.index_content(ireq)? }) is .Ok(ir) { src_id = ir.source_id; st.invalidate_hot_chunks() }
+        if (try { st.store.index_content(ireq)? }) is .Ok(ir) { src_id = ir.source_id; st.invalidate_hot_chunks() }
     }
     let _ = try { st.store.record_event(EventRecord { session_id: sid, worktree: wt, kind: "cli_filter", tool: rule, ok, exit_code, bytes: raw_bytes, sandbox_bytes: raw_bytes, returned_bytes: ret_bytes, source_id: src_id.clone() })? }
     let out = std.bytes.Bytes.new(); out.push_str("{\"sourceId\":"); std.json.push_str(mut out, src_id); out.push_byte('}')

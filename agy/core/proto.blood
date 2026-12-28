@@ -133,7 +133,7 @@ pub fn build_post_compact_anchor(
         let lim = if modified_files.len() > 8u64 { 8u64 } else { modified_files.len() }
         for i in 0..lim {
             if i > 0u64 { out.push_str(", ") }
-            let fp = modified_files[i]
+            let fp = modified_files[modified_files.len() - 1u64 - i]
             if fp.len() > 96u64 {
                 let tail: view str = fp[ceil_char_boundary(fp, fp.len() - 93u64)..fp.len()]
                 out.push_str("...$tail")
@@ -152,8 +152,87 @@ pub fn build_post_compact_anchor(
             if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-') { sid_ok = false; break }
         }
     }
-    out.push_str(if sid_ok { "Call ctx_resume({ sessionId: \"$t\" }) if full checkpoint/FTS5 handles are needed." } else { "Call ctx_resume({}) if full checkpoint/FTS5 handles are needed." })
+    out.push_str(if sid_ok { "Call ctx_resume({ sessionId: \"$t\" }) if full checkpoint or indexed handles are needed." } else { "Call ctx_resume({}) if full checkpoint or indexed handles are needed." })
     truncate_utf8_bytes(out.into_str_lossy(), safe_max)
+}
+
+priv fn collapse_ws(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let prev_ws = true
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b == ' ' || b == '\r' || b == '\n' || b == '\t' {
+            if !prev_ws { out.push_byte(' '); prev_ws = true }
+        } else {
+            out.push_byte(b); prev_ws = false
+        }
+    }
+    let s = out.into_str_lossy()
+    s.trim()
+}
+
+priv fn is_shell_boilerplate(seg: str) -> bool {
+    if seg.is_empty() || seg.starts_with("#") { return true }
+    if seg.starts_with("set ") || seg.starts_with("export ") || seg.starts_with("cd ") || seg.starts_with("unset ") { return true }
+    for i in 0..seg.len() {
+        let b = seg.byte(i)
+        if b == ' ' || b == '\t' { return false }
+        if b == '=' { return i > 0u64 }
+    }
+    false
+}
+
+priv fn is_cmd_keyword(seg: str) -> bool {
+    let low = ascii_lower(seg)
+    low.contains("test") || low.contains("build") || low.contains("check") || low.contains("clippy")
+        || low.contains("lint") || low.contains("pytest") || low.contains("jest") || low.contains("vitest")
+        || low.contains("check-gates") || low.contains("dogfood") || low.contains("tsc")
+        || low.contains("cmake") || low.contains("ninja") || low.contains("make")
+}
+
+pub fn summarize_cmd_label(raw: str, max_bytes: u64) -> str {
+    let n = raw.len()
+    let segs: Vec<str> = []
+    let start = 0u64
+    let i = 0u64
+    while i < n {
+        let b = raw.byte(i)
+        let is_sep = b == '\n' || b == '\r' || b == ';'
+        let is_and = b == '&' && i + 1u64 < n && raw.byte(i + 1u64) == '&'
+        if is_sep || is_and {
+            let sl: view str = raw[start..i]
+            let s = collapse_ws(sl.to_owned())
+            if !s.is_empty() { segs.push(s) }
+            i += if is_and { 2u64 } else { 1u64 }
+            start = i
+        } else {
+            i += 1u64
+        }
+    }
+    if start < n {
+        let sl: view str = raw[start..n]
+        let s = collapse_ws(sl.to_owned())
+        if !s.is_empty() { segs.push(s) }
+    }
+    let first_real = ""
+    let last_kw = ""
+    for seg in segs {
+        if is_shell_boilerplate(seg) { continue }
+        if first_real.is_empty() { first_real = seg.clone() }
+        if is_cmd_keyword(seg) { last_kw = seg.clone() }
+    }
+    let chosen = if !last_kw.is_empty() { last_kw } else if !first_real.is_empty() { first_real } else { collapse_ws(raw) }
+    truncate_utf8_bytes(chosen, max_bytes)
+}
+
+pub fn resolve_ctx_search_scope(raw_scope: str, session_id: str, worktree: str) -> str {
+    let sc = raw_scope.trim()
+    if !sc.is_empty() { return sc }
+    let sid = session_id.trim()
+    if !sid.is_empty() && sid != "default" { return "session" }
+    let wt = worktree.trim()
+    if !wt.is_empty() && wt != "." { return "worktree" }
+    "all"
 }
 
 pub fn CacheMetrics.hit_rate_pct(m: CacheMetrics) -> u64 {

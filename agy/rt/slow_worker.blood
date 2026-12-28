@@ -67,10 +67,8 @@ pub fn try_prepare_slow_tool(
     if dry || verify_cmd.trim().is_empty() { return .None }
     let ws = match try { Workspace.open(cwd)? } { .Ok(w) => w, .Err(_) => return .Some(.Err(mcp.Tool.Result.error("failed to resolve workspace: $cwd"))) }
     let (edits, abs_paths) = parse_edits_json(r, ws)
-    if !abs_paths.is_empty() && st.try_acquire_edit_locks(sid, abs_paths, now_ms()) is .Err(msg) { return .Some(.Err(mcp.Tool.Result.error(msg))) }
     let (txt, ok) = run_apply_edits(ws.clone(), edits, ApplyEditsOptions { dry_run: false, best_effort: jbool(r, "bestEffort", false), verify: "", verify_timeout_sec: 0u64, max_verify_chars: 0u64, redact: st.cfg.secret_redaction })
     for ap in abs_paths { st.invalidate_path_globally(ap) }
-    st.release_edit_locks(sid, abs_paths)
     if !ok { return .Some(.Err(mcp.Tool.Result.error(txt))) }
     .Some(.Ok(.ApplyVerify { job_id, ws_root: ws.root, edit_summary: txt, edit_ok: ok, verify_cmd, verify_timeout_sec: ju64(r, "verifyTimeoutSec"), max_verify_chars: ju64(r, "maxVerifyChars"), redact: st.cfg.secret_redaction }))
 }
@@ -104,21 +102,17 @@ pub fn finalize_slow_result(mut st: DaemonState, move res: SlowWorkResult) -> (u
             (job_id, mcp.Tool.Result.text(outcome.text))
         }
         .ChecksDone { job_id, cwd, session_id, outcome } => {
-            let (t, ok, jobs) = finalize_checks_in_store(mut st.store, cwd, session_id, outcome, st.cfg.async_trigram_index)
-            let indexed = !jobs.is_empty() || t.contains("[run_checks indexed ")
-            if !jobs.is_empty() { st.enqueue_trigrams(move jobs) }
+            let (t, ok, indexed) = finalize_checks_in_store(mut st.store, cwd, session_id, outcome)
             if indexed { st.invalidate_hot_chunks() }
             (job_id, tool_res(t, ok))
         }
         .ExecDone { job_id, req, raw } => {
-            let (t, ok, jobs) = finalize_exec_in_store(mut st.store, req, raw, st.cfg.async_trigram_index)
-            if !jobs.is_empty() { st.enqueue_trigrams(move jobs) }
+            let (t, ok) = finalize_exec_in_store(mut st.store, req, raw)
             st.invalidate_hot_chunks()
             (job_id, tool_res(t, ok))
         }
         .BatchDone { job_id, queries, cwd, session_id, raw } => {
-            let (t, ok, jobs) = finalize_batch_in_store(mut st.store, queries, cwd, session_id, raw, st.cfg.async_trigram_index)
-            if !jobs.is_empty() { st.enqueue_trigrams(move jobs) }
+            let (t, ok) = finalize_batch_in_store(mut st.store, queries, cwd, session_id, raw)
             st.invalidate_hot_chunks()
             (job_id, tool_res(t, ok))
         }

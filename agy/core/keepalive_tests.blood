@@ -24,6 +24,9 @@ test "model_profile and keepalive_guards" {
     assert evaluate_keepalive(base.clone(), cfg, now_due) is .Fire { message: "[agy-blood TTL Keepalive 1/1] Reply OK only to keep the prompt cache warm. Do not call any tools or modify any files.", .. }
     assert is_keepalive_prompt("[agy-blood TTL Keepalive 1/1] Reply OK only")
     assert is_keepalive_prompt("[agy-dart TTL Keepalive Manual] Reply OK only")
+    let ts_msg = build_keepalive_message(false, 1u64, 1u64, "22:52:18")
+    assert ts_msg == "[agy-blood TTL Keepalive 1/1] Reply 22:52:18 only to keep the prompt cache warm. Do not call any tools or modify any files."
+    assert is_keepalive_prompt(ts_msg)
     assert !is_keepalive_prompt("hello")
     let tx_ka = "{\"type\":\"PLANNER_RESPONSE\",\"content\":\"done\"}\n{\"type\":\"SYSTEM_MESSAGE\",\"content\":\"[agy-blood TTL Keepalive 1/1] Reply OK only\"}\n"
     let (k1, u1) = classify_pre_invocation_keepalive("commit", "commit", tx_ka, false, -1i64)
@@ -68,4 +71,27 @@ test "transcript_delta_parity doom_loop and loopback_origin" {
     assert is_allowed_loopback_origin("http://localhost:3000")
     assert !is_allowed_loopback_origin("https://evil.example.com")
     assert !is_allowed_loopback_origin("http://127.0.0.1.evil.com")
+}
+
+test "schedule guard skips auto keepalive but allows manual warm; task message avoids ack misclassification" {
+    let cfg = Config.default()
+    cfg.keepalive_enabled = true
+    cfg.keepalive_ttl_sec = 300u64
+    cfg.keepalive_trigger_lead_sec = 45u64
+    cfg.keepalive_min_tokens = 60000u64
+    cfg.keepalive_max_pings = 1u64
+    let inp = KeepaliveInput {
+        enabled: true, manual: false, has_schedule: true,
+        idle_anchor_ms: 1000000i64, last_context_tokens: 100000u64, model_id: "gemini-4-neon",
+    }
+    match evaluate_keepalive(inp.clone(), cfg, 1270000i64) {
+        .Skip { reason } => assert reason == "active_schedule",
+        .Fire { .. } => assert false,
+    }
+    let man = KeepaliveInput { manual: true, ..inp }
+    assert evaluate_keepalive(man, cfg, 1270000i64) is .Fire { .. }
+
+    let task_tx = "{\"type\":\"SYSTEM_MESSAGE\",\"content\":\"[Message] sender=conv/task-1 done\"}\n"
+    let (is_ka, is_user) = classify_pre_invocation_keepalive("prev", "prev", task_tx, true, 5000i64)
+    assert !is_ka && !is_user
 }

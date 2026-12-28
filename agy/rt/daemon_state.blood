@@ -1,15 +1,13 @@
-/// Single-writer daemon state: owns SQLite Store, global memory caches, edit locks, async trigram queue, telemetry cursors, keepalive & MCP sessions.
+/// Single-writer daemon state: owns SQLite Store, global memory caches, telemetry cursors, keepalive & MCP sessions.
 namespace agy_rt
 
 pub const OUTLINE_LRU_CAP: u64 = 512u64
 pub const REPO_CACHE_CAP: u64 = 64u64
-pub const EDIT_LOCK_TTL_MS: i64 = 30000i64
 pub const MCP_SESSION_TTL_MS: i64 = 7200000i64
 
 pub struct CachedOutline { pub mtime_ns: i64, pub file_size: i64, pub rendered: str, pub last_used_ms: i64 }
 pub struct CachedRepoSnap { pub payload: str, pub last_used_ms: i64 }
 pub struct CachedWs { pub root: str, pub ignore_mtime_ns: i64, pub ignore: agy_core.IgnoreSet }
-pub struct EditLockEntry { pub session_id: str, pub acquired_ms: i64 }
 pub struct SafetyFileCursor { pub path: str, pub byte_offset: u64 = 0u64, pub size: u64 = 0u64 }
 
 pub struct TranscriptCursor {
@@ -23,6 +21,7 @@ pub struct KeepaliveRuntime {
     pub is_archived: bool = false, pub stop_reason: str = "", pub idle_anchor_ms: i64 = 0i64, pub last_sent_ms: i64 = 0i64,
     pub pending_ack: bool = false, pub pings_used: u64 = 0u64, pub last_result: str = "", pub transcript_path: str = "",
     pub ls_addr: str = "", pub csrf_token: str = "", pub last_user_input: str = "", pub cred_probe_ts: i64 = 0i64,
+    pub has_active_cron: bool = false, pub schedule_suppress_until_ms: i64 = 0i64,
 }
 
 pub struct McpHttpSession {
@@ -31,8 +30,8 @@ pub struct McpHttpSession {
 
 pub struct DaemonMetrics {
     pub reqs_total: u64 = 0u64, pub outline_hits: u64 = 0u64, pub outline_misses: u64 = 0u64,
-    pub repo_hits: u64 = 0u64, pub repo_misses: u64 = 0u64, pub trigram_queued: u64 = 0u64, pub trigram_done: u64 = 0u64,
-    pub edit_lock_conflicts: u64 = 0u64, pub keepalive_sent: u64 = 0u64, pub keepalive_errors: u64 = 0u64,
+    pub repo_hits: u64 = 0u64, pub repo_misses: u64 = 0u64,
+    pub keepalive_sent: u64 = 0u64, pub keepalive_errors: u64 = 0u64,
     pub session_rehydrates: u64 = 0u64, pub slow_reqs: u64 = 0u64, pub max_req_ms: u64 = 0u64,
     pub slow_jobs_offloaded: u64 = 0u64, pub slow_jobs_in_flight: u64 = 0u64,
 }
@@ -43,7 +42,6 @@ pub linear struct DaemonState {
     pub outline_lru: Map<str, CachedOutline>, pub repo_snap_cache: Map<str, CachedRepoSnap>,
     pub file_text_cache: Map<str, CachedFileText>, pub walk_lru: Map<str, CachedWalk>, pub ws_cache: Map<str, CachedWs>,
     pub hot_chunks: Vec<HotChunk>, pub hot_loaded: bool = false, pub hot_complete: bool = false,
-    pub edit_locks: Map<str, EditLockEntry>, pub pending_trigrams: Vec<TrigramJob>,
     pub transcript_cursors: Map<str, TranscriptCursor>, pub safety_cursors: Map<str, SafetyFileCursor>,
     pub safety_summary: agy_core.SafetySummary, pub keepalive_sessions: Map<str, KeepaliveRuntime>,
     pub mcp_sessions: Map<str, McpHttpSession>, pub deleted_mcp_sessions: Map<str, i64>,
@@ -138,7 +136,7 @@ pub fn DaemonState.open(cfg: agy_core.Config, db_path: str, home: str, default_c
     let store = Store.open(db_path, false)?
     let st = DaemonState {
         store, cfg: cfg.clone(), home: home.clone(), default_cwd: default_cwd.clone(), started_ms: now_ms(),
-        outline_lru: Map.new(), repo_snap_cache: Map.new(), file_text_cache: Map.new(), walk_lru: Map.new(), ws_cache: Map.new(), hot_chunks: [], edit_locks: Map.new(), pending_trigrams: [],
+        outline_lru: Map.new(), repo_snap_cache: Map.new(), file_text_cache: Map.new(), walk_lru: Map.new(), ws_cache: Map.new(), hot_chunks: [],
         transcript_cursors: Map.new(), safety_cursors: Map.new(), safety_summary: agy_core.SafetySummary {},
         keepalive_sessions: Map.new(), mcp_sessions: Map.new(), deleted_mcp_sessions: Map.new(),
         cached_safety_logs: [], req_latencies_ms: [], metrics: DaemonMetrics {},
@@ -265,71 +263,23 @@ pub fn DaemonState.invalidate_path_globally(mut st: DaemonState, abs_path: str) 
     let _ = try { st.store.invalidate_file_reads_all_sessions(abs_path)? }
 }
 
-pub fn DaemonState.try_acquire_edit_locks(mut st: DaemonState, session_id: str, paths: [str], ts: i64) -> Result<(), str> {
-    let acquired: Vec<str> = []
-    for p in paths {
-        let holder = match st.edit_locks.get_view(p) {
-            .Some(cur) => if (ts - cur.acquired_ms) < EDIT_LOCK_TTL_MS && cur.session_id != session_id { cur.session_id.clone() } else { "" },
-            .None => "",
-        }
-        if !holder.is_empty() {
-            for a in acquired { let _ = st.edit_locks.remove(a) }
-            st.metrics.edit_lock_conflicts += 1u64
-            return .Err("edit lock held by session '$holder' for '$p'")
-        }
-        st.edit_locks.insert(p.clone(), EditLockEntry { session_id: session_id.clone(), acquired_ms: ts })
-        acquired.push(p.clone())
-    }
-    .Ok(())
-}
-
-pub fn DaemonState.release_edit_locks(mut st: DaemonState, session_id: str, paths: [str]) {
-    for p in paths {
-        let owned = st.edit_locks.get_view(p) is .Some(cur) && cur.session_id == session_id
-        if owned { let _ = st.edit_locks.remove(p) }
-    }
-}
-
 pub fn DaemonState.gc_expired(mut st: DaemonState, ts: i64) {
-    let lk: Vec<str> = []; for k in st.edit_locks.keys_view() { if st.edit_locks.get_view(k) is .Some(v) && (ts - v.acquired_ms) >= EDIT_LOCK_TTL_MS { lk.push(k.clone()) } }
-    for k in lk { let _ = st.edit_locks.remove(k) }
     let sk: Vec<str> = []; for k in st.mcp_sessions.keys_view() { if st.mcp_sessions.get_view(k) is .Some(v) && (ts - v.last_seen_ms) >= MCP_SESSION_TTL_MS { sk.push(k.clone()) } }
     for k in sk { let _ = st.mcp_sessions.remove(k) }
     let dk: Vec<str> = []; for k in st.deleted_mcp_sessions.keys_view() { if st.deleted_mcp_sessions.get_view(k) is .Some(dt) && (ts - dt) >= MCP_SESSION_TTL_MS { dk.push(k.clone()) } }
     for k in dk { let _ = st.deleted_mcp_sessions.remove(k) }
-}
-
-pub fn DaemonState.enqueue_trigrams(mut st: DaemonState, move jobs: Vec<TrigramJob>) {
-    st.metrics.trigram_queued += jobs.len()
-    for j in move jobs { st.pending_trigrams.push(move j) }
-}
-
-pub fn DaemonState.drain_trigrams(mut st: DaemonState, max_jobs: u64) -> u64 needs { std.sys.Fs } {
-    if st.pending_trigrams.is_empty() || max_jobs == 0u64 { return 0u64 }
-    let take = if max_jobs < st.pending_trigrams.len() { max_jobs } else { st.pending_trigrams.len() }
-    let batch: Vec<TrigramJob> = []; let rest: Vec<TrigramJob> = []
-    let old = std.mem.take(mut st.pending_trigrams); let idx = 0u64
-    for j in move old { if idx < take { batch.push(move j) } else { rest.push(move j) }; idx += 1u64 }
-    st.pending_trigrams = rest
-    let done = match try { st.store.index_trigram_batch(batch)? } { .Ok(n) => n, .Err(_) => 0u64 }
-    st.metrics.trigram_done += done
-    done
-}
-
-pub fn DaemonState.flush_all_trigrams(mut st: DaemonState) needs { std.sys.Fs } {
-    while !st.pending_trigrams.is_empty() {
-        let n = st.drain_trigrams(32u64)
-        if n == 0u64 { st.pending_trigrams.clear(); break }
+    let ek: Vec<str> = []
+    for k in st.keepalive_sessions.keys_view() {
+        if st.keepalive_sessions.get_view(k) is .Some(kr) && kr.schedule_suppress_until_ms > 0i64 && ts >= kr.schedule_suppress_until_ms {
+            ek.push(k.clone())
+        }
     }
-}
-
-pub fn DaemonState.drop_trigrams_for_session(mut st: DaemonState, session_id: str) {
-    if st.pending_trigrams.is_empty() { return }
-    let kept: Vec<TrigramJob> = []
-    for j in move std.mem.take(mut st.pending_trigrams) {
-        if j.session_id != session_id { kept.push(move j) }
+    for k in ek {
+        if st.keepalive_sessions.lookup(k) is .Some(kr) {
+            kr.schedule_suppress_until_ms = 0i64
+            st.keepalive_sessions.insert(k.clone(), kr)
+        }
     }
-    st.pending_trigrams = kept
 }
 
 pub fn DaemonState.dispatch_tool(
@@ -346,9 +296,8 @@ pub fn DaemonState.dispatch_tool(
         let dry = jbool(r, "dryRun", false)
         let ws = match try { Workspace.open(cwd)? } { .Ok(w) => w, .Err(_) => return mcp.Tool.Result.error("failed to resolve workspace: $cwd") }
         let (edits, abs_paths) = parse_edits_json(r, ws.clone())
-        if !dry && !abs_paths.is_empty() && st.try_acquire_edit_locks(sid, abs_paths, now_ms()) is .Err(msg) { return mcp.Tool.Result.error(msg) }
         let (txt, ok) = run_apply_edits(ws, edits, ApplyEditsOptions { dry_run: dry, best_effort: jbool(r, "bestEffort", false), verify: jstr(r, "verify"), verify_timeout_sec: ju64(r, "verifyTimeoutSec"), max_verify_chars: ju64(r, "maxVerifyChars"), redact: st.cfg.secret_redaction })
-        if !dry { for ap in abs_paths { st.invalidate_path_globally(ap) }; st.release_edit_locks(sid, abs_paths) }
+        if !dry { for ap in abs_paths { st.invalidate_path_globally(ap) } }
         return tool_res(txt, ok)
     }
     if name == "read_slices" {
@@ -394,33 +343,24 @@ pub fn DaemonState.dispatch_tool(
     if name == "run_checks" {
         let ws = match try { Workspace.open(cwd.clone())? } { .Ok(w) => w, .Err(_) => return mcp.Tool.Result.error("failed to resolve workspace: $cwd") }
         let outcome = run_checks_detailed(ws, parse_check_cmds(r), ju64(r, "concurrency"), ju64(r, "timeoutSec"), jstr(r, "outputMode"), ju64(r, "maxChars"), st.cfg.secret_redaction)
-        let (txt, ok, jobs) = finalize_checks_in_store(mut st.store, cwd, sid, outcome, st.cfg.async_trigram_index)
-        let indexed = !jobs.is_empty() || txt.contains("[run_checks indexed ")
-        if !jobs.is_empty() { st.enqueue_trigrams(move jobs) }
+        let (txt, ok, indexed) = finalize_checks_in_store(mut st.store, cwd, sid, outcome)
         if indexed { st.invalidate_hot_chunks() }
         return tool_res(txt, ok)
     }
     if name == "ctx_index" {
-        let (t, ok, jobs) = run_ctx_index_with_mode(mut st.store, IndexArgs { cwd, session_id: sid.clone(), path: jstr(r, "path"), glob_filter: jstr(r, "glob"), max_files: ju64(r, "maxFiles"), url: jstr(r, "url"), content: jstr(r, "content"), label: jstr(r, "label"), allow_private_urls: st.cfg.allow_private_urls, redact: st.cfg.secret_redaction }, st.cfg.async_trigram_index)
-        if !jobs.is_empty() { st.enqueue_trigrams(move jobs) }
+        let (t, ok) = run_ctx_index(mut st.store, IndexArgs { cwd, session_id: sid.clone(), path: jstr(r, "path"), glob_filter: jstr(r, "glob"), max_files: ju64(r, "maxFiles"), url: jstr(r, "url"), content: jstr(r, "content"), label: jstr(r, "label"), allow_private_urls: st.cfg.allow_private_urls, redact: st.cfg.secret_redaction })
         st.invalidate_hot_chunks()
         return tool_res(t, ok)
     }
     if name == "ctx_purge" {
-        let sc = jstr(r, "scope")
-        if sc == "all" { st.pending_trigrams.clear() }
-        else if sc.is_empty() || sc == "session" { st.drop_trigrams_for_session(sid) }
-        else if !st.pending_trigrams.is_empty() { st.flush_all_trigrams() }
         st.invalidate_hot_chunks()
         return dispatch_context_tool(mut st.store, name, args_raw, st.cfg, cwd, sid)
     }
     if name == "ctx_stats" && jbool(r, "reset", false) {
-        st.drop_trigrams_for_session(sid)
         st.invalidate_hot_chunks()
         return dispatch_context_tool(mut st.store, name, args_raw, st.cfg, cwd, sid)
     }
     if name == "ctx_search" {
-        if !st.pending_trigrams.is_empty() { st.flush_all_trigrams() }
         let src_id = jstr(r, "sourceId"); let qs = jvecs(r, "queries")
         if src_id.trim().is_empty() && !qs.is_empty() {
             if !st.hot_loaded {
@@ -428,7 +368,7 @@ pub fn DaemonState.dispatch_tool(
                 st.hot_chunks = hc; st.hot_loaded = true; st.hot_complete = comp
             }
             if st.hot_complete {
-                let sc_raw = jstr(r, "scope"); let sc = if sc_raw.is_empty() { "session" } else { sc_raw }
+                let sc = agy_core.resolve_ctx_search_scope(jstr(r, "scope"), sid, cwd)
                 let lim_raw = ju64(r, "limit"); let lim = if lim_raw == 0u64 { 8u64 } else if lim_raw > 20u64 { 20u64 } else { lim_raw }
                 let off = ju64(r, "offset")
                 let lists: Vec<Vec<SearchHit>> = []
@@ -460,7 +400,7 @@ pub fn DaemonState.render_health_json(st: DaemonState, ts: i64) -> str {
     let out = std.bytes.Bytes.new()
     out.push_str("{\"ok\":true,\"version\":"); std.json.push_str(mut out, agy_core.VERSION)
     out.push_str(",\"uptimeSec\":$up,\"dbPath\":"); std.json.push_str(mut out, st.store.path)
-    out.push_str(",\"mcpSessions\":${st.mcp_sessions.len()},\"pendingTrigrams\":${st.pending_trigrams.len()},\"editLocks\":${st.edit_locks.len()}}")
+    out.push_str(",\"mcpSessions\":${st.mcp_sessions.len()}}")
     out.into_str_lossy()
 }
 
@@ -490,8 +430,7 @@ pub fn DaemonState.p95_latency_ms(st: DaemonState) -> u64 {
 pub fn DaemonState.render_stats_json(st: DaemonState) -> str {
     let out = std.bytes.Bytes.new()
     out.push_str("{\"reqsTotal\":${st.metrics.reqs_total},\"outlineHits\":${st.metrics.outline_hits},\"outlineMisses\":${st.metrics.outline_misses},\"outlineEntries\":${st.outline_lru.len()}")
-    out.push_str(",\"repoHits\":${st.metrics.repo_hits},\"repoMisses\":${st.metrics.repo_misses},\"trigramQueued\":${st.metrics.trigram_queued},\"trigramDone\":${st.metrics.trigram_done},\"pendingTrigrams\":${st.pending_trigrams.len()}")
-    out.push_str(",\"editLocks\":${st.edit_locks.len()},\"editLockConflicts\":${st.metrics.edit_lock_conflicts}")
+    out.push_str(",\"repoHits\":${st.metrics.repo_hits},\"repoMisses\":${st.metrics.repo_misses}")
     out.push_str(",\"keepaliveSent\":${st.metrics.keepalive_sent},\"keepaliveErrors\":${st.metrics.keepalive_errors},\"sessionRehydrates\":${st.metrics.session_rehydrates},\"slowReqs\":${st.metrics.slow_reqs}")
     out.push_str(",\"p95Ms\":${st.cached_p95_ms},\"maxMs\":${st.metrics.max_req_ms},\"slowJobsOffloaded\":${st.metrics.slow_jobs_offloaded},\"slowJobsInFlight\":${st.metrics.slow_jobs_in_flight}")
     out.push_str(",\"safetyStatus\":"); std.json.push_str(mut out, st.safety_summary.status)
@@ -511,8 +450,9 @@ pub fn DaemonState.render_keepalive_json(st: DaemonState) -> str {
             let en = st.effective_keepalive_enabled(k)
             let tok = match st.transcript_cursors.get_view(k) { .Some(c) => c.metrics.last_context_tokens, .None => 0u64 }
             let has_creds = !kr.ls_addr.is_empty() && !kr.csrf_token.is_empty()
+            let has_sched = kr.has_active_cron || kr.schedule_suppress_until_ms > 0i64
             out.push_str("{\"convId\":"); std.json.push_str(mut out, kr.conv_id)
-            out.push_str(",\"enabled\":$en,\"isSubagent\":${kr.is_subagent},\"isRunning\":${kr.is_running},\"pingsUsed\":${kr.pings_used},\"contextTokens\":$tok,\"idleAnchorMs\":${kr.idle_anchor_ms},\"hasCreds\":$has_creds,\"lastResult\":")
+            out.push_str(",\"enabled\":$en,\"isSubagent\":${kr.is_subagent},\"isRunning\":${kr.is_running},\"hasSchedule\":$has_sched,\"pingsUsed\":${kr.pings_used},\"contextTokens\":$tok,\"idleAnchorMs\":${kr.idle_anchor_ms},\"hasCreds\":$has_creds,\"lastResult\":")
             std.json.push_str(mut out, kr.last_result); out.push_byte('}')
         }
     }

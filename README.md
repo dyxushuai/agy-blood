@@ -14,7 +14,7 @@ flowchart LR
     A["Google Antigravity (1.6.4)"] --> B["Streamable HTTP /mcp/* + 5 Hooks (/rpc) + CLI"]
     B --> C["agy-blood daemon (Blood 0.0.25, single writer)"]
     C --> D["agy.core (caps: [], pure logic + keepalive)"]
-    C --> E["agy.rt (LRU + locks + async trigrams + WAL FTS5/CJK)"]
+    C --> E["agy.rt (LRU + hot_chunks + WAL FTS5/BM25)"]
     C --> F["app (daemon/keepalive/install/doctor CLI)"]
 ```
 
@@ -120,7 +120,7 @@ Read the full breakdown and when not to use `agy-blood` in [How agy-blood compar
 - [CLI, MCP, and configuration reference](docs/cli-and-mcp.md): All `12` MCP tools, `5` hooks, CLI commands, and environment variables.
 - [How agy-blood compares](docs/comparison.md): Tradeoffs against Node `agy-dart`, full benchmark tables, and when not to use `agy-blood`.
 - [Frequently asked questions](docs/faq.md): Concise answers on dependencies, isolation, rollback, benchmarks, and formal proofs.
-- [Architecture and design](docs/architecture.md): 3-package DAG, pure-Blood BM25 + batched trigrams, SIMD search, and TLA+ invariants.
+- [Architecture and design](docs/architecture.md): 3-package DAG, pure-Blood BM25 + in-memory `hot_chunks`, SIMD search, and TLA+ invariants.
 - [Operations guide](docs/operations.md): Staged install, `--tool-loading` switching, rollback, audits, WAL checks, and test suites.
 - [Contributing](CONTRIBUTING.md), [Security](SECURITY.md), [CITATION.cff](CITATION.cff), and [codemeta.json](codemeta.json).
 

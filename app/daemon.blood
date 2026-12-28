@@ -215,17 +215,17 @@ pub fn cmd_daemon(args: [str], home: str, cfg: agy_core.Config, json_mode: bool,
                 let _ = try { std.sys.Stdio.write_out("{\"running\":true,\"health\":$h_body,\"stats\":$s_body}\n")? }
                 return 0u8
             }
-            let h_ver = agy_core.VERSION; let h_up = 0u64; let h_mcp = 0u64; let h_tri = 0u64; let h_lk = 0u64
+            let h_ver = agy_core.VERSION; let h_up = 0u64; let h_mcp = 0u64
             if (try { std.json.Doc.parse(h_body)? }) is .Ok(hd) {
                 let hr = hd.root(); h_ver = j_str(hr, "version"); h_up = j_u64(hr, "uptimeSec")
-                h_mcp = j_u64(hr, "mcpSessions"); h_tri = j_u64(hr, "pendingTrigrams"); h_lk = j_u64(hr, "editLocks")
+                h_mcp = j_u64(hr, "mcpSessions")
             }
             let oh = 0u64; let om = 0u64; let rh = 0u64; let rm = 0u64; let saf = "ok"
             if (try { std.json.Doc.parse(s_body)? }) is .Ok(sd) {
                 let sr = sd.root(); oh = j_u64(sr, "outlineHits"); om = j_u64(sr, "outlineMisses")
                 rh = j_u64(sr, "repoHits"); rm = j_u64(sr, "repoMisses"); saf = j_str(sr, "safetyStatus")
             }
-            let _ = try { std.sys.Stdio.write_out("status: running (v$h_ver, uptime ${h_up}s)\nendpoint: ${cfg.daemon_base_url()}\nsessions: mcp=$h_mcp, pending_trigrams=$h_tri, edit_locks=$h_lk\ncache: outline=$oh/${oh + om}, repo=$rh/${rh + rm}, safety=$saf\n")? }
+            let _ = try { std.sys.Stdio.write_out("status: running (v$h_ver, uptime ${h_up}s)\nendpoint: ${cfg.daemon_base_url()}\nsessions: mcp=$h_mcp\ncache: outline=$oh/${oh + om}, repo=$rh/${rh + rm}, safety=$saf\n")? }
             return 0u8
         }
         std.sys.Stdio.eprintln("daemon: unknown subcommand '$sub' (expected serve|start|stop|restart|status)")

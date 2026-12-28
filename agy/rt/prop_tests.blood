@@ -129,10 +129,10 @@ test "seeded store source_id uniqueness and worktree purge leaves zero orphans" 
         let _ = store.purge("worktree", "", "/wt1", 0i64, false)?
         let s_a_after = store.search("HAProxy", "session", "sessA", "", "", 5u64, 0u64)?
         assert s_a_after.is_empty()
-        let orphans = store.db.query_params("SELECT COUNT(*) FROM chunk_trigrams WHERE source_id = ?", [bsqlite.OwnedVal.text(r1.source_id)])?
+        let orphans = store.db.query_params("SELECT COUNT(*) FROM chunk_bodies WHERE source_id = ?", [bsqlite.OwnedVal.text(r1.source_id)])?
         assert cell_i64(orphans, 0u64, 0u64) == 0i64
         let _ = store.purge("worktree", "", "/wt2", 0i64, false)?
-        let rem = store.db.query("SELECT COUNT(*) FROM chunk_trigrams")?
+        let rem = store.db.query("SELECT COUNT(*) FROM chunk_bodies")?
         assert cell_i64(rem, 0u64, 0u64) == 0i64
     }
 }
@@ -220,6 +220,8 @@ test "dogfood regressions: sliding tail, checkpoint classifier, repo_cache, wal,
         std.sys.write_text(tx, "{\"step_index\":10,\"type\":\"CHECKPOINT\"}\n{\"step_index\":11,\"type\":\"PLANNER_RESPONSE\",\"input_tokens\":1000,\"cache_read_tokens\":140000}\n")?
         assert handle_pre_invocation(mut st, pi_req, "", "", "df1").contains("post-compact anchor")
         std.sys.write_text(tx, "{\"step_index\":9,\"type\":\"GENERIC\"}\n{\"step_index\":10,\"type\":\"CHECKPOINT\"}\n{\"step_index\":12,\"type\":\"PLANNER_RESPONSE\",\"input_tokens\":1000,\"cache_read_tokens\":140000}\n")?
+        let r2 = handle_pre_invocation(mut st, pi_req, "", "", "df1")
+        assert !r2.contains("post-compact anchor") && r2.contains("cache-watch")
         assert handle_pre_invocation(mut st, pi_req, "", "", "df1") == "{}"
 
         // 2. cache_watch fires once when last_context_tokens >= warn_tokens (no compaction)
@@ -313,32 +315,11 @@ test "seeded mcp rehydrate works and delete tombstone enforces 404" (seed: u64) 
     }
 }
 
-// 23. Cross-session edit locks are mutually exclusive & release cleanly
-test "seeded cross-session edit locks are mutually exclusive" (seed: u64) {
-    provide { std.sys.Host } {
-        let t = std.tape.fresh(seed)
-        let td = std.r#test.TempDir.with_prefix("agy-prop-lock")?
-        defer std.r#test.TempDir.close_quiet(move td)
-        let root = td.path()
-        let st = DaemonState.open(agy_core.Config.default(), std.path.join(root, "l.db"), root, root)?
-        defer DaemonState.close(move st)
-        let p = "$root/shared_${t.uint_span(1u64, 99u64)}.blood"
-        let ts = now_ms()
-        assert st.try_acquire_edit_locks("sA", [p.clone()], ts) is .Ok(_)
-        assert st.try_acquire_edit_locks("sB", [p.clone()], ts + 100i64) is .Err(_)
-        assert st.try_acquire_edit_locks("sA", [p.clone()], ts + 200i64) is .Ok(_)
-        st.release_edit_locks("sB", [p.clone()])
-        assert st.try_acquire_edit_locks("sB", [p.clone()], ts + 300i64) is .Err(_)
-        st.release_edit_locks("sA", [p.clone()])
-        assert st.try_acquire_edit_locks("sB", [p], ts + 400i64) is .Ok(_)
-    }
-}
-
-// 24. Async trigram purge/reset clears pending queue and leaves zero orphans
-test "seeded async trigram purge and reset leave zero orphans" (seed: u64) {
+// 24. Store purge and stats reset leave zero orphan chunk_bodies and coherent hot_chunks
+test "seeded store purge and stats reset leave zero orphan chunks" (seed: u64) {
     provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         let t = std.tape.fresh(seed)
-        let td = std.r#test.TempDir.with_prefix("agy-prop-tri")?
+        let td = std.r#test.TempDir.with_prefix("agy-prop-purge")?
         defer std.r#test.TempDir.close_quiet(move td)
         let root = td.path()
         let st = DaemonState.open(agy_core.Config.default(), std.path.join(root, "t.db"), root, root)?
@@ -347,12 +328,11 @@ test "seeded async trigram purge and reset leave zero orphans" (seed: u64) {
         let s2 = "sb-${t.uint_span(1u64, 999u64)}"
         let _ = st.dispatch_tool("ctx_index", "{\"content\":\"alpha路由_${t.uint_span(1u64, 99u64)}\",\"label\":\"a\",\"sessionId\":\"$s1\"}", root, s1)
         let _ = st.dispatch_tool("ctx_index", "{\"content\":\"beta路由_${t.uint_span(1u64, 99u64)}\",\"label\":\"b\",\"sessionId\":\"$s2\"}", root, s2)
-        assert st.pending_trigrams.len() >= 2u64
         let _ = st.dispatch_tool("ctx_purge", "{\"scope\":\"session\",\"sessionId\":\"$s1\"}", root, s1)
-        for j in st.pending_trigrams { assert j.session_id != s1 }
+        let (hc1, c1) = st.store.load_hot_chunks(128u64)
+        assert c1 && hc1.len() == 1u64
         let _ = st.dispatch_tool("ctx_stats", "{\"reset\":true,\"sessionId\":\"$s2\"}", root, s2)
-        assert st.pending_trigrams.is_empty()
-        let orphans = st.store.db.query("SELECT COUNT(*) FROM chunk_trigrams WHERE source_id NOT IN (SELECT id FROM sources)")?
+        let orphans = st.store.db.query("SELECT COUNT(*) FROM chunk_bodies WHERE source_id NOT IN (SELECT id FROM sources)")?
         assert cell_i64(orphans, 0u64, 0u64) == 0i64
     }
 }
@@ -396,10 +376,9 @@ test "seeded hot chunk search matches sqlite store across index purge and reset"
         let tok_en = "kwalpha${t.uint_span(10u64, 99u64)}"
         let _ = st.dispatch_tool("ctx_index", "{\"content\":\"$tok_en 路由规则 keepalive doc one\",\"label\":\"d1\",\"sessionId\":\"s1\"}", root, "s1")
         let _ = st.dispatch_tool("ctx_index", "{\"content\":\"$tok_en beta doc two\",\"label\":\"d2\",\"sessionId\":\"s2\"}", root, "s2")
-        st.flush_all_trigrams()
         let (hc, comp) = st.store.load_hot_chunks(128u64)
         assert comp && hc.len() == 2u64
-        for q in [tok_en, "路由规则"] {
+        for q in [tok_en, "路由规则", "eepaliv"] {
             let db_hits = st.store.search(q, "all", "s1", root, "", 10u64, 0u64)?
             let mem_hits = search_hot_chunks(hc, q, "all", "s1", root, "", 10u64, 0u64)
             assert db_hits.len() == mem_hits.len()
