@@ -3,27 +3,27 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>agy-blood | Self-Contained Native Blood Plugin for Coding Agents</title>
-  <meta name="description" content="Native Blood C/S MCP daemon for coding agents: 12 Streamable HTTP tools, /rpc hooks, FTS5/CJK search, opt-in keepalive, zero Node.js, and TLA+ proofs.">
+  <title>agy-blood | Native Daemon &amp; SIMD Search for Coding Agents</title>
+  <meta name="description" content="Native Blood MCP daemon for coding agents: 16-core SIMD search faster than ripgrep, context compression, edit locks, and TLA+ verified state machines.">
   <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1">
   <link rel="canonical" href="https://dyxushuai.github.io/agy-blood/">
   <link rel="alternate" type="text/plain" title="LLMs Context Index" href="llms.txt">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="agy-blood">
-  <meta property="og:title" content="agy-blood: One native binary for coding agents">
-  <meta property="og:description" content="Self-contained native Blood C/S MCP daemon for coding agents. 12 Streamable HTTP tools, /rpc hooks, opt-in keepalive, zero Node.js, and TLA+ proofs.">
+  <meta property="og:title" content="agy-blood: One native daemon. Faster than ripgrep.">
+  <meta property="og:description" content="Single Blood binary for coding agents: Streamable HTTP MCP, 16-core SIMD search, context compression with FTS5/CJK recall, edit locks, and zero Node.js.">
   <meta property="og:url" content="https://dyxushuai.github.io/agy-blood/">
   <meta property="og:image" content="https://dyxushuai.github.io/agy-blood/og-image.png">
   <meta property="og:image:width" content="1280">
   <meta property="og:image:height" content="640">
-  <meta property="og:image:alt" content="agy-blood benchmarks showing sub-2 ms hooks, fast repo search, and lower session memory">
+  <meta property="og:image:alt" content="agy-blood benchmarks showing sub-2 ms hooks, SIMD search faster than ripgrep, and context compression">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="agy-blood: One native binary for coding agents">
-  <meta name="twitter:description" content="Self-contained native Blood plugin for coding agents. Sub-2 ms hooks, half the memory, and zero runtime dependencies.">
+  <meta name="twitter:title" content="agy-blood: One native daemon. Faster than ripgrep.">
+  <meta name="twitter:description" content="Native Blood C/S MCP daemon with built-in SIMD search, automatic context compression, and zero runtime dependencies.">
   <meta name="twitter:image" content="https://dyxushuai.github.io/agy-blood/og-image.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
@@ -31,7 +31,7 @@
       {
         "@type": ["SoftwareApplication", "SoftwareSourceCode"],
         "name": "agy-blood",
-        "description": "Self-contained native Blood 0.0.25 C/S MCP daemon and lifecycle-hook plugin for coding agents: single multicall binary with 12 Streamable HTTP MCP tools, 5 lifecycle hooks over /rpc, opt-in KV-cache TTL keepalive, SQLite WAL FTS5 and CJK search, zero Node.js, zero custom C FFI, seeded property tests, and TLA+ proofs.",
+        "description": "Self-contained native Blood C/S MCP daemon and lifecycle-hook runtime for coding agents: Streamable HTTP MCP with 12 tools, built-in 16-core SIMD repo search, automatic context compression with SQLite WAL FTS5 and CJK trigram recall, cross-session edit locks, opt-in KV-cache TTL keepalive, zero Node.js, seeded property tests, and TLA+ models.",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "Linux, macOS",
         "softwareVersion": "0.3.0",
@@ -47,48 +47,34 @@
           "priceCurrency": "USD"
         },
         "featureList": [
-          "Single 9.7 MiB native multicall binary with prebuilt Linux x86_64 and macOS arm64 releases (zero Node.js, zero custom C FFI)",
-          "agy-blood_fast Streamable HTTP MCP endpoint (/mcp/fast) with batch_search, read_slices, apply_edits, and run_checks",
-          "agy-blood_context Streamable HTTP MCP endpoint (/mcp/context) with 8 ctx_* tools, stripped env execution, and SSRF protection",
-          "Five lifecycle hooks with 1.20 to 1.25 ms cold spawns and transactional cas_meta",
-          "SQLite WAL FTS5 + pure-Blood Okapi BM25 + 16-row batched trigrams + 2-char CJK RRF",
-          "Antigravity 1.6.4 cache audit and bounded 256 KiB safety log discovery",
-          "TLA+ state-machine verification and seeded property tests"
+          "Single native Blood C/S daemon serving 12 Streamable HTTP MCP tools over /mcp/fast and /mcp/context with session rehydration",
+          "Built-in multi-core SIMD batch_search with parallel cold walk and zero-allocation raw byte scanning",
+          "Read Guard, Read Dedup, cli_filter, run_checks overflow indexing, and ctx_execute backed by SQLite WAL FTS5 and CJK trigram RRF",
+          "Cross-session file edit locks, atomic apply_edits rollback, sensitive file guard, read-only git allowlist, and SSRF protection",
+          "Eight TLA+ state-machine specifications and 27 seeded property test suites"
         ]
       },
       {
         "@type": "HowTo",
-        "name": "How to install and verify agy-blood",
+        "name": "How to install and connect agy-blood",
         "step": [
           {
             "@type": "HowToStep",
             "position": 1,
             "name": "Install prebuilt release with SHA-256 verification",
-            "text": "Run curl -fsSL https://raw.githubusercontent.com/dyxushuai/agy-blood/main/scripts/install.sh | sh on Linux x86_64 or macOS arm64 (Apple Silicon)."
+            "text": "Run curl -fsSL https://raw.githubusercontent.com/dyxushuai/agy-blood/main/scripts/install.sh | sh on Linux x86_64 or macOS arm64."
           },
           {
             "@type": "HowToStep",
             "position": 2,
-            "name": "Or build from source and install with backup",
-            "text": "Run blood pkg fetch, blood build --release --lto full agy_cli.main -o target/agy-blood, and ./target/agy-blood install --replace --target ~/.gemini/config/plugins/agy-blood --backup-dir ~/.agy-blood/backups/plugin-prev."
+            "name": "Enable fast-eager Streamable HTTP MCP",
+            "text": "Install with --tool-loading fast-eager to expose batch_search, read_slices, apply_edits, run_checks, ctx_execute, and ctx_search as top-level tools over HTTP."
           },
           {
             "@type": "HowToStep",
             "position": 3,
-            "name": "Verify manifests and SQLite WAL health",
-            "text": "Run ~/.gemini/config/plugins/agy-blood/bin/agy-blood doctor and agy plugin validate ~/.gemini/config/plugins/agy-blood --strict --json."
-          },
-          {
-            "@type": "HowToStep",
-            "position": 4,
-            "name": "Run Antigravity 1.6.4 audits",
-            "text": "Run agy-blood audit cache and agy-blood audit safety to inspect KV-cache usage and recent CLI log tails."
-          },
-          {
-            "@type": "HowToStep",
-            "position": 5,
-            "name": "Roll back when needed",
-            "text": "Run ./target/agy-blood uninstall --target ~/.gemini/config/plugins/agy-blood --restore-backup <backup-dir>."
+            "name": "Run daemon and verify health",
+            "text": "Run agy-blood daemon install-service and agy-blood doctor to confirm /health, SQLite WAL state, and manifest integrity."
           }
         ]
       },
@@ -97,10 +83,34 @@
         "mainEntity": [
           {
             "@type": "Question",
-            "name": "What is agy-blood?",
+            "name": "What makes agy-blood different from stdio MCP plugins?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "agy-blood is a self-contained native Blood 0.0.25 C/S MCP daemon, lifecycle-hook runtime, and audit CLI for Google Antigravity, Claude Code, Codex CLI, and Pi. It ships as one multicall binary with 12 Streamable HTTP MCP tools, 5 lifecycle hooks over /rpc, opt-in KV-cache TTL keepalive, SQLite WAL FTS5 and CJK search, and zero Node.js dependency."
+              "text": "One persistent single-writer Blood daemon serves every concurrent agent session over Streamable HTTP MCP. It shares walk_lru, outline_lru, hot chunks, cross-session edit locks, and SQLite WAL across dozens of sessions with automatic rehydration after restarts."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "How can batch_search over HTTP MCP be faster than ripgrep?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "The daemon offloads batch_search to parallel workers that reuse per-worker byte buffers, scan raw bytes directly with AVX2 fast_lit and fast_icase prefilters, skip UTF-8 conversion on non-matching files, and reuse validated directory walks across queries."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "What is fast-eager tool loading?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "fast-eager exposes the 6 highest-frequency tools (batch_search, read_slices, apply_edits, run_checks, ctx_execute, and ctx_search) directly to the model while keeping the remaining 6 management tools lazy to conserve initial prompt tokens."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "How does overflow indexing prevent losing details?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "cli_filter, run_checks, and ctx_execute redact secrets first, return a compact summary with failure anchors, and spill full text into SQLite FTS5 plus CJK trigram indexes. The agent retrieves exact passages on demand with ctx_search."
             }
           },
           {
@@ -108,47 +118,15 @@
             "name": "Does agy-blood require Node.js or custom C FFI?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "No. The compiled binary runs with zero Node.js dependency and zero custom C FFI. Only pkg/diff uses FFI, restricted to 10 explicit allowlisted callbacks."
+              "text": "No. agy-blood ships as a single native Blood binary with zero Node.js dependency and zero custom C FFI. Production code has zero unwrap calls and zero unsafe blocks."
             }
           },
           {
             "@type": "Question",
-            "name": "Where does agy-blood store state and configuration?",
+            "name": "How do I roll back safely?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "Everything stays self-contained under ~/.agy-blood/: database at ~/.agy-blood/context.db, config at ~/.agy-blood/config.json, and installer backups under ~/.agy-blood/backups/."
-            }
-          },
-          {
-            "@type": "Question",
-            "name": "How do I roll back safely if something breaks?",
-            "acceptedAnswer": {
-              "@type": "Answer",
-              "text": "Run ./target/agy-blood uninstall --target ~/.gemini/config/plugins/agy-blood --restore-backup <backup-dir>. The installer validates all 3 JSON manifests in a staging directory before replacing the previous install."
-            }
-          },
-          {
-            "@type": "Question",
-            "name": "Why does agy-blood run as a persistent C/S daemon?",
-            "acceptedAnswer": {
-              "@type": "Answer",
-              "text": "Starting in 0.3.0, a single-writer daemon owns the SQLite WAL store, global outline and repo LRU caches, cross-session edit locks, async trigram indexing queue, real-time transcript/safety tailing, and opt-in KV-cache TTL keepalive. Hooks forward through POST /rpc without per-call DB open/close churn."
-            }
-          },
-          {
-            "@type": "Question",
-            "name": "Why is ctx_index slower than C SQLite on 89 KiB documents?",
-            "acceptedAnswer": {
-              "@type": "Answer",
-              "text": "SQLite's C node:sqlite binding uses native trigram tokenization. Because pkg/bsqlite lacks tokenize='trigram', agy-blood maintains chunk_trigrams in pure Blood (11.88 ms vs 6.22 ms)."
-            }
-          },
-          {
-            "@type": "Question",
-            "name": "What is intentionally out of scope for agy-blood?",
-            "acceptedAnswer": {
-              "@type": "Answer",
-              "text": "agy-blood does not include a Sidecar web dashboard GUI, macOS and Windows Dynamic Island popouts, Stall Watchdog, or Memory Bank distillation."
+              "text": "Run agy-blood uninstall --target ~/.gemini/config/plugins/agy-blood --restore-backup <backup-dir>. Every install stages and validates all manifests before touching the live directory."
             }
           }
         ]
@@ -158,22 +136,29 @@
   </script>
   <style>
     :root {
-      --bg: #ffffff;
-      --surface: #f5f6f7;
-      --code-bg: #f2f4f7;
-      --border: #e2e5ea;
-      --ink: #111318;
-      --muted: #4b5563;
-      --bar-node: #cbd5e1;
-      --accent: #c81e1e;
-      --accent-hover: #991b1b;
-      --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --obsidian: #090a0d;
+      --obsidian-elev: #111318;
+      --obsidian-elev-2: #171a22;
+      --obsidian-line: #212530;
+      --porcelain: #f6f4ef;
+      --porcelain-elev: #ede9e0;
+      --porcelain-line: #d8d2c6;
+      --ink-light: #f4f2ed;
+      --muted-light: #9ca4b2;
+      --ink-dark: #111318;
+      --muted-dark: #4a515d;
+      --crimson: #e11d2a;
+      --crimson-hover: #ff313f;
+      --crimson-soft: rgba(225, 29, 42, 0.14);
+      --bar-ref: #3b4252;
+      --bar-ref-2: #525b6e;
+      --font-sans: "Space Grotesk", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-      --text-h2: clamp(1.5rem, 2.4vw, 1.875rem);
+      --text-h2: clamp(1.75rem, 3vw, 2.5rem);
       --text-body: 1rem;
       --text-sm: 0.875rem;
       --ease: cubic-bezier(0.22, 1, 0.36, 1);
-      --max: 1040px;
+      --max: 1120px;
     }
 
     *, *::before, *::after {
@@ -182,156 +167,196 @@
 
     html {
       scroll-behavior: smooth;
-      background: var(--bg);
-      color: var(--ink);
+      background: var(--obsidian);
+      color: var(--ink-light);
       font-family: var(--font-sans);
       -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
     }
 
     body {
       margin: 0;
       font-size: var(--text-body);
-      line-height: 1.65;
-      color: var(--ink);
-      background: var(--bg);
+      line-height: 1.62;
+      color: var(--ink-light);
+      background: var(--obsidian);
       overflow-x: hidden;
     }
 
-    a {
-      color: inherit;
-    }
-
-    code, pre {
-      font-family: var(--font-mono);
-    }
+    a { color: inherit; }
+    code, pre { font-family: var(--font-mono); }
 
     .container {
       width: 100%;
       max-width: var(--max);
       margin: 0 auto;
-      padding: 0 24px;
+      padding: 0 28px;
     }
 
     /* Header */
     .site-header {
-      position: sticky;
+      position: fixed;
       top: 0;
-      z-index: 20;
-      background: rgba(255, 255, 255, 0.92);
-      backdrop-filter: blur(8px);
-      -webkit-backdrop-filter: blur(8px);
-      border-bottom: 1px solid var(--border);
+      left: 0;
+      right: 0;
+      z-index: 40;
+      height: 64px;
+      border-bottom: 1px solid transparent;
+      background: transparent;
+      transition: background-color 220ms var(--ease), border-color 220ms var(--ease), backdrop-filter 220ms var(--ease);
+    }
+
+    .site-header.scrolled {
+      background: rgba(9, 10, 13, 0.88);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border-bottom-color: var(--obsidian-line);
     }
 
     .header-inner {
+      height: 100%;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      height: 60px;
       gap: 24px;
     }
 
     .wordmark {
-      font-size: 1.125rem;
+      font-size: 1.2rem;
       font-weight: 700;
-      letter-spacing: -0.03em;
+      letter-spacing: -0.04em;
       text-decoration: none;
-      color: var(--ink);
+      color: var(--ink-light);
       white-space: nowrap;
     }
 
-    .wordmark-dot {
-      color: var(--accent);
-    }
+    .wordmark-dot { color: var(--crimson); }
 
     .nav {
       display: flex;
       align-items: center;
-      gap: 24px;
+      gap: 26px;
     }
 
     .nav a {
       font-size: var(--text-sm);
       font-weight: 500;
-      color: var(--muted);
+      color: var(--muted-light);
       text-decoration: none;
       white-space: nowrap;
       transition: color 180ms var(--ease);
     }
 
-    .nav a:hover {
-      color: var(--ink);
+    .nav a:hover { color: var(--ink-light); }
+
+    /* Hero + Canvas */
+    .hero-wrap {
+      position: relative;
+      background: var(--obsidian);
+      padding-top: 64px;
+      overflow: hidden;
     }
 
-    /* Hero */
+    #hero-canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 0;
+    }
+
+    .hero-vignette {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      z-index: 1;
+      background:
+        radial-gradient(ellipse 68% 48% at 50% 18%, rgba(225, 29, 42, 0.14), rgba(9, 10, 13, 0) 68%),
+        linear-gradient(180deg, rgba(9, 10, 13, 0.25) 0%, rgba(9, 10, 13, 0.0) 32%, rgba(9, 10, 13, 0.88) 84%, var(--obsidian) 100%);
+    }
+
     .hero {
-      padding: 64px 0 40px;
+      position: relative;
+      z-index: 2;
+      padding: 46px 0 32px;
+      text-align: center;
     }
 
     h1 {
-      margin: 0 0 20px;
-      font-size: clamp(2.5rem, 5.8vw, 4.25rem);
+      margin: 0 auto 18px;
+      font-size: clamp(2.75rem, 6.2vw, 5.25rem);
       font-weight: 700;
-      line-height: 1.04;
-      letter-spacing: -0.04em;
-      max-width: 16ch;
-      color: var(--ink);
+      line-height: 0.96;
+      letter-spacing: -0.048em;
+      max-width: 14.5ch;
+      color: var(--ink-light);
     }
 
     .hero-copy {
-      margin: 0 0 28px;
-      max-width: 52ch;
+      margin: 0 auto 24px;
+      max-width: 54ch;
       font-size: var(--text-body);
-      color: var(--muted);
+      color: var(--muted-light);
     }
 
     .cta {
       display: inline-flex;
       align-items: center;
-      height: 44px;
-      padding: 0 20px;
+      justify-content: center;
+      height: 46px;
+      padding: 0 24px;
       border-radius: 6px;
-      background: var(--accent);
+      background: var(--crimson);
       color: #ffffff;
       font-size: var(--text-sm);
       font-weight: 600;
       text-decoration: none;
-      transition: background-color 180ms var(--ease), transform 180ms var(--ease);
+      letter-spacing: -0.01em;
+      transition: background-color 180ms var(--ease), transform 180ms var(--ease), box-shadow 180ms var(--ease);
+      box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08) inset, 0 10px 28px rgba(225, 29, 42, 0.26);
     }
 
     .cta:hover {
-      background: var(--accent-hover);
+      background: var(--crimson-hover);
       transform: translateY(-1px);
+      box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14) inset, 0 14px 36px rgba(225, 29, 42, 0.34);
     }
 
-    /* Interactive benchmark stage */
+    /* Interactive Workbench Stage */
     .stage-section {
-      padding: 8px 0 72px;
-      scroll-margin-top: 76px;
+      position: relative;
+      z-index: 2;
+      padding: 0 0 88px;
+      scroll-margin-top: 84px;
     }
 
-    .stage {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 28px;
+    .workbench {
+      background: rgba(17, 19, 24, 0.92);
+      border: 1px solid var(--obsidian-line);
+      border-radius: 12px;
+      padding: 28px 32px;
+      box-shadow: 0 28px 80px rgba(0, 0, 0, 0.52), 0 1px 0 rgba(255, 255, 255, 0.05) inset;
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
     }
 
-    .stage-head {
+    .wb-head {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
       gap: 16px;
-      padding-bottom: 24px;
-      border-bottom: 1px solid var(--border);
+      padding-bottom: 22px;
+      border-bottom: 1px solid var(--obsidian-line);
     }
 
     .tablist {
       display: inline-flex;
       flex-wrap: nowrap;
       padding: 3px;
-      background: #e9ecf0;
+      background: #0c0e13;
+      border: 1px solid var(--obsidian-line);
       border-radius: 8px;
       max-width: 100%;
       overflow-x: auto;
@@ -341,42 +366,41 @@
       appearance: none;
       border: 0;
       background: transparent;
-      color: var(--muted);
+      color: var(--muted-light);
       font-family: var(--font-sans);
       font-size: var(--text-sm);
       font-weight: 500;
-      padding: 7px 14px;
-      border-radius: 6px;
+      padding: 8px 15px;
+      border-radius: 5px;
       cursor: pointer;
       white-space: nowrap;
       transition: background-color 180ms var(--ease), color 180ms var(--ease);
     }
 
-    .tab:hover {
-      color: var(--ink);
-    }
+    .tab:hover { color: var(--ink-light); }
 
     .tab[aria-selected="true"] {
-      background: var(--bg);
-      color: var(--ink);
+      background: var(--obsidian-elev-2);
+      color: var(--ink-light);
       font-weight: 600;
-      box-shadow: 0 1px 2px rgba(17, 19, 24, 0.08);
+      box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08) inset;
     }
 
     .tab:focus-visible,
     .copy-btn:focus-visible,
     .cta:focus-visible,
-    summary:focus-visible {
-      outline: 2px solid var(--accent);
+    summary:focus-visible,
+    .arch-node:focus-visible {
+      outline: 2px solid var(--crimson);
       outline-offset: 2px;
     }
 
     .legend {
       display: flex;
       align-items: center;
-      gap: 20px;
+      gap: 18px;
       font-size: var(--text-sm);
-      color: var(--muted);
+      color: var(--muted-light);
     }
 
     .legend-item {
@@ -393,33 +417,40 @@
       display: inline-block;
     }
 
-    .swatch-blood { background: var(--accent); }
-    .swatch-node { background: #94a3b8; }
+    .swatch-blood { background: var(--crimson); }
+    .swatch-ref { background: var(--bar-ref-2); }
+
+    [hidden],
+    .bars[hidden],
+    .arch-panel[hidden],
+    .legend[hidden] {
+      display: none !important;
+    }
 
     .bars {
       display: flex;
       flex-direction: column;
-      gap: 22px;
-      padding: 28px 0 20px;
+      gap: 18px;
+      padding: 20px 0 16px;
     }
 
     .bar-row {
       display: grid;
-      grid-template-columns: 220px 1fr 120px;
+      grid-template-columns: 230px 1fr 165px;
       align-items: center;
-      gap: 20px;
+      gap: 22px;
     }
 
     .bar-label {
       font-size: var(--text-sm);
       font-weight: 600;
-      color: var(--ink);
+      color: var(--ink-light);
     }
 
     .bar-sub {
       display: block;
       font-weight: 400;
-      color: var(--muted);
+      color: var(--muted-light);
     }
 
     .bar-tracks {
@@ -430,40 +461,46 @@
 
     .track-line {
       display: grid;
-      grid-template-columns: 1fr 76px;
+      grid-template-columns: 1fr 82px;
       align-items: center;
       gap: 12px;
     }
 
-    .track {
-      height: 12px;
-      background: #e6e9ee;
-      border-radius: 3px;
-      overflow: hidden;
-    }
-
-    .fill {
-      height: 100%;
-      border-radius: 3px;
-      transition: transform 240ms var(--ease);
-      transform-origin: left center;
-    }
-
-    .fill-blood { background: var(--accent); }
-    .fill-blood-slower { background: #334155; }
-    .fill-node { background: #94a3b8; }
-
-    .val {
+    .track-tag {
       font-size: var(--text-sm);
+      color: var(--muted-light);
       font-variant-numeric: tabular-nums;
-      color: var(--muted);
       text-align: right;
       white-space: nowrap;
     }
 
-    .val-blood {
-      color: var(--ink);
+    .track-tag.primary {
+      color: var(--ink-light);
       font-weight: 600;
+    }
+
+    .track {
+      height: 11px;
+      background: #0c0e13;
+      border-radius: 3px;
+      overflow: hidden;
+      border: 1px solid rgba(255, 255, 255, 0.04);
+    }
+
+    .fill {
+      height: 100%;
+      width: 100%;
+      border-radius: 2px;
+      transform-origin: left center;
+      transition: transform 260ms var(--ease);
+    }
+
+    .fill-blood {
+      background: linear-gradient(90deg, #b81420 0%, var(--crimson) 75%, #ff4752 100%);
+    }
+
+    .fill-ref {
+      background: var(--bar-ref);
     }
 
     .bar-delta {
@@ -471,86 +508,257 @@
       font-weight: 600;
       font-variant-numeric: tabular-nums;
       text-align: right;
-      color: var(--ink);
+      color: var(--ink-light);
       white-space: nowrap;
-    }
-
-    .bar-delta.slower {
-      color: var(--muted);
-      font-weight: 500;
     }
 
     .stage-note {
-      margin: 8px 0 0;
+      margin: 0;
       padding-top: 16px;
-      border-top: 1px solid var(--border);
+      border-top: 1px solid var(--obsidian-line);
       font-size: var(--text-sm);
-      color: var(--muted);
-      max-width: none;
+      color: var(--muted-light);
     }
 
-    /* Sections */
-    .section {
-      padding: 64px 0;
-      border-top: 1px solid var(--border);
+    /* Interactive Architecture SVG */
+    .arch-panel {
+      padding: 22px 0 8px;
+    }
+
+    .arch-svg {
+      width: 100%;
+      height: auto;
+      display: block;
+    }
+
+    .arch-node {
+      cursor: pointer;
+      transition: opacity 180ms var(--ease);
+    }
+
+    .arch-node rect {
+      transition: stroke 180ms var(--ease), fill 180ms var(--ease);
+    }
+
+    .arch-node:hover rect,
+    .arch-node[data-active="true"] rect {
+      stroke: var(--crimson);
+      fill: #1b151a;
+    }
+
+    .arch-caption {
+      margin-top: 16px;
+      padding: 14px 18px;
+      background: #0c0e13;
+      border: 1px solid var(--obsidian-line);
+      border-radius: 8px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 8px 20px;
+      font-size: var(--text-sm);
+    }
+
+    .arch-cap-title {
+      color: var(--ink-light);
+      font-weight: 600;
+    }
+
+    .arch-cap-body {
+      color: var(--muted-light);
+    }
+
+    /* Gallery Porcelain Editorial Band */
+    .porcelain-band {
+      background: var(--porcelain);
+      color: var(--ink-dark);
+      padding: 96px 0;
       scroll-margin-top: 64px;
     }
 
-    h2 {
-      margin: 0 0 32px;
+    .editorial-split {
+      display: grid;
+      grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.35fr);
+      gap: 48px 72px;
+      align-items: start;
+    }
+
+    .editorial-lead {
+      position: sticky;
+      top: 96px;
+    }
+
+    .porcelain-band h2 {
+      margin: 0 0 18px;
       font-size: var(--text-h2);
       font-weight: 700;
-      line-height: 1.2;
-      letter-spacing: -0.025em;
-      color: var(--ink);
+      line-height: 1.08;
+      letter-spacing: -0.03em;
+      color: var(--ink-dark);
     }
 
-    h3 {
+    .porcelain-band .editorial-lead p {
+      color: var(--muted-dark);
+      max-width: 36ch;
+      margin: 0;
+    }
+
+    .pillar-list {
+      border-top: 1px solid var(--porcelain-line);
+    }
+
+    .pillar-item {
+      display: grid;
+      grid-template-columns: 32px 1fr;
+      gap: 18px;
+      padding: 28px 0;
+      border-bottom: 1px solid var(--porcelain-line);
+    }
+
+    .pillar-icon {
+      width: 24px;
+      height: 24px;
+      color: var(--crimson);
+      margin-top: 2px;
+    }
+
+    .pillar-item h3 {
       margin: 0 0 8px;
       font-size: var(--text-body);
-      font-weight: 600;
-      color: var(--ink);
+      font-weight: 700;
+      letter-spacing: -0.015em;
+      color: var(--ink-dark);
     }
 
-    p {
-      margin: 0 0 16px;
+    .pillar-item p {
+      margin: 0;
       font-size: var(--text-body);
-      color: var(--muted);
-      max-width: 62ch;
+      color: var(--muted-dark);
+      max-width: 58ch;
     }
 
-    p:last-child {
-      margin-bottom: 0;
-    }
-
-    /* Editorial 2-column grid (hairlines, zero card boxes) */
-    .editorial-grid {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 36px 48px;
-    }
-
-    .editorial-item {
-      padding-top: 20px;
-      border-top: 1px solid var(--border);
-    }
-
-    .editorial-item p {
-      font-size: var(--text-body);
-      color: var(--muted);
-    }
-
-    /* Inline code */
-    p code, li code, summary code {
+    .porcelain-band p code {
       font-size: var(--text-sm);
-      background: var(--code-bg);
+      background: var(--porcelain-elev);
+      color: var(--ink-dark);
       padding: 1px 5px;
       border-radius: 4px;
-      color: var(--ink);
-      white-space: nowrap;
     }
 
-    /* Install section */
+    /* Dark Sections (Context Stage, Install, FAQ) */
+    .dark-section {
+      background: var(--obsidian);
+      color: var(--ink-light);
+      padding: 84px 0;
+      border-top: 1px solid var(--obsidian-line);
+      scroll-margin-top: 64px;
+    }
+
+    .dark-section h2 {
+      margin: 0 0 14px;
+      font-size: var(--text-h2);
+      font-weight: 700;
+      line-height: 1.1;
+      letter-spacing: -0.03em;
+      color: var(--ink-light);
+    }
+
+    .section-intro {
+      margin: 0 0 28px;
+      max-width: 58ch;
+      color: var(--muted-light);
+      font-size: var(--text-body);
+    }
+
+    /* Context Compression Simulator */
+    .sim-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 20px;
+    }
+
+    .sim-summary {
+      font-size: var(--text-sm);
+      font-variant-numeric: tabular-nums;
+      color: var(--ink-light);
+      font-weight: 600;
+    }
+
+    .sim-meter {
+      height: 8px;
+      background: #14171f;
+      border-radius: 4px;
+      overflow: hidden;
+      margin-bottom: 22px;
+      border: 1px solid var(--obsidian-line);
+    }
+
+    .sim-meter-fill {
+      height: 100%;
+      width: 100%;
+      transform-origin: left center;
+      background: linear-gradient(90deg, #b81420 0%, var(--crimson) 75%, #ff4752 100%);
+      transition: transform 260ms var(--ease);
+    }
+
+    .sim-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 18px;
+    }
+
+    .term-pane {
+      background: var(--obsidian-elev);
+      border: 1px solid var(--obsidian-line);
+      border-radius: 10px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .term-pane.after {
+      border-color: rgba(225, 29, 42, 0.45);
+    }
+
+    .term-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 16px;
+      background: #0d0f14;
+      border-bottom: 1px solid var(--obsidian-line);
+      font-size: var(--text-sm);
+    }
+
+    .term-title {
+      font-weight: 600;
+      color: var(--ink-light);
+    }
+
+    .term-size {
+      color: var(--muted-light);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .term-pane pre {
+      margin: 0;
+      padding: 18px 18px;
+      font-size: var(--text-sm);
+      line-height: 1.58;
+      color: #c8ceda;
+      overflow-x: auto;
+      white-space: pre;
+    }
+
+    .term-pane.after pre {
+      color: var(--ink-light);
+    }
+
+    /* Install */
     .install-bar {
       display: flex;
       flex-wrap: wrap;
@@ -561,11 +769,10 @@
     }
 
     .code-frame {
-      position: relative;
-      background: var(--code-bg);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 20px 24px;
+      background: var(--obsidian-elev);
+      border: 1px solid var(--obsidian-line);
+      border-radius: 10px;
+      padding: 22px 24px;
       overflow-x: auto;
     }
 
@@ -573,53 +780,53 @@
       margin: 0;
       font-size: var(--text-sm);
       line-height: 1.65;
-      color: var(--ink);
+      color: var(--ink-light);
       white-space: pre;
     }
 
     .copy-btn {
       appearance: none;
-      border: 1px solid var(--border);
-      background: var(--bg);
-      color: var(--ink);
+      border: 1px solid var(--obsidian-line);
+      background: var(--obsidian-elev);
+      color: var(--ink-light);
       font-family: var(--font-sans);
       font-size: var(--text-sm);
       font-weight: 500;
-      height: 36px;
-      padding: 0 14px;
+      height: 38px;
+      padding: 0 16px;
       border-radius: 6px;
       cursor: pointer;
-      transition: border-color 180ms var(--ease), color 180ms var(--ease);
+      transition: border-color 180ms var(--ease), color 180ms var(--ease), background-color 180ms var(--ease);
     }
 
     .copy-btn:hover {
-      border-color: var(--ink);
+      border-color: var(--ink-light);
+      background: var(--obsidian-elev-2);
     }
 
     .install-note {
-      margin-top: 16px;
+      margin: 16px 0 0;
       font-size: var(--text-sm);
-      color: var(--muted);
+      color: var(--muted-light);
+      max-width: 66ch;
     }
 
-    /* Scope and tradeoffs */
-    .plain-list {
-      margin: 12px 0 0;
-      padding-left: 20px;
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-      color: var(--muted);
-      max-width: 60ch;
+    .dark-section p code,
+    .faq-body code {
+      font-size: var(--text-sm);
+      background: var(--obsidian-elev-2);
+      color: var(--ink-light);
+      padding: 1px 5px;
+      border-radius: 4px;
     }
 
     /* FAQ */
     .faq-list {
-      border-top: 1px solid var(--border);
+      border-top: 1px solid var(--obsidian-line);
     }
 
     .faq-list details {
-      border-bottom: 1px solid var(--border);
+      border-bottom: 1px solid var(--obsidian-line);
     }
 
     .faq-list summary {
@@ -629,41 +836,41 @@
       align-items: center;
       justify-content: space-between;
       gap: 24px;
-      padding: 20px 0;
+      padding: 22px 0;
       font-size: var(--text-body);
       font-weight: 600;
-      color: var(--ink);
+      color: var(--ink-light);
     }
 
-    .faq-list summary::-webkit-details-marker {
-      display: none;
-    }
+    .faq-list summary::-webkit-details-marker { display: none; }
 
     .faq-list summary::after {
       content: "+";
       font-weight: 400;
-      color: var(--muted);
+      color: var(--muted-light);
       flex-shrink: 0;
       transition: transform 180ms var(--ease), color 180ms var(--ease);
     }
 
     .faq-list details[open] summary::after {
       transform: rotate(45deg);
-      color: var(--accent);
+      color: var(--crimson);
     }
 
     .faq-body {
-      padding: 0 0 22px;
-      max-width: 65ch;
-      color: var(--muted);
+      padding: 0 0 24px;
+      max-width: 66ch;
+      color: var(--muted-light);
+      font-size: var(--text-body);
     }
 
     /* Footer */
     .site-footer {
-      border-top: 1px solid var(--border);
-      padding: 32px 0 48px;
+      background: var(--obsidian);
+      border-top: 1px solid var(--obsidian-line);
+      padding: 36px 0 56px;
       font-size: var(--text-sm);
-      color: var(--muted);
+      color: var(--muted-light);
     }
 
     .footer-inner {
@@ -682,25 +889,24 @@
 
     .footer-links a {
       text-decoration: none;
-      color: var(--muted);
+      color: var(--muted-light);
       transition: color 180ms var(--ease);
     }
 
-    .footer-links a:hover {
-      color: var(--ink);
-    }
+    .footer-links a:hover { color: var(--ink-light); }
 
-    @media (max-width: 780px) {
-      .hero {
-        padding: 44px 0 28px;
+    @media (max-width: 900px) {
+      .editorial-split {
+        grid-template-columns: 1fr;
+        gap: 32px;
       }
 
-      .nav {
-        gap: 16px;
+      .editorial-lead {
+        position: static;
       }
 
-      .stage {
-        padding: 20px;
+      .sim-grid {
+        grid-template-columns: 1fr;
       }
 
       .bar-row {
@@ -713,66 +919,63 @@
         order: 3;
       }
 
-      .bar-delta {
-        order: 2;
-      }
-
-      .editorial-grid {
-        grid-template-columns: 1fr;
-        gap: 24px;
-      }
-
-      .section {
-        padding: 48px 0;
-      }
+      .bar-delta { order: 2; }
     }
 
-    @media (max-width: 480px) {
-      .container {
-        padding: 0 18px;
-      }
+    @media (max-width: 640px) {
+      .container { padding: 0 18px; }
 
-      .nav a[href="#faq"] {
-        display: none;
-      }
+      .nav { gap: 14px; }
+      .nav a[href="#architecture"],
+      .nav a[href="#context"],
+      .nav a[href="#faq"] { display: none; }
 
-      .track-line {
-        grid-template-columns: 1fr 68px;
-        gap: 8px;
-      }
+      .hero { padding: 40px 0 28px; }
+
+      .workbench { padding: 18px 16px; }
 
       .tablist {
         width: 100%;
         display: flex;
+        flex-wrap: wrap;
+        gap: 2px;
+        overflow-x: visible;
       }
 
       .tab {
         flex: 1 1 auto;
-        text-align: center;
-        padding: 7px 8px;
+        padding: 7px 10px;
         font-size: 0.8125rem;
+        text-align: center;
       }
 
-      p code, li code, summary code {
-        white-space: normal;
-        overflow-wrap: anywhere;
+      .track-line {
+        grid-template-columns: 1fr 72px;
+        gap: 8px;
       }
+
+      .porcelain-band,
+      .dark-section { padding: 60px 0; }
+
+      .stage-section { padding-bottom: 56px; }
     }
 
     @media (prefers-reduced-motion: reduce) {
       html { scroll-behavior: auto; }
-      .cta, .nav a, .tab, .fill, .copy-btn, .faq-list summary::after, .footer-links a {
+      .site-header, .cta, .nav a, .tab, .fill, .sim-meter-fill, .copy-btn, .faq-list summary::after, .footer-links a, .arch-node, .arch-node rect {
         transition: none;
       }
     }
   </style>
 </head>
 <body>
-  <header class="site-header">
+  <header id="site-header" class="site-header">
     <div class="container header-inner">
       <a class="wordmark" href="#top">agy-blood<span class="wordmark-dot">.</span></a>
       <nav class="nav" aria-label="Primary">
         <a href="#benchmarks">Benchmarks</a>
+        <a href="#architecture">Architecture</a>
+        <a href="#context">Context</a>
         <a href="#install">Install</a>
         <a href="#faq">FAQ</a>
         <a href="https://github.com/dyxushuai/agy-blood">GitHub</a>
@@ -781,68 +984,224 @@
   </header>
 
   <main id="top">
-    <section class="hero">
-      <div class="container">
-        <h1>One native binary for coding agents.</h1>
-        <p class="hero-copy">Self-contained native Blood plugin for coding agents. Faster hooks, half the memory, and zero runtime dependencies.</p>
-        <a class="cta" href="#install">Install</a>
-      </div>
-    </section>
+    <div class="hero-wrap">
+      <canvas id="hero-canvas" aria-hidden="true"></canvas>
+      <div class="hero-vignette" aria-hidden="true"></div>
 
-    <section id="benchmarks" class="stage-section" aria-label="Measured comparison against Node agy-dart">
-      <div class="container">
-        <div class="stage">
-          <div class="stage-head">
-            <div class="tablist" role="tablist" aria-label="Benchmark dataset">
-              <button class="tab" type="button" role="tab" aria-selected="true" data-bench="hooks">Hook latency</button>
-              <button class="tab" type="button" role="tab" aria-selected="false" data-bench="search">Search</button>
-              <button class="tab" type="button" role="tab" aria-selected="false" data-bench="memory">Memory (RSS)</button>
+      <section class="hero">
+        <div class="container">
+          <h1>One native daemon. Faster than ripgrep.</h1>
+          <p class="hero-copy">A single Blood binary for coding agents that accelerates repo search, trims context noise, and coordinates concurrent edits without Node.js.</p>
+          <a class="cta" href="#install">Install agy-blood</a>
+        </div>
+      </section>
+
+      <section id="benchmarks" class="stage-section" aria-label="Measured performance and architecture workbench">
+        <div class="container">
+          <div class="workbench">
+            <div class="wb-head">
+              <div class="tablist" role="tablist" aria-label="Workbench view">
+                <button class="tab" type="button" role="tab" aria-selected="true" data-bench="search">Search vs rg &amp; bgrep</button>
+                <button class="tab" type="button" role="tab" aria-selected="false" data-bench="daemon">Daemon &amp; hooks</button>
+                <button class="tab" type="button" role="tab" aria-selected="false" data-bench="savings">Context savings</button>
+                <button class="tab" type="button" role="tab" aria-selected="false" data-bench="arch">Architecture</button>
+              </div>
+              <div id="bench-legend" class="legend" aria-hidden="true">
+                <span class="legend-item"><span class="swatch swatch-blood"></span>agy-blood</span>
+                <span class="legend-item"><span class="swatch swatch-ref"></span>Baseline</span>
+              </div>
             </div>
-            <div class="legend" aria-hidden="true">
-              <span class="legend-item"><span class="swatch swatch-blood"></span>agy-blood</span>
-              <span class="legend-item"><span class="swatch swatch-node"></span>Node agy-dart v1.22.13</span>
+
+            <div id="bench-panel" role="tabpanel" aria-live="polite">
+              <div id="bench-bars" class="bars"></div>
+              <div id="arch-panel" class="arch-panel" hidden>
+                <svg class="arch-svg" viewBox="0 0 980 300" role="img" aria-label="agy-blood single-writer daemon and 16-core worker topology">
+                  <defs>
+                    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                      <path d="M 0 1 L 10 5 L 0 9 z" fill="#525b6e"></path>
+                    </marker>
+                    <marker id="arrow-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                      <path d="M 0 1 L 10 5 L 0 9 z" fill="#e11d2a"></path>
+                    </marker>
+                  </defs>
+
+                  <path d="M 210 62 L 298 118" stroke="#525b6e" stroke-width="1.5" fill="none" marker-end="url(#arrow)"></path>
+                  <path d="M 210 120 L 298 134" stroke="#525b6e" stroke-width="1.5" fill="none" marker-end="url(#arrow)"></path>
+                  <path d="M 210 180 L 298 164" stroke="#525b6e" stroke-width="1.5" fill="none" marker-end="url(#arrow)"></path>
+                  <path d="M 210 238 L 298 182" stroke="#525b6e" stroke-width="1.5" fill="none" marker-end="url(#arrow)"></path>
+
+                  <path d="M 432 150 L 498 150" stroke="#e11d2a" stroke-width="2" fill="none" marker-end="url(#arrow-red)"></path>
+                  <path d="M 712 130 L 768 102" stroke="#e11d2a" stroke-width="1.75" fill="none" marker-end="url(#arrow-red)"></path>
+                  <path d="M 712 170 L 768 198" stroke="#525b6e" stroke-width="1.75" fill="none" marker-end="url(#arrow)"></path>
+
+                  <g class="arch-node" tabindex="0" data-node="clients">
+                    <rect x="28" y="34" width="182" height="44" rx="8" fill="#13161d" stroke="#262b38" stroke-width="1.25"></rect>
+                    <text x="119" y="61" text-anchor="middle" fill="#f4f2ed" font-family="Space Grotesk, sans-serif" font-size="14" font-weight="600">Antigravity</text>
+                  </g>
+                  <g class="arch-node" tabindex="0" data-node="clients">
+                    <rect x="28" y="96" width="182" height="44" rx="8" fill="#13161d" stroke="#262b38" stroke-width="1.25"></rect>
+                    <text x="119" y="123" text-anchor="middle" fill="#f4f2ed" font-family="Space Grotesk, sans-serif" font-size="14" font-weight="600">Claude Code</text>
+                  </g>
+                  <g class="arch-node" tabindex="0" data-node="clients">
+                    <rect x="28" y="158" width="182" height="44" rx="8" fill="#13161d" stroke="#262b38" stroke-width="1.25"></rect>
+                    <text x="119" y="185" text-anchor="middle" fill="#f4f2ed" font-family="Space Grotesk, sans-serif" font-size="14" font-weight="600">Codex CLI</text>
+                  </g>
+                  <g class="arch-node" tabindex="0" data-node="clients">
+                    <rect x="28" y="220" width="182" height="44" rx="8" fill="#13161d" stroke="#262b38" stroke-width="1.25"></rect>
+                    <text x="119" y="247" text-anchor="middle" fill="#f4f2ed" font-family="Space Grotesk, sans-serif" font-size="14" font-weight="600">Pi &amp; hooks</text>
+                  </g>
+
+                  <g class="arch-node" tabindex="0" data-node="http">
+                    <rect x="304" y="98" width="128" height="104" rx="8" fill="#13161d" stroke="#262b38" stroke-width="1.25"></rect>
+                    <text x="368" y="138" text-anchor="middle" fill="#f4f2ed" font-family="Space Grotesk, sans-serif" font-size="14" font-weight="600">HTTP</text>
+                    <text x="368" y="158" text-anchor="middle" fill="#9ca4b2" font-family="JetBrains Mono, monospace" font-size="12">/mcp/fast</text>
+                    <text x="368" y="176" text-anchor="middle" fill="#9ca4b2" font-family="JetBrains Mono, monospace" font-size="12">/mcp/context</text>
+                    <text x="368" y="194" text-anchor="middle" fill="#9ca4b2" font-family="JetBrains Mono, monospace" font-size="12">POST /rpc</text>
+                  </g>
+
+                  <g class="arch-node" tabindex="0" data-node="core" data-active="true">
+                    <rect x="504" y="64" width="208" height="172" rx="10" fill="#1b151a" stroke="#e11d2a" stroke-width="1.5"></rect>
+                    <text x="608" y="98" text-anchor="middle" fill="#f4f2ed" font-family="Space Grotesk, sans-serif" font-size="15" font-weight="700">Single-writer core</text>
+                    <text x="608" y="124" text-anchor="middle" fill="#9ca4b2" font-family="JetBrains Mono, monospace" font-size="12">epoll keep-alive loop</text>
+                    <text x="608" y="148" text-anchor="middle" fill="#9ca4b2" font-family="JetBrains Mono, monospace" font-size="12">edit_locks + walk_lru</text>
+                    <text x="608" y="172" text-anchor="middle" fill="#9ca4b2" font-family="JetBrains Mono, monospace" font-size="12">outline_lru + hot_chunks</text>
+                    <text x="608" y="196" text-anchor="middle" fill="#9ca4b2" font-family="JetBrains Mono, monospace" font-size="12">SQLite WAL + FTS5/CJK</text>
+                    <text x="608" y="218" text-anchor="middle" fill="#ff6670" font-family="JetBrains Mono, monospace" font-size="12">Zero lock contention</text>
+                  </g>
+
+                  <g class="arch-node" tabindex="0" data-node="simd">
+                    <rect x="774" y="48" width="178" height="92" rx="8" fill="#13161d" stroke="#262b38" stroke-width="1.25"></rect>
+                    <text x="863" y="80" text-anchor="middle" fill="#f4f2ed" font-family="Space Grotesk, sans-serif" font-size="14" font-weight="600">slow_worker pool</text>
+                    <text x="863" y="102" text-anchor="middle" fill="#9ca4b2" font-family="JetBrains Mono, monospace" font-size="12">batch_search SIMD</text>
+                    <text x="863" y="120" text-anchor="middle" fill="#9ca4b2" font-family="JetBrains Mono, monospace" font-size="12">16-core cold walk</text>
+                  </g>
+
+                  <g class="arch-node" tabindex="0" data-node="subproc">
+                    <rect x="774" y="160" width="178" height="92" rx="8" fill="#13161d" stroke="#262b38" stroke-width="1.25"></rect>
+                    <text x="863" y="192" text-anchor="middle" fill="#f4f2ed" font-family="Space Grotesk, sans-serif" font-size="14" font-weight="600">Async subprocess</text>
+                    <text x="863" y="214" text-anchor="middle" fill="#9ca4b2" font-family="JetBrains Mono, monospace" font-size="12">run_checks + overflow</text>
+                    <text x="863" y="232" text-anchor="middle" fill="#9ca4b2" font-family="JetBrains Mono, monospace" font-size="12">ctx_execute sandbox</text>
+                  </g>
+                </svg>
+                <div class="arch-caption" id="arch-caption">
+                  <span class="arch-cap-title" id="arch-cap-title">Single-writer core</span>
+                  <span class="arch-cap-body" id="arch-cap-body">Owns SQLite WAL, edit locks, LRU caches, and keepalive in one epoll loop with zero SQLITE_BUSY contention.</span>
+                </div>
+              </div>
             </div>
+            <p id="bench-note" class="stage-note"></p>
           </div>
+        </div>
+      </section>
+    </div>
 
-          <div id="bench-bars" class="bars" role="tabpanel" aria-live="polite"></div>
-          <p id="bench-note" class="stage-note"></p>
+    <section id="architecture" class="porcelain-band" aria-labelledby="pillars-heading">
+      <div class="container">
+        <div class="editorial-split">
+          <div class="editorial-lead">
+            <h2 id="pillars-heading">Built for parallel agents on real repos.</h2>
+            <p>One persistent Blood binary replaces per-session stdio processes, brittle shell wrappers, and unverified tool hooks.</p>
+          </div>
+          <div class="pillar-list">
+            <article class="pillar-item">
+              <svg class="pillar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="3"></circle>
+                <path d="M12 2v4M12 18v4M2 12h4M18 12h4M4.9 4.9l2.8 2.8M16.3 16.3l2.8 2.8M19.1 4.9l-2.8 2.8M7.7 16.3l-2.8 2.8"></path>
+              </svg>
+              <div>
+                <h3>One shared daemon across every session</h3>
+                <p>Dozens of concurrent agent sessions connect to a single systemd-managed daemon over Streamable HTTP MCP. It stays around 45 to 80 MB RSS with automatic session rehydration across restarts.</p>
+              </div>
+            </article>
+            <article class="pillar-item">
+              <svg class="pillar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="11" cy="11" r="7"></circle>
+                <path d="M21 21l-4.3-4.3M8 11h6M11 8v6"></path>
+              </svg>
+              <div>
+                <h3>Multi-core SIMD search built into the binary</h3>
+                <p><code>batch_search</code> offloads to parallel workers with reusable byte buffers, raw AVX2 <code>fast_lit</code> and <code>fast_icase</code> scanning, and parallel cold directory walks. It matches ripgrep accuracy while beating it over HTTP MCP.</p>
+              </div>
+            </article>
+            <article class="pillar-item">
+              <svg class="pillar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M4 6h16M4 12h10M4 18h6M17 14l3 3-3 3"></path>
+              </svg>
+              <div>
+                <h3>Automatic context compression with instant recall</h3>
+                <p>Read Guard intercepts oversized blind reads and attaches symbol outlines. <code>cli_filter</code>, <code>run_checks</code>, and <code>ctx_execute</code> compress verbose logs, redact secrets, and spill full text into SQLite FTS5 plus CJK trigram indexes for targeted <code>ctx_search</code> recall.</p>
+              </div>
+            </article>
+            <article class="pillar-item">
+              <svg class="pillar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="5" y="11" width="14" height="10" rx="2"></rect>
+                <path d="M8 11V7a4 4 0 0 1 8 0v4"></path>
+              </svg>
+              <div>
+                <h3>Safe concurrent edits and defense in depth</h3>
+                <p>Cross-session edit locks prevent parallel subagents from corrupting the same file, paired with atomic <code>apply_edits</code> rollback, sensitive file guards, a read-only git allowlist, stripped execution environments, and SSRF filtering.</p>
+              </div>
+            </article>
+            <article class="pillar-item">
+              <svg class="pillar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 2l8 4v6c0 5.5-3.4 9.6-8 10-4.6-.4-8-4.5-8-10V6l8-4z"></path>
+                <path d="M9 12l2 2 4-4"></path>
+              </svg>
+              <div>
+                <h3>Verified with TLA+ models and seeded property tests</h3>
+                <p>Read guards, compaction anchors, staged atomic installs, and cache coherence are checked against eight TLA+ specifications and 27 seeded property suites, with zero unwrap calls and zero unsafe blocks in production code.</p>
+              </div>
+            </article>
+          </div>
         </div>
       </div>
     </section>
 
-    <section class="section" aria-labelledby="changes-heading">
+    <section id="context" class="dark-section" aria-labelledby="context-heading">
       <div class="container">
-        <h2 id="changes-heading">What is inside</h2>
-        <div class="editorial-grid">
-          <div class="editorial-item">
-            <h3>Sub-2 ms lifecycle hooks</h3>
-            <p>Every Antigravity hook spawns a 9.7 MiB native binary instead of booting Node.js. It enforces soft read guards, blocks oversized cat dumps, and caches workspace snapshots in SQLite WAL.</p>
+        <h2 id="context-heading">Keep noise out of the context window.</h2>
+        <p class="section-intro">Inspect real tool payloads before and after <code>agy-blood</code> filters, redacts, and indexes overflow into SQLite FTS5.</p>
+        <div class="sim-bar">
+          <div class="tablist" role="tablist" aria-label="Compression example">
+            <button class="tab" type="button" role="tab" aria-selected="true" data-sim="diff">git diff</button>
+            <button class="tab" type="button" role="tab" aria-selected="false" data-sim="cargo">cargo test</button>
+            <button class="tab" type="button" role="tab" aria-selected="false" data-sim="read">read_file 208 KB</button>
           </div>
-          <div class="editorial-item">
-            <h3>Twelve Streamable HTTP MCP tools</h3>
-            <p>A single-writer daemon serves <code>/mcp/fast</code> and <code>/mcp/context</code> with global LRU caches, cross-session edit locks, and async trigram indexing. Hooks forward over <code>POST /rpc</code>, and opt-in KV-cache TTL keepalive runs inside the same process.</p>
+          <span id="sim-summary" class="sim-summary"></span>
+        </div>
+        <div class="sim-meter" aria-hidden="true">
+          <div id="sim-meter-fill" class="sim-meter-fill"></div>
+        </div>
+        <div class="sim-grid">
+          <div class="term-pane">
+            <div class="term-head">
+              <span class="term-title">Raw tool output</span>
+              <span id="sim-raw-size" class="term-size"></span>
+            </div>
+            <pre><code id="sim-raw-code"></code></pre>
           </div>
-          <div class="editorial-item">
-            <h3>Self-contained state and safe rollback</h3>
-            <p>Database, config, and backups live under <code>~/.agy-blood/</code>. Installing validates all three JSON manifests before moving the old directory to a backup.</p>
-          </div>
-          <div class="editorial-item">
-            <h3>Checked by proofs and property tests</h3>
-            <p>Core concurrency, state-machine, and rollback paths are verified with TLA+ models and seeded property tests.</p>
+          <div class="term-pane after">
+            <div class="term-head">
+              <span class="term-title">Returned to agent</span>
+              <span id="sim-out-size" class="term-size"></span>
+            </div>
+            <pre><code id="sim-out-code"></code></pre>
           </div>
         </div>
       </div>
     </section>
 
-    <section id="install" class="section" aria-labelledby="install-heading">
+    <section id="install" class="dark-section" aria-labelledby="install-heading">
       <div class="container">
         <h2 id="install-heading">Install and connect</h2>
+        <p class="section-intro">Prebuilt installer verifies SHA-256 checksums, stages all manifests before replacing, and defaults to <code>fast-eager</code> Streamable HTTP MCP.</p>
         <div class="install-bar">
           <div class="tablist" role="tablist" aria-label="Client configuration">
             <button class="tab" type="button" role="tab" aria-selected="true" data-client="antigravity">Antigravity</button>
             <button class="tab" type="button" role="tab" aria-selected="false" data-client="claude">Claude Code</button>
             <button class="tab" type="button" role="tab" aria-selected="false" data-client="codex">Codex CLI</button>
             <button class="tab" type="button" role="tab" aria-selected="false" data-client="pi">Pi</button>
+            <button class="tab" type="button" role="tab" aria-selected="false" data-client="systemd">systemd</button>
           </div>
           <button id="copy-btn" class="copy-btn" type="button">Copy snippet</button>
         </div>
@@ -853,37 +1212,37 @@
       </div>
     </section>
 
-    <section id="faq" class="section" aria-labelledby="faq-heading">
+    <section id="faq" class="dark-section" aria-labelledby="faq-heading">
       <div class="container">
         <h2 id="faq-heading">Frequently asked questions</h2>
         <div class="faq-list">
           <details open>
-            <summary>What is agy-blood?</summary>
-            <div class="faq-body">agy-blood is a self-contained native Blood 0.0.25 C/S MCP daemon, lifecycle-hook runtime, and audit CLI for Google Antigravity, Claude Code, Codex CLI, and Pi. It ships as one multicall binary with 12 Streamable HTTP MCP tools, 5 lifecycle hooks over /rpc, opt-in KV-cache TTL keepalive, SQLite WAL FTS5 and CJK search, and zero Node.js dependency.</div>
+            <summary>What makes agy-blood different from stdio MCP plugins?</summary>
+            <div class="faq-body">One persistent single-writer Blood daemon serves every concurrent agent session over Streamable HTTP MCP. It shares <code>walk_lru</code>, <code>outline_lru</code>, hot chunks, cross-session edit locks, and SQLite WAL across dozens of sessions with automatic rehydration after restarts.</div>
+          </details>
+          <details>
+            <summary>How can batch_search over HTTP MCP be faster than ripgrep?</summary>
+            <div class="faq-body">The daemon offloads <code>batch_search</code> to parallel workers that reuse per-worker byte buffers, scan raw bytes directly with AVX2 <code>fast_lit</code> and <code>fast_icase</code> prefilters, skip UTF-8 conversion on non-matching files, and reuse validated directory walks across queries.</div>
+          </details>
+          <details>
+            <summary>What is fast-eager tool loading?</summary>
+            <div class="faq-body"><code>fast-eager</code> exposes the 6 highest-frequency tools (<code>batch_search</code>, <code>read_slices</code>, <code>apply_edits</code>, <code>run_checks</code>, <code>ctx_execute</code>, and <code>ctx_search</code>) directly to the model while keeping the remaining 6 management tools lazy to conserve initial prompt tokens.</div>
+          </details>
+          <details>
+            <summary>How does overflow indexing prevent losing details?</summary>
+            <div class="faq-body"><code>cli_filter</code>, <code>run_checks</code>, and <code>ctx_execute</code> redact secrets first, return a compact summary with failure anchors, and spill full text into SQLite FTS5 plus CJK trigram indexes. The agent retrieves exact passages on demand with <code>ctx_search</code>.</div>
           </details>
           <details>
             <summary>Does agy-blood require Node.js or custom C FFI?</summary>
-            <div class="faq-body">No. The compiled binary runs with zero Node.js dependency and zero custom C FFI. Only pkg/diff uses FFI, restricted to 10 explicit allowlisted callbacks.</div>
+            <div class="faq-body">No. agy-blood ships as a single native Blood binary with zero Node.js dependency and zero custom C FFI. Production code has zero unwrap calls and zero unsafe blocks.</div>
           </details>
           <details>
-            <summary>Where does agy-blood store state and configuration?</summary>
-            <div class="faq-body">Everything stays self-contained under ~/.agy-blood/: database at ~/.agy-blood/context.db, config at ~/.agy-blood/config.json, and installer backups under ~/.agy-blood/backups/.</div>
+            <summary>How do I roll back safely?</summary>
+            <div class="faq-body">Run <code>agy-blood uninstall --target ~/.gemini/config/plugins/agy-blood --restore-backup &lt;backup-dir&gt;</code>. Every install stages and validates all manifests before touching the live directory.</div>
           </details>
           <details>
-            <summary>How do I roll back safely if something breaks?</summary>
-            <div class="faq-body">Run ./target/agy-blood uninstall --target ~/.gemini/config/plugins/agy-blood --restore-backup &lt;backup-dir&gt;. The installer validates all 3 JSON manifests in a staging directory before replacing the previous install.</div>
-          </details>
-          <details>
-            <summary>Why does agy-blood run as a persistent C/S daemon?</summary>
-            <div class="faq-body">Starting in 0.3.0, a single-writer daemon owns the SQLite WAL store, global outline and repo LRU caches, cross-session edit locks, async trigram indexing queue, real-time transcript/safety tailing, and opt-in KV-cache TTL keepalive. Hooks forward through POST /rpc without per-call DB open/close churn.</div>
-          </details>
-          <details>
-            <summary>Why is ctx_index slower than C SQLite on 89 KiB documents?</summary>
-            <div class="faq-body">SQLite's C node:sqlite binding uses native trigram tokenization. Because pkg/bsqlite lacks tokenize='trigram', agy-blood maintains chunk_trigrams in pure Blood (11.88 ms vs 6.22 ms).</div>
-          </details>
-          <details>
-            <summary>What is intentionally out of scope for agy-blood?</summary>
-            <div class="faq-body">agy-blood does not include a Sidecar web dashboard GUI, macOS and Windows Dynamic Island popouts, Stall Watchdog, or Memory Bank distillation.</div>
+            <summary>What is intentionally out of scope?</summary>
+            <div class="faq-body">agy-blood omits a Sidecar web dashboard GUI, Dynamic Island popouts, Stall Watchdog, and Memory Bank distillation to keep the daemon minimal, fast, and auditable.</div>
           </details>
         </div>
       </div>
@@ -910,141 +1269,245 @@
 
   <script>
     (function () {
+      var header = document.getElementById("site-header");
+      function onScroll() {
+        header.classList.toggle("scrolled", window.scrollY > 12);
+      }
+      window.addEventListener("scroll", onScroll, { passive: true });
+      onScroll();
+
       var BENCH_DATA = {
-        hooks: {
-          note: "Cold-spawn latency on Linux x86-64 vs Node v26.15.1. Lower is faster.",
-          rows: [
-            { label: "SessionStart", sub: "Workspace snapshot", blood: 1.20, node: 68.06, unit: "ms", delta: "56.6x faster", slower: false },
-            { label: "PreToolUse", sub: "Read guard allow", blood: 1.22, node: 47.46, unit: "ms", delta: "38.8x faster", slower: false },
-            { label: "Stop", sub: "No-db clean exit", blood: 1.25, node: 32.84, unit: "ms", delta: "26.2x faster", slower: false }
-          ]
-        },
         search: {
-          note: "Steady-state stdio MCP latency on repository search and multi-document SQLite workloads. Lower is faster.",
+          note: "Measured on the anomalyco/blood repository (7,461 source entries) with identical 24-file match parity across all tools. Lower is faster.",
+          legend: ["agy-blood MCP", "CLI baseline"],
           rows: [
-            { label: "batch_search regex", sub: "15 runs, repo scan", blood: 0.59, node: 16.53, unit: "ms", delta: "28.1x faster", slower: false },
-            { label: "batch_search text", sub: "15 runs, repo scan", blood: 0.69, node: 14.67, unit: "ms", delta: "21.1x faster", slower: false },
-            { label: "ctx_search CJK", sub: "15 runs, multi-doc DB", blood: 1.75, node: 2.91, unit: "ms", delta: "1.7x faster", slower: false },
-            { label: "ctx_index ~89 KiB", sub: "7 runs, unique doc", blood: 11.88, node: 6.22, unit: "ms", delta: "0.52x (C sqlite)", slower: true }
+            { label: "Exact search (1q)", sub: "batch_search vs rg / bgrep", a: 16.9, aTag: "16.9 ms", b: 18.4, bTag: "18.4 ms", delta: "Faster than rg & bgrep" },
+            { label: "Case-insensitive (1q)", sub: "AVX2 fast_icase vs rg -i", a: 17.1, aTag: "17.1 ms", b: 19.3, bTag: "19.3 ms", delta: "Zero lowercase copy" },
+            { label: "4-query batch", sub: "13.4 ms/q vs 4 serial rg", a: 53.4, aTag: "53.4 ms", b: 73.6, bTag: "73.6 ms", delta: "Shared walk cache" },
+            { label: "Cold directory walk", sub: "16-core walk vs serial", a: 30.9, aTag: "30.9 ms", b: 174.1, bTag: "174.1 ms", delta: "5.6x faster cold walk" }
           ]
         },
-        memory: {
-          note: "Mean resident memory (RSS) across live MCP processes on Linux x86-64. Lower is better.",
+        daemon: {
+          note: "Single-writer epoll daemon sustains 45,705 req/s on /health and 44,145 req/s on POST /rpc daemon.stats. Hook latencies compare cold spawns against Node.",
+          legend: ["agy-blood", "Node baseline"],
           rows: [
-            { label: "mcp fast", sub: "Per-session worker", blood: 8.5, node: 17.5, unit: "MB", delta: "51% less RAM", slower: false },
-            { label: "mcp context", sub: "Per-session worker", blood: 10.0, node: 22.3, unit: "MB", delta: "55% less RAM", slower: false },
-            { label: "Combined session", sub: "fast + context", blood: 18.5, node: 39.8, unit: "MB", delta: "54% less RAM", slower: false }
+            { label: "SessionStart hook", sub: "Workspace snapshot", a: 1.20, aTag: "1.20 ms", b: 68.06, bTag: "68.06 ms", delta: "56.6x faster" },
+            { label: "PreToolUse hook", sub: "Read guard evaluation", a: 1.22, aTag: "1.22 ms", b: 47.46, bTag: "47.46 ms", delta: "38.8x faster" },
+            { label: "Stop hook", sub: "Clean exit & checkpoint", a: 1.25, aTag: "1.25 ms", b: 32.84, bTag: "32.84 ms", delta: "26.2x faster" },
+            { label: "Daemon RSS", sub: "45 to 80 MB serving 8 agents", a: 45.4, aTag: "45.4 MB", b: 318.4, bTag: "318.4 MB", delta: "Shared across sessions" }
           ]
+        },
+        savings: {
+          note: "Real context reductions recorded in ~/.agy-blood/context.db across multi-repo coding sessions. Full payloads stay searchable in FTS5.",
+          legend: ["Returned", "Raw payload"],
+          rows: [
+            { label: "git diff filter", sub: "483 KB compressed to 52 KB", a: 52, aTag: "52 KB", b: 483, bTag: "483 KB", delta: "89.2% smaller" },
+            { label: "blood lint filter", sub: "12.6 KB compressed to 1.8 KB", a: 1.8, aTag: "1.8 KB", b: 12.6, bTag: "12.6 KB", delta: "85.7% smaller" },
+            { label: "cargo test filter", sub: "177 KB compressed to 42 KB", a: 42, aTag: "42 KB", b: 177, bTag: "177 KB", delta: "76.5% smaller" },
+            { label: "Read Guard blocks", sub: "3.12 MB blind reads stopped", a: 1.4, aTag: "Outline", b: 3120, bTag: "3.12 MB", delta: "Zero full recalls" }
+          ]
+        },
+        arch: {
+          note: "Click or focus any node above to inspect its role and single-writer guarantee.",
+          legend: null,
+          rows: []
+        }
+      };
+
+      var ARCH_INFO = {
+        clients: ["Agent clients & hooks", "Antigravity, Claude Code, Codex CLI, and Pi share one local daemon instead of launching duplicate stdio runtimes."],
+        http: ["Streamable HTTP & /rpc", "Serves 12 MCP tools across /mcp/fast and /mcp/context with session rehydration, plus 5 lifecycle hooks over POST /rpc."],
+        core: ["Single-writer core", "Owns SQLite WAL, edit locks, LRU caches, and keepalive in one epoll loop with zero SQLITE_BUSY contention."],
+        simd: ["slow_worker SIMD pool", "Runs parallel batch_search with per-worker reusable byte buffers, raw AVX2 fast_lit/fast_icase prefilters, and 16-core cold walks."],
+        subproc: ["Async subprocess pool", "Executes run_checks, ctx_execute, and apply_edits verify off the main loop, redacts secrets, and indexes overflow into FTS5."]
+      };
+
+      var SIM_DATA = {
+        diff: {
+          summary: "483 KB -> 52 KB (89.2% smaller)",
+          ratio: 0.108,
+          rawSize: "483 KB",
+          outSize: "52 KB + FTS5 handle",
+          raw: [
+            "diff --git a/fast_search.blood b/fast_search.blood",
+            "index 49f0d2b..e19d740 100644",
+            "--- a/fast_search.blood",
+            "+++ b/fast_search.blood",
+            "@@ -1,480 +1,512 @@",
+            "... 11,400 lines of repeated hunk context",
+            "... generated lockfile and snapshot churn",
+            "... scrolling past model attention window"
+          ].join("\n"),
+          out: [
+            "[filtered git-diff: 483,104B -> 52,079B]",
+            "Changed: 6 files (+248 / -42)",
+            "  agy/rt/fast_search.blood       +31 -16",
+            "  agy/rt/fast_search_par.blood   +176 -26",
+            "  agy/rt/daemon_tests.blood      +41 -0",
+            "",
+            "[indexed as src_8f1c0a92; query via ctx_search]"
+          ].join("\n")
+        },
+        cargo: {
+          summary: "177 KB -> 42 KB (76.5% smaller)",
+          ratio: 0.235,
+          rawSize: "177 KB",
+          outSize: "42 KB + failure anchors",
+          raw: [
+            "   Compiling serde v1.0.217",
+            "   Compiling tokio v1.42.0",
+            "   ... 1,920 passing test lines",
+            "test net::retry::backoff_jitter ... ok",
+            "test wal::checkpoint::idempotent ... ok",
+            "test parser::utf8::boundary ... FAILED",
+            "   ... 400 lines of trailing stack noise"
+          ].join("\n"),
+          out: [
+            "[run_checks indexed check-1 as src_a057d160 (177KB -> 42KB)]",
+            "### check-1 [FAIL exit=1]",
+            "error: parser::utf8::boundary failed at line 142",
+            "  expected valid boundary offset, got 19",
+            "",
+            "Query details with ctx_search(sourceId: \"src_a057d160\")"
+          ].join("\n")
+        },
+        read: {
+          summary: "208 KB -> 1.4 KB outline (99.3% smaller)",
+          ratio: 0.015,
+          rawSize: "208 KB",
+          outSize: "1.4 KB outline",
+          raw: [
+            "read_file({ Path: \"concord/proxy/proxy_tests.blood\" })",
+            "",
+            "// 4,820 lines dumped straight into prompt history",
+            "// Consumes ~52,000 tokens before editing starts",
+            "// Pushes prior decisions toward compaction"
+          ].join("\n"),
+          out: [
+            "Read guard: file exceeds 46,080B (207,834B).",
+            "Use ranged read_file (<=800 lines) or read_slices:",
+            "  L1-L64     proxy test harness",
+            "  L412-L498  test relay_reconnect_backoff",
+            "  L1120-L1204 test splice_partial_flush",
+            "  L2890-L2965 test tls_pin_rotation"
+          ].join("\n")
         }
       };
 
       var INSTALL_DATA = {
         antigravity: {
-          note: "Prebuilt installer covers Linux x86_64 and macOS arm64 (Apple Silicon), verifies SHA-256, installs the binary, and validates all 3 JSON manifests before backing up the old plugin. Source builds require Blood 0.0.25.",
+          note: "Installs prebuilt Linux x86_64 or macOS arm64 binary with SHA-256 verification and defaults to fast-eager (6 top-level tools: batch_search, read_slices, apply_edits, run_checks, ctx_execute, ctx_search).",
           code: [
-            "# Prebuilt Linux x86_64 or macOS arm64 (no Blood toolchain needed)",
+            "# Prebuilt install (no Blood toolchain required)",
             "curl -fsSL https://raw.githubusercontent.com/dyxushuai/agy-blood/main/scripts/install.sh | sh",
             "",
             "# Or build from source with Blood 0.0.25",
-            "export PATH=\"$HOME/.blood/bin:$PATH\"",
             "blood pkg fetch",
             "blood build --release --lto full agy_cli.main -o target/agy-blood",
             "./target/agy-blood install --replace \\",
             "  --target ~/.gemini/config/plugins/agy-blood \\",
-            "  --backup-dir ~/.agy-blood/backups/plugin-prev-$(date +%Y%m%d-%H%M%S)"
+            "  --tool-loading fast-eager \\",
+            "  --backup-dir ~/.agy-blood/backups/plugin-prev"
           ].join("\n")
         },
         claude: {
-          note: "Update mcpServers in ~/.claude.json and verify with claude mcp list.",
+          note: "Point ~/.claude.json at the shared local Streamable HTTP daemon so Claude Code shares caches and edit locks with other agents.",
           code: [
             "{",
             "  \"mcpServers\": {",
             "    \"agy-blood_fast\": {",
-            "      \"command\": \"/path/to/.gemini/config/plugins/agy-blood/bin/agy-blood\",",
-            "      \"args\": [\"mcp\", \"fast\"]",
+            "      \"url\": \"http://127.0.0.1:47891/mcp/fast\"",
             "    },",
             "    \"agy-blood_context\": {",
-            "      \"command\": \"/path/to/.gemini/config/plugins/agy-blood/bin/agy-blood\",",
-            "      \"args\": [\"mcp\", \"context\"]",
+            "      \"url\": \"http://127.0.0.1:47891/mcp/context\"",
             "    }",
             "  }",
             "}"
           ].join("\n")
         },
         codex: {
-          note: "Update the MCP block in ~/.codex/config.toml and verify with codex mcp list --json.",
+          note: "Add Streamable HTTP MCP endpoints in ~/.codex/config.toml to connect Codex CLI to the same daemon.",
           code: [
             "[mcp_servers.agy_blood_fast]",
-            "command = \"/path/to/.gemini/config/plugins/agy-blood/bin/agy-blood\"",
-            "args = [\"mcp\", \"fast\"]",
+            "url = \"http://127.0.0.1:47891/mcp/fast\"",
             "",
             "[mcp_servers.agy_blood_context]",
-            "command = \"/path/to/.gemini/config/plugins/agy-blood/bin/agy-blood\"",
-            "args = [\"mcp\", \"context\"]"
+            "url = \"http://127.0.0.1:47891/mcp/context\""
           ].join("\n")
         },
         pi: {
-          note: "Point agy-blood-fast and agy-blood-context in ~/.pi/agent/mcp.json to the installed agy-blood binary.",
+          note: "Connect Pi in ~/.pi/agent/mcp.json using the shared Streamable HTTP endpoints.",
           code: [
             "{",
             "  \"mcpServers\": {",
             "    \"agy-blood-fast\": {",
-            "      \"command\": \"/path/to/.gemini/config/plugins/agy-blood/bin/agy-blood\",",
-            "      \"args\": [\"mcp\", \"fast\"]",
+            "      \"url\": \"http://127.0.0.1:47891/mcp/fast\"",
             "    },",
             "    \"agy-blood-context\": {",
-            "      \"command\": \"/path/to/.gemini/config/plugins/agy-blood/bin/agy-blood\",",
-            "      \"args\": [\"mcp\", \"context\"],",
+            "      \"url\": \"http://127.0.0.1:47891/mcp/context\",",
             "      \"timeout\": 310",
             "    }",
             "  }",
             "}"
           ].join("\n")
+        },
+        systemd: {
+          note: "Run agy-blood as a persistent user service with automatic restart and instant health checks.",
+          code: [
+            "agy-blood daemon install-service",
+            "systemctl --user status agy-blood",
+            "curl -s http://127.0.0.1:47891/health",
+            "agy-blood doctor"
+          ].join("\n")
         }
       };
 
       var barsEl = document.getElementById("bench-bars");
+      var archEl = document.getElementById("arch-panel");
+      var legendEl = document.getElementById("bench-legend");
       var noteEl = document.getElementById("bench-note");
-      var codeEl = document.getElementById("install-code");
-      var installNoteEl = document.getElementById("install-note");
-      var copyBtn = document.getElementById("copy-btn");
 
       function renderBench(key) {
         var ds = BENCH_DATA[key];
+        noteEl.textContent = ds.note;
+        if (key === "arch") {
+          barsEl.hidden = true;
+          archEl.hidden = false;
+          legendEl.hidden = true;
+          return;
+        }
+        barsEl.hidden = false;
+        archEl.hidden = true;
+        legendEl.hidden = false;
+        legendEl.innerHTML =
+          "<span class=\"legend-item\"><span class=\"swatch swatch-blood\"></span>" + ds.legend[0] + "</span>" +
+          "<span class=\"legend-item\"><span class=\"swatch swatch-ref\"></span>" + ds.legend[1] + "</span>";
         var maxVal = 0;
         ds.rows.forEach(function (r) {
-          if (r.blood > maxVal) maxVal = r.blood;
-          if (r.node > maxVal) maxVal = r.node;
+          if (r.a > maxVal) maxVal = r.a;
+          if (r.b > maxVal) maxVal = r.b;
         });
         barsEl.innerHTML = "";
         ds.rows.forEach(function (r) {
-          var bPct = Math.max(0.025, r.blood / maxVal);
-          var nPct = Math.max(0.025, r.node / maxVal);
+          var aPct = Math.max(0.03, r.a / maxVal);
+          var bPct = Math.max(0.03, r.b / maxVal);
           var row = document.createElement("div");
           row.className = "bar-row";
           row.innerHTML =
             "<div class=\"bar-label\">" + r.label + "<span class=\"bar-sub\">" + r.sub + "</span></div>" +
             "<div class=\"bar-tracks\">" +
               "<div class=\"track-line\">" +
-                "<div class=\"track\"><div class=\"fill " + (r.slower ? "fill-blood-slower" : "fill-blood") + "\" style=\"transform:scaleX(" + bPct.toFixed(4) + ")\"></div></div>" +
-                "<span class=\"val val-blood\">" + r.blood.toFixed(r.unit === "MB" ? 1 : 2) + " " + r.unit + "</span>" +
+                "<div class=\"track\"><div class=\"fill fill-blood\" style=\"transform:scaleX(" + aPct.toFixed(4) + ")\"></div></div>" +
+                "<span class=\"track-tag primary\">" + r.aTag + "</span>" +
               "</div>" +
               "<div class=\"track-line\">" +
-                "<div class=\"track\"><div class=\"fill fill-node\" style=\"transform:scaleX(" + nPct.toFixed(4) + ")\"></div></div>" +
-                "<span class=\"val\">" + r.node.toFixed(r.unit === "MB" ? 1 : 2) + " " + r.unit + "</span>" +
+                "<div class=\"track\"><div class=\"fill fill-ref\" style=\"transform:scaleX(" + bPct.toFixed(4) + ")\"></div></div>" +
+                "<span class=\"track-tag\">" + r.bTag + "</span>" +
               "</div>" +
             "</div>" +
-            "<div class=\"bar-delta" + (r.slower ? " slower" : "") + "\">" + r.delta + "</div>";
+            "<div class=\"bar-delta\">" + r.delta + "</div>";
           barsEl.appendChild(row);
         });
-        noteEl.textContent = ds.note;
-      }
-
-      function renderInstall(key) {
-        var item = INSTALL_DATA[key];
-        codeEl.textContent = item.code;
-        installNoteEl.textContent = item.note;
-        copyBtn.textContent = "Copy snippet";
       }
 
       document.querySelectorAll("[data-bench]").forEach(function (btn) {
@@ -1055,6 +1518,61 @@
           renderBench(btn.getAttribute("data-bench"));
         });
       });
+
+      var capTitle = document.getElementById("arch-cap-title");
+      var capBody = document.getElementById("arch-cap-body");
+      function selectArch(node) {
+        var key = node.getAttribute("data-node");
+        var info = ARCH_INFO[key];
+        if (!info) return;
+        document.querySelectorAll(".arch-node").forEach(function (n) {
+          n.setAttribute("data-active", n.getAttribute("data-node") === key ? "true" : "false");
+        });
+        capTitle.textContent = info[0];
+        capBody.textContent = info[1];
+      }
+      document.querySelectorAll(".arch-node").forEach(function (node) {
+        node.addEventListener("mouseenter", function () { selectArch(node); });
+        node.addEventListener("click", function () { selectArch(node); });
+        node.addEventListener("focus", function () { selectArch(node); });
+      });
+
+      var simSummary = document.getElementById("sim-summary");
+      var simMeter = document.getElementById("sim-meter-fill");
+      var simRawSize = document.getElementById("sim-raw-size");
+      var simOutSize = document.getElementById("sim-out-size");
+      var simRawCode = document.getElementById("sim-raw-code");
+      var simOutCode = document.getElementById("sim-out-code");
+
+      function renderSim(key) {
+        var d = SIM_DATA[key];
+        simSummary.textContent = d.summary;
+        simMeter.style.transform = "scaleX(" + d.ratio.toFixed(4) + ")";
+        simRawSize.textContent = d.rawSize;
+        simOutSize.textContent = d.outSize;
+        simRawCode.textContent = d.raw;
+        simOutCode.textContent = d.out;
+      }
+
+      document.querySelectorAll("[data-sim]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          document.querySelectorAll("[data-sim]").forEach(function (b) {
+            b.setAttribute("aria-selected", b === btn ? "true" : "false");
+          });
+          renderSim(btn.getAttribute("data-sim"));
+        });
+      });
+
+      var codeEl = document.getElementById("install-code");
+      var installNoteEl = document.getElementById("install-note");
+      var copyBtn = document.getElementById("copy-btn");
+
+      function renderInstall(key) {
+        var item = INSTALL_DATA[key];
+        codeEl.textContent = item.code;
+        installNoteEl.textContent = item.note;
+        copyBtn.textContent = "Copy snippet";
+      }
 
       document.querySelectorAll("[data-client]").forEach(function (btn) {
         btn.addEventListener("click", function () {
@@ -1075,8 +1593,97 @@
         }
       });
 
-      renderBench("hooks");
+      renderBench("search");
+      renderSim("diff");
       renderInstall("antigravity");
+
+      /* Restrained architectural grid canvas with crimson signal pulses */
+      var canvas = document.getElementById("hero-canvas");
+      if (canvas && canvas.getContext) {
+        var ctx = canvas.getContext("2d");
+        var reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        var w = 0, h = 0, dpr = 1;
+        var pulses = [];
+        for (var i = 0; i < 6; i++) {
+          pulses.push({ lane: i, t: i / 6, speed: 0.0028 + (i % 3) * 0.0007 });
+        }
+
+        function resize() {
+          dpr = Math.min(window.devicePixelRatio || 1, 2);
+          w = canvas.clientWidth;
+          h = canvas.clientHeight;
+          canvas.width = Math.max(1, Math.floor(w * dpr));
+          canvas.height = Math.max(1, Math.floor(h * dpr));
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        }
+
+        function drawFrame(animate) {
+          ctx.clearRect(0, 0, w, h);
+          var step = 56;
+          ctx.strokeStyle = "rgba(255, 255, 255, 0.035)";
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          for (var x = step / 2; x < w; x += step) {
+            ctx.moveTo(x, 0);
+            ctx.lineTo(x, h);
+          }
+          for (var y = step / 2; y < h; y += step) {
+            ctx.moveTo(0, y);
+            ctx.lineTo(w, y);
+          }
+          ctx.stroke();
+
+          var cx = w * 0.5;
+          var cy = Math.min(h * 0.28, 240);
+          var sources = [
+            [w * 0.08, cy - 120],
+            [w * 0.14, cy + 40],
+            [w * 0.24, cy + 160],
+            [w * 0.92, cy - 120],
+            [w * 0.86, cy + 40],
+            [w * 0.76, cy + 160]
+          ];
+
+          for (var k = 0; k < sources.length; k++) {
+            var sx = sources[k][0], sy = sources[k][1];
+            ctx.strokeStyle = "rgba(225, 29, 42, 0.11)";
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(sx, sy);
+            ctx.quadraticCurveTo((sx + cx) * 0.5, sy * 0.75 + cy * 0.25, cx, cy);
+            ctx.stroke();
+
+            if (animate) {
+              var p = pulses[k];
+              p.t = (p.t + p.speed) % 1;
+              var t = p.t;
+              var mx = (sx + cx) * 0.5;
+              var my = sy * 0.75 + cy * 0.25;
+              var px = (1 - t) * (1 - t) * sx + 2 * (1 - t) * t * mx + t * t * cx;
+              var py = (1 - t) * (1 - t) * sy + 2 * (1 - t) * t * my + t * t * cy;
+              var alpha = Math.sin(t * Math.PI) * 0.72;
+              var g = ctx.createRadialGradient(px, py, 0, px, py, 9);
+              g.addColorStop(0, "rgba(255, 65, 78, " + alpha.toFixed(3) + ")");
+              g.addColorStop(1, "rgba(225, 29, 42, 0)");
+              ctx.fillStyle = g;
+              ctx.beginPath();
+              ctx.arc(px, py, 9, 0, Math.PI * 2);
+              ctx.fill();
+            }
+          }
+
+          if (animate) {
+            requestAnimationFrame(function () { drawFrame(true); });
+          }
+        }
+
+        resize();
+        window.addEventListener("resize", function () {
+          resize();
+          if (reduce) drawFrame(false);
+        });
+        drawFrame(!reduce);
+      }
     })();
   </script>
 </body>
