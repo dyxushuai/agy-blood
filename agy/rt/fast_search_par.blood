@@ -1,4 +1,4 @@
-/// Multi-core parallel `batch_search` runner using Blood `std.tasks.run_workers` and SIMD prefilters.
+/// Multi-core parallel `batch_search`: 16-core cold walk + zero-alloc raw-byte SIMD scan.
 namespace agy_rt
 
 pub struct SearchOutcome {
@@ -18,24 +18,67 @@ priv struct ShardScanResult {
     pub err: str,
 }
 
-priv fn scan_literal_positions(hay: str, needle: str) -> Vec<u64> {
+priv struct WalkWorkerOut {
+    pub files: Vec<(str, str)>,
+    pub dirs: Vec<(str, i64)>,
+    pub too_many_dirs: bool,
+}
+
+priv fn is_ascii_str(s: str) -> bool {
+    for i in 0..s.len() {
+        if s.byte(i) >= 128u8 { return false }
+    }
+    true
+}
+
+priv fn bytes_to_str_fast(buf: std.bytes.Bytes) -> str {
+    try { buf.to_str()? } catch { std.Malformed { .. } => buf.clone().into_str_lossy() }
+}
+
+priv fn collect_lit_lines(raw: [u8], needle: [u8], lp: regex.FastLitPair) -> Vec<u64> {
     let line_hits: Vec<u64> = []
-    if hay.is_empty() || needle.is_empty() || (try { hay.find(needle)? }) is .Err(_) { return line_hits }
+    let m = needle.len
+    if m == 0u64 || raw.len < m { return line_hits }
+    let starts = raw.len - m + 1u64
     let scan = 0u64; let cur_li = 0u64; let pos = 0u64; let last_li: Option<u64> = .None
-    while (try { hay.find_from(needle, pos)? }) is .Ok(off) {
-        while scan < off && scan < hay.len() { if hay.byte(scan) == '\n' { cur_li += 1u64 }; scan += 1u64 }
+    while pos < starts {
+        let off = regex.fast_lit_find_from(raw, pos, starts, needle, lp)
+        if off >= starts { break }
+        while scan < off && scan < raw.len { if raw[scan] == '\n' { cur_li += 1u64 }; scan += 1u64 }
         if !(last_li is .Some(prev) && prev == cur_li) { line_hits.push(cur_li); last_li = .Some(cur_li) }
-        pos = off + needle.len(); if pos >= hay.len() { break }
+        pos = off + m
     }
     line_hits
 }
 
-priv fn scan_shard_entries(files: [(str, str)], lo: u64, hi: u64, q: SearchQuery, cap: u64, is_lit_cs: bool, wi: u64, prefix_done: std.sync.Atomic<u64>) -> ShardScanResult needs { std.sys.Fs } {
+priv fn collect_icase_lines(raw: [u8], needle: [u8], ip: regex.FastIcasePair) -> Vec<u64> {
+    let line_hits: Vec<u64> = []
+    let m = needle.len
+    if m == 0u64 || raw.len < m { return line_hits }
+    let starts = raw.len - m + 1u64
+    let scan = 0u64; let cur_li = 0u64; let pos = 0u64; let last_li: Option<u64> = .None
+    while pos < starts {
+        let off = regex.fast_icase_find_from(raw, pos, starts, needle, ip)
+        if off >= starts { break }
+        while scan < off && scan < raw.len { if raw[scan] == '\n' { cur_li += 1u64 }; scan += 1u64 }
+        if !(last_li is .Some(prev) && prev == cur_li) { line_hits.push(cur_li); last_li = .Some(cur_li) }
+        pos = off + m
+    }
+    line_hits
+}
+
+priv fn scan_shard_entries(files: [(str, str)], lo: u64, hi: u64, q: SearchQuery, cap: u64, wi: u64, prefix_done: std.sync.Atomic<u64>) -> ShardScanResult needs { std.sys.Fs } {
     let matches: Vec<FileMatchEntry> = []
     let hits = 0u64
     let is_single_regex = q.qtype == "regex" && !q.multiline
     let files_only = q.output_mode == "files_with_matches"
-    let matcher_opt: Option<regex.Matcher> = if is_lit_cs { .None } else {
+    let is_lit_cs = q.qtype == "text" && !q.multiline && q.case_sensitive
+    let is_lit_ci = q.qtype == "text" && !q.multiline && !q.case_sensitive && is_ascii_str(q.pattern)
+    let nbytes = std.bytes.of_str(q.pattern)
+    let nview = nbytes.view_of()
+    let lp = regex.fast_lit_pair_new(nview)
+    let ip = regex.fast_icase_pair_new(nview)
+    let matcher_opt: Option<regex.Matcher> = if is_lit_cs || is_lit_ci { .None } else {
         let raw_pat = if q.qtype == "text" { regex_escape(q.pattern) } else { q.pattern.clone() }
         let flags = if q.multiline && !q.case_sensitive { "(?im)" } else if q.multiline { "(?m)" } else if !q.case_sensitive { "(?i)" } else { "" }
         let m = try { regex.Matcher.compile("${flags}${raw_pat}", regex.CompileOptions {})? } catch {
@@ -45,35 +88,56 @@ priv fn scan_shard_entries(files: [(str, str)], lo: u64, hi: u64, q: SearchQuery
     }
     let sc = regex.Scratch.new()
     let spans: buf<regex.Span> = std.buf.new<regex.Span>()
+    let scratch_buf = std.bytes.Bytes.with_capacity(65536u64)
     let i = lo
     while i < hi {
         if hits >= cap { break }
         if wi > 0u64 && (i - lo) % 8u64 == 0u64 && prefix_done.load(std.sync.Ordering.Acquire) != 0u64 { break }
         let (abs, rel) = files[i]
         i += 1u64
-        let txt_opt: Option<str> = try { std.sys.Fs.read_text(abs)? }
-        let .Some(txt) = txt_opt else { continue }
+        scratch_buf.clear()
+        if (try { std.sys.Fs.read_into(abs, mut scratch_buf)? }) is .Err(_) { continue }
+        let raw = scratch_buf.view_of()
+        if raw.len == 0u64 { continue }
         if is_lit_cs {
-            if txt.is_empty() || (try { txt.find(q.pattern)? }) is .Err(_) { continue }
+            if nview.len == 0u64 || raw.len < nview.len { continue }
+            let starts = raw.len - nview.len + 1u64
+            let first = regex.fast_lit_find_from(raw, 0u64, starts, nview, lp)
+            if first >= starts { continue }
             if files_only {
                 matches.push(FileMatchEntry { rel: rel.clone(), txt: "", line_hits: [], files_only_hit: true })
                 hits += 1u64
             } else {
-                let lh = scan_literal_positions(txt, q.pattern)
+                let lh = collect_lit_lines(raw, nview, lp)
                 if !lh.is_empty() {
                     hits += lh.len()
-                    matches.push(FileMatchEntry { rel: rel.clone(), txt, line_hits: lh, files_only_hit: false })
+                    matches.push(FileMatchEntry { rel: rel.clone(), txt: bytes_to_str_fast(scratch_buf), line_hits: lh, files_only_hit: false })
+                }
+            }
+        } else if is_lit_ci {
+            if nview.len == 0u64 || raw.len < nview.len { continue }
+            let starts = raw.len - nview.len + 1u64
+            let first = regex.fast_icase_find_from(raw, 0u64, starts, nview, ip)
+            if first >= starts { continue }
+            if files_only {
+                matches.push(FileMatchEntry { rel: rel.clone(), txt: "", line_hits: [], files_only_hit: true })
+                hits += 1u64
+            } else {
+                let lh = collect_icase_lines(raw, nview, ip)
+                if !lh.is_empty() {
+                    hits += lh.len()
+                    matches.push(FileMatchEntry { rel: rel.clone(), txt: bytes_to_str_fast(scratch_buf), line_hits: lh, files_only_hit: false })
                 }
             }
         } else if matcher_opt is .Some(matcher) {
-            let (matched, lh) = scan_regex_file(txt, matcher, mut sc, mut spans, is_single_regex, q.multiline, files_only)
+            let (matched, lh) = scan_regex_bytes(raw, matcher, mut sc, mut spans, is_single_regex, q.multiline, files_only)
             if !matched { continue }
             if files_only && !is_single_regex {
                 matches.push(FileMatchEntry { rel: rel.clone(), txt: "", line_hits: [], files_only_hit: true })
                 hits += 1u64
             } else {
                 hits += if files_only { 1u64 } else { lh.len() }
-                matches.push(FileMatchEntry { rel: rel.clone(), txt, line_hits: lh, files_only_hit: false })
+                matches.push(FileMatchEntry { rel: rel.clone(), txt: bytes_to_str_fast(scratch_buf), line_hits: lh, files_only_hit: false })
             }
         }
         if wi == 0u64 && hits >= cap { prefix_done.store(1u64, std.sync.Ordering.Release) }
@@ -99,7 +163,6 @@ priv fn merge_shard_results(shards: [ShardScanResult], q: SearchQuery, cap: u64)
 
 pub fn scan_files_parallel(files: [(str, str)], q: SearchQuery, max_workers: u64) -> str needs { std.sys.Fs, std.tasks.Tasks } {
     let cap = clamp_results(q.max_results)
-    let is_lit_cs = q.qtype == "text" && !q.multiline && q.case_sensitive
     let n = files.len()
     if n == 0u64 { return "(no matches)\n" }
     let prefix_done: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0u64)
@@ -107,7 +170,7 @@ pub fn scan_files_parallel(files: [(str, str)], q: SearchQuery, max_workers: u64
     let w = if n < 32u64 || max_workers <= 1u64 || w_est < 2u64 { 1u64 }
         else if w_est < max_workers { w_est } else { max_workers }
     let res = if w <= 1u64 {
-        let single = scan_shard_entries(files, 0u64, n, q, cap, is_lit_cs, 0u64, prefix_done)
+        let single = scan_shard_entries(files, 0u64, n, q, cap, 0u64, prefix_done)
         merge_shard_results([single], q, cap)
     } else {
         let chunk = (n + w - 1u64) / w
@@ -115,12 +178,102 @@ pub fn scan_files_parallel(files: [(str, str)], q: SearchQuery, max_workers: u64
             let lo = wi * chunk
             let hi = if lo + chunk < n { lo + chunk } else { n }
             if lo >= hi { ShardScanResult { matches: [], err: "" } }
-            else { scan_shard_entries(files, lo, hi, q, cap, is_lit_cs, wi, prefix_done) }
+            else { scan_shard_entries(files, lo, hi, q, cap, wi, prefix_done) }
         })
         merge_shard_results(shards, q, cap)
     }
     let _ = std.sync.Atomic.into_inner<u64>(move prefix_done)
     res
+}
+
+priv fn collect_workspace_files_parallel(ws: Workspace, start_dir: str, glob_filter: str, file_type: str, sort_by: str) -> (Vec<(str, str)>, bool, Vec<(str, i64)>) needs { std.sys.Fs, std.tasks.Tasks } {
+    let seed_files: Vec<(str, str)> = []
+    let subtrees: Vec<str> = []
+    let root_dirs: Vec<(str, i64)> = []
+    let too_many_dirs = false
+    if (try { std.sys.Fs.stat(start_dir)? }) is .Ok(st) { root_dirs.push((start_dir.clone(), st.modified.ns)) }
+    let w_seed = walk.Walk.new(make_walk_options([start_dir.clone()], false, 2u64))
+    let ws_root_v: view str = ws.root
+    while w_seed.next() is .Some(entry) {
+        let rel = relative_to_root(entry.path, ws_root_v)
+        let skip = for seg in rel.split("/") { if agy_core.is_default_ignored_dir(seg) { break true } } else { false }
+        if skip { continue }
+        if entry.kind == std.sys.FileKind.Dir {
+            if entry.depth == 2u64 {
+                subtrees.push(entry.path)
+            } else if !too_many_dirs && entry.path != start_dir {
+                if root_dirs.len() >= MAX_TRACKED_DIRS { too_many_dirs = true; root_dirs.clear() }
+                else if (try { std.sys.Fs.stat(entry.path)? }) is .Ok(ds) { root_dirs.push((entry.path, ds.modified.ns)) }
+            }
+            continue
+        }
+        if entry.kind != std.sys.FileKind.File { continue }
+        if !file_passes_filters(ws, entry.path, rel, entry.name, glob_filter, file_type) { continue }
+        seed_files.push((entry.path, rel))
+    }
+    let merged_files: Vec<(str, str)> = seed_files
+    if !subtrees.is_empty() {
+        let next_sub: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0u64)
+        let sub_n = subtrees.len()
+        let w = if sub_n < 16u64 { sub_n } else { 16u64 }
+        let wouts: Vec<WalkWorkerOut> = std.tasks.run_workers<WalkWorkerOut>(w, |_wi: u64| -> WalkWorkerOut {
+            let lfiles: Vec<(str, str)> = []
+            let ldirs: Vec<(str, i64)> = []
+            let ltoo = false
+            loop {
+                let idx = next_sub.fetch_add(1u64, std.sync.Ordering.Relaxed)
+                if idx >= sub_n || lfiles.len() > MAX_SEARCH_FILES { break }
+                let sub = subtrees[idx]
+                if !ltoo {
+                    if ldirs.len() >= MAX_TRACKED_DIRS { ltoo = true; ldirs.clear() }
+                    else if (try { std.sys.Fs.stat(sub)? }) is .Ok(ss) { ldirs.push((sub.clone(), ss.modified.ns)) }
+                }
+                let ww = walk.Walk.new(make_walk_options([sub.clone()], false, 0u64))
+                while ww.next() is .Some(e) {
+                    let r = relative_to_root(e.path, ws_root_v)
+                    let sk = for seg in r.split("/") { if agy_core.is_default_ignored_dir(seg) { break true } } else { false }
+                    if sk { continue }
+                    if e.kind == std.sys.FileKind.Dir {
+                        if !ltoo {
+                            if ldirs.len() >= MAX_TRACKED_DIRS { ltoo = true; ldirs.clear() }
+                            else if (try { std.sys.Fs.stat(e.path)? }) is .Ok(ds) { ldirs.push((e.path, ds.modified.ns)) }
+                        }
+                        continue
+                    }
+                    if e.kind != std.sys.FileKind.File { continue }
+                    if !file_passes_filters(ws, e.path, r, e.name, glob_filter, file_type) { continue }
+                    lfiles.push((e.path, r))
+                    if lfiles.len() > MAX_SEARCH_FILES { break }
+                }
+            }
+            WalkWorkerOut { files: lfiles, dirs: ldirs, too_many_dirs: ltoo }
+        })
+        let _ = std.sync.Atomic.into_inner<u64>(move next_sub)
+        for wo in wouts {
+            for fp in wo.files {
+                let (pa, pr) = fp
+                merged_files.push((pa.clone(), pr.clone()))
+            }
+            if wo.too_many_dirs {
+                too_many_dirs = true
+                root_dirs.clear()
+            } else if !too_many_dirs {
+                for dm in wo.dirs {
+                    if root_dirs.len() >= MAX_TRACKED_DIRS { too_many_dirs = true; root_dirs.clear(); break }
+                    let (dp, mt) = dm
+                    root_dirs.push((dp.clone(), mt))
+                }
+            }
+        }
+    }
+    let ordered = sort_files(merged_files, sort_by)
+    let trunc = ordered.len() > MAX_SEARCH_FILES
+    let final_files: Vec<(str, str)> = if trunc {
+        let capv: Vec<(str, str)> = Vec.with_capacity(MAX_SEARCH_FILES)
+        for i in 0..MAX_SEARCH_FILES { let (pa, pr) = ordered[i]; capv.push((pa.clone(), pr.clone())) }
+        capv
+    } else { ordered }
+    (final_files, trunc, if too_many_dirs { [] } else { root_dirs })
 }
 
 priv struct ResolvedWalk {
@@ -168,28 +321,25 @@ pub fn run_batch_search_parallel(ws: Workspace, queries: [SearchQuery], max_char
             .Some(cw) => if is_walk_fresh(cw) {
                 ResolvedWalk { files: cw.files.clone(), truncated: cw.truncated, err: "" }
             } else {
-                let (files, tr, dms) = collect_workspace_files_tracked(ws, start, q.glob_filter, q.file_type, MAX_SEARCH_FILES, q.sort_by)
-                let ord = sort_files(files, q.sort_by)
+                let (ord, tr, dms) = collect_workspace_files_parallel(ws, start, q.glob_filter, q.file_type, q.sort_by)
                 if !dms.is_empty() { walk_deltas.push((ck.clone(), CachedWalk { dir_mtimes: dms, files: ord.clone(), truncated: tr, last_used_ms: ts })) }
                 ResolvedWalk { files: ord, truncated: tr, err: "" }
             },
             .None => {
-                let (files, tr, dms) = collect_workspace_files_tracked(ws, start, q.glob_filter, q.file_type, MAX_SEARCH_FILES, q.sort_by)
-                let ord = sort_files(files, q.sort_by)
+                let (ord, tr, dms) = collect_workspace_files_parallel(ws, start, q.glob_filter, q.file_type, q.sort_by)
                 if !dms.is_empty() { walk_deltas.push((ck.clone(), CachedWalk { dir_mtimes: dms, files: ord.clone(), truncated: tr, last_used_ms: ts })) }
                 ResolvedWalk { files: ord, truncated: tr, err: "" }
             },
         }
-        resolved_map.insert(ck, rw.clone())
+        resolved_map.insert(ck, ResolvedWalk { files: rw.files.clone(), truncated: rw.truncated, err: rw.err.clone() })
         rws.push(rw)
     }
     let sections: Vec<str> = if cap == 1u64 {
-        let body = run_single_query_par(ws, queries[0], rws[0], 8u64)
+        let body = run_single_query_par(ws, queries[0], rws[0], 16u64)
         ["## Query 1 [${queries[0].qtype}]\n$body"]
     } else {
-        let qw = if cap < 4u64 { cap } else { 4u64 }
         let out_secs: Vec<str> = std.tasks.run_workers<str>(cap, |qi: u64| -> str {
-            let body = run_single_query_par(ws, queries[qi], rws[qi], if qw >= 2u64 { 2u64 } else { 4u64 })
+            let body = run_single_query_par(ws, queries[qi], rws[qi], 4u64)
             "## Query ${qi + 1u64} [${queries[qi].qtype}]\n$body"
         })
         out_secs

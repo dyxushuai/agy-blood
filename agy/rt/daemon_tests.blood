@@ -175,3 +175,44 @@ test "batch_search slow_worker parallel shard parity and walk_lru delta merge" {
         assert std.text.show(r12) == std.text.show(mcp.Tool.Result.text(serial_4))
     }
 }
+
+test "batch_search parallel deep walk matches serial with gitignore and ignored dirs" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let td = std.r#test.TempDir.with_prefix("agy-daemon-bsdeep")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = td.path()
+        let db_path = std.path.join(root, "bsd.db")
+        let st = DaemonState.open(agy_core.Config.default(), db_path, root, root)?
+        defer DaemonState.close(move st)
+
+        std.sys.Fs.make_dir_all(std.path.join(root, ".git"))?
+        std.sys.write_text(std.path.join(root, ".gitignore"), "*.ignored\n")?
+        std.sys.Fs.make_dir_all(std.path.join(root, "a/b/c/d"))?
+        std.sys.Fs.make_dir_all(std.path.join(root, "x/y/z"))?
+        std.sys.Fs.make_dir_all(std.path.join(root, "target/debug"))?
+
+        std.sys.write_text(std.path.join(root, "top.txt"), "DeepMatch top\n")?
+        std.sys.write_text(std.path.join(root, "a/l1.txt"), "DeepMatch l1\n")?
+        std.sys.write_text(std.path.join(root, "a/b/l2.txt"), "DeepMatch l2\n")?
+        std.sys.write_text(std.path.join(root, "a/b/c/l3.txt"), "deepmatch l3\n")?
+        std.sys.write_text(std.path.join(root, "a/b/c/d/l4.txt"), "DEEPMATCH l4\n")?
+        std.sys.write_text(std.path.join(root, "x/y/z/other.txt"), "DeepMatch xyz\n")?
+        std.sys.write_text(std.path.join(root, "x/y/z/skip.ignored"), "DeepMatch ignored\n")?
+        std.sys.write_text(std.path.join(root, "target/debug/skip.txt"), "DeepMatch target\n")?
+
+        let ws = Workspace.open(root)?
+        let qs: Vec<SearchQuery> = [
+            SearchQuery { qtype: "text", pattern: "deepmatch", case_sensitive: false, max_results: 50u64 },
+            SearchQuery { qtype: "text", pattern: "DeepMatch", case_sensitive: true, max_results: 50u64 },
+            SearchQuery { qtype: "regex", pattern: "DeepMatch l[1-4]", case_sensitive: true, max_results: 50u64 },
+        ]
+        let serial = run_batch_search(ws.clone(), qs, 8800u64, false)
+        let item = SlowWorkItem.BatchSearch { job_id: 21u64, ws, queries: qs, max_chars: 8800u64, redact: false, seed_walks: Map.new(), ts: 3000i64 }
+        let (j21, r21) = finalize_slow_result(mut st, execute_slow_item(move item))
+        assert j21 == 21u64
+        assert std.text.show(r21) == std.text.show(mcp.Tool.Result.text(serial))
+        assert st.walk_lru.len() >= 1u64
+        let out_s = std.text.show(r21)
+        assert out_s.contains("l4.txt") && out_s.contains("xyz") && !out_s.contains("skip.ignored") && !out_s.contains("target/debug")
+    }
+}

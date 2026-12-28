@@ -2,6 +2,7 @@
 namespace agy_rt
 
 pub const MAX_SEARCH_FILES: u64 = 10000u64
+pub const MAX_TRACKED_DIRS: u64 = 2048u64
 pub const FILE_TEXT_CACHE_CAP: u64 = 256u64
 pub const WALK_CACHE_CAP: u64 = 32u64
 priv const MAX_SLICE_FILE_BYTES: u64 = 2097152u64
@@ -82,35 +83,45 @@ pub fn collect_workspace_files(ws: Workspace, start_dir: str, glob_filter: str, 
     (out, truncated)
 }
 
-pub fn collect_workspace_files_tracked(ws: Workspace, start_dir: str, glob_filter: str, file_type: str, max_files: u64, sort_by: str) -> (Vec<(str, str)>, bool, Vec<(str, i64)>) needs { std.sys.Fs } {
-    let opts = walk.Options.new([start_dir.clone()])
-    opts.sorted = sort_by != "mtime"
+pub fn make_walk_options(roots: Vec<str>, sorted: bool, max_depth: u64) -> walk.Options {
+    let opts = walk.Options.new(roots)
+    opts.sorted = sorted
+    opts.max_depth = max_depth
     let ign_dirs: [str; 24] = [".git",".hg",".svn","node_modules","dist","build","out","target",".next",".nuxt",".svelte-kit",".cache",".turbo","coverage","__pycache__",".venv","venv",".tox",".pytest_cache",".mypy_cache",".ruff_cache",".gradle",".idea","vendor"]
     for i in 0..ign_dirs.len() { opts.excludes.push(walk.Glob.parse("${ign_dirs[i]}/")) }
+    opts
+}
+
+pub fn file_passes_filters(ws: Workspace, abs: str, rel: str, name: str, glob_filter: str, file_type: str) -> bool {
+    if ws.ignore.is_ignored(rel, false) || agy_core.detect_sensitive_file(abs).matched { return false }
+    if agy_core.is_binary_or_exempt_ext(agy_core.ext_of_path(rel)) { return false }
+    if !file_type.trim().is_empty() && !agy_core.file_type_matches(rel, file_type) { return false }
+    let gf = glob_filter.trim()
+    if !gf.is_empty() {
+        if gf.starts_with("!") { let p: view str = gf[1..gf.len()]; if agy_core.glob_match(p.to_owned(), rel) { return false } }
+        else if !agy_core.glob_match(gf, rel) && !agy_core.glob_match(gf, name) { return false }
+    }
+    true
+}
+
+pub fn collect_workspace_files_tracked(ws: Workspace, start_dir: str, glob_filter: str, file_type: str, max_files: u64, sort_by: str) -> (Vec<(str, str)>, bool, Vec<(str, i64)>) needs { std.sys.Fs } {
+    let opts = make_walk_options([start_dir.clone()], sort_by != "mtime", 0u64)
     let w = walk.Walk.new(opts); let out: Vec<(str, str)> = []; let truncated = false
     let dirs: Vec<(str, i64)> = []; let too_many_dirs = false
     if (try { std.sys.Fs.stat(start_dir)? }) is .Ok(st) { dirs.push((start_dir.clone(), st.modified.ns)) }
     while w.next() is .Some(entry) {
         let rel = relative_to_root(entry.path, ws.root)
-        let skip = false
-        for seg in rel.split("/") { if agy_core.is_default_ignored_dir(seg) { skip = true; break } }
+        let skip = for seg in rel.split("/") { if agy_core.is_default_ignored_dir(seg) { break true } } else { false }
         if skip { continue }
         if entry.kind == std.sys.FileKind.Dir {
             if !too_many_dirs && entry.path != start_dir {
-                if dirs.len() >= 256u64 { too_many_dirs = true; dirs.clear() }
+                if dirs.len() >= MAX_TRACKED_DIRS { too_many_dirs = true; dirs.clear() }
                 else if (try { std.sys.Fs.stat(entry.path)? }) is .Ok(ds) { dirs.push((entry.path, ds.modified.ns)) }
             }
             continue
         }
         if entry.kind != std.sys.FileKind.File { continue }
-        if ws.ignore.is_ignored(rel, false) || agy_core.detect_sensitive_file(entry.path).matched { continue }
-        if agy_core.is_binary_or_exempt_ext(agy_core.ext_of_path(rel)) { continue }
-        if !file_type.trim().is_empty() && !agy_core.file_type_matches(rel, file_type) { continue }
-        let gf = glob_filter.trim()
-        if !gf.is_empty() {
-            if gf.starts_with("!") { let p: view str = gf[1..gf.len()]; if agy_core.glob_match(p.to_owned(), rel) { continue } }
-            else if !agy_core.glob_match(gf, rel) && !agy_core.glob_match(gf, entry.name) { continue }
-        }
+        if !file_passes_filters(ws, entry.path, rel, entry.name, glob_filter, file_type) { continue }
         if out.len() >= max_files { truncated = true; break }
         out.push((entry.path, rel))
     }
@@ -314,8 +325,7 @@ priv fn run_literal_fast(files: Vec<(str, str)>, q: SearchQuery, mut file_cache:
     if total_hits == 0u64 { "(no matches)\n" } else { out.into_str_lossy() }
 }
 
-pub fn scan_regex_file(txt: str, matcher: regex.Matcher, mut sc: regex.Scratch, mut spans: buf<regex.Span>, is_single_regex: bool, multiline: bool, files_only: bool) -> (bool, Vec<u64>) {
-    let raw_b = std.bytes.of_str(txt); let raw = raw_b.view_of()
+pub fn scan_regex_bytes(raw: [u8], matcher: regex.Matcher, mut sc: regex.Scratch, mut spans: buf<regex.Span>, is_single_regex: bool, multiline: bool, files_only: bool) -> (bool, Vec<u64>) {
     if raw.len == 0u64 || !matcher.is_match_bytes_at_scratch(raw, 0u64, mut sc) { return (false, []) }
     if files_only && !is_single_regex { return (true, []) }
     let line_hits: Vec<u64> = []
@@ -349,6 +359,11 @@ pub fn scan_regex_file(txt: str, matcher: regex.Matcher, mut sc: regex.Scratch, 
         line_hits.push(cur_li); last_li = .Some(cur_li)
     }
     (!line_hits.is_empty(), line_hits)
+}
+
+pub fn scan_regex_file(txt: str, matcher: regex.Matcher, mut sc: regex.Scratch, mut spans: buf<regex.Span>, is_single_regex: bool, multiline: bool, files_only: bool) -> (bool, Vec<u64>) {
+    let raw_b = std.bytes.of_str(txt)
+    scan_regex_bytes(raw_b.view_of(), matcher, mut sc, mut spans, is_single_regex, multiline, files_only)
 }
 
 /// Whole-file SIMD prefilter + scratch-reusing span search (zero allocs/splits on non-matching files).
