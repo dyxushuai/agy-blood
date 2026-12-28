@@ -339,3 +339,24 @@ test "keepalive.register RPC and one-shot PreToolUse credential bootstrap" {
         assert !handle_pre_tool_use(mut st, sub_raw, "", "", sub_cid, "", "/usr/local/bin/agy-blood").contains("keepalive register")
     }
 }
+
+test "first-principles transcript resolution avoids cross-session fallback and hydrates tokens without hooks" {
+    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        let td = std.r#test.TempDir.with_prefix("agy-daemon-ka-fp")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = td.path()
+        let db_path = std.path.join(root, "fp.db")
+        let st = DaemonState.open(agy_core.Config.default(), db_path, root, root)?
+        defer DaemonState.close(move st)
+
+        let alpha_dir = std.path.join(root, ".gemini/antigravity-cli/brain/conv-alpha/.system_generated/logs")
+        std.sys.Fs.make_dir_all(alpha_dir)?
+        std.sys.write_text(std.path.join(alpha_dir, "transcript.jsonl"), "{\"step_index\":1,\"type\":\"PLANNER_RESPONSE\",\"model\":\"gemini-4-neon\",\"input_tokens\":2000,\"cache_read_tokens\":90000}\n")?
+
+        let _ = call_daemon_http(mut st, "POST", "/rpc", "", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"keepalive.register\",\"params\":{\"envConv\":\"conv-alpha\",\"lsAddr\":\"127.0.0.1:41301\",\"csrfToken\":\"tok-alpha\"}}")
+        let _ = call_daemon_http(mut st, "POST", "/rpc", "", "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"keepalive.register\",\"params\":{\"envConv\":\"conv-beta\",\"lsAddr\":\"127.0.0.1:41302\",\"csrfToken\":\"tok-beta\"}}")
+        let kj = st.render_keepalive_json()
+        assert kj.contains("\"convId\":\"conv-alpha\"") && kj.contains("\"contextTokens\":92000")
+        assert kj.contains("\"convId\":\"conv-beta\"") && kj.contains("\"contextTokens\":0")
+    }
+}

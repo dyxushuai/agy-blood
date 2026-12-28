@@ -151,7 +151,7 @@ priv fn handle_mcp_post(mut st: DaemonState, surface: str, req: http.Request) ->
     encode_mcp_outbound(sid, outbound)
 }
 
-priv fn capture_ls_creds(mut st: DaemonState, p: std.json.DocNode, fallback_conv: str) {
+priv fn capture_ls_creds(mut st: DaemonState, p: std.json.DocNode, fallback_conv: str) needs { std.sys.Fs, std.sys.Clock } {
     let ls_addr = jstr(p, "lsAddr"); let csrf = jstr(p, "csrfToken").trim()
     if ls_addr.is_empty() || agy_core.parse_loopback_addr(ls_addr) is .None || csrf.is_empty() { return }
     let env_conv = jstr(p, "envConv").trim()
@@ -159,7 +159,8 @@ priv fn capture_ls_creds(mut st: DaemonState, p: std.json.DocNode, fallback_conv
     if !conv.is_empty() && conv != "default" && agy_core.is_safe_conv_id(conv) {
         let kr = match st.keepalive_sessions.lookup(conv) { .Some(k) => k, .None => KeepaliveRuntime { conv_id: conv.clone() } }
         kr.ls_addr = ls_addr; kr.csrf_token = csrf
-        st.keepalive_sessions.insert(conv, kr)
+        st.keepalive_sessions.insert(conv.clone(), kr)
+        hydrate_conv_transcript(mut st, conv, now_ms())
     }
 }
 
