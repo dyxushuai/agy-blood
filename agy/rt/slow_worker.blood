@@ -3,6 +3,7 @@ namespace agy_rt
 
 pub enum SlowWorkItem {
     RunChecks { job_id: u64, cwd: str, session_id: str, commands: Vec<CheckCommand>, concurrency: u64, timeout_sec: u64, output_mode: str, max_chars: u64, redact: bool },
+    BatchSearch { job_id: u64, ws: Workspace, queries: Vec<SearchQuery>, max_chars: u64, redact: bool, seed_walks: Map<str, CachedWalk>, ts: i64 },
     CtxExecute { job_id: u64, req: ExecRequest, child_env: Vec<str> },
     CtxBatch { job_id: u64, commands: Vec<str>, queries: Vec<str>, cwd: str, session_id: str, child_env: Vec<str>, redact: bool },
     ApplyVerify { job_id: u64, ws_root: str, edit_summary: str, edit_ok: bool, verify_cmd: str, verify_timeout_sec: u64, max_verify_chars: u64, redact: bool },
@@ -10,6 +11,7 @@ pub enum SlowWorkItem {
 
 pub enum SlowWorkResult {
     Direct { job_id: u64, text: str, ok: bool },
+    SearchDone { job_id: u64, outcome: SearchOutcome },
     ChecksDone { job_id: u64, cwd: str, session_id: str, outcome: ChecksOutcome },
     ExecDone { job_id: u64, req: ExecRequest, raw: ExecRawOutcome },
     BatchDone { job_id: u64, queries: Vec<str>, cwd: str, session_id: str, raw: BatchRawOutcome },
@@ -28,11 +30,28 @@ pub linear struct PendingSlowConn {
 pub fn try_prepare_slow_tool(
     mut st: DaemonState, job_id: u64, name: str, args_raw: str, eff_cwd: str, eff_sid: str,
 ) -> Option<Result<SlowWorkItem, mcp.Tool.Result>> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
-    if name != "run_checks" && name != "ctx_execute" && name != "ctx_batch" && name != "apply_edits" { return .None }
+    if name != "batch_search" && name != "run_checks" && name != "ctx_execute" && name != "ctx_batch" && name != "apply_edits" { return .None }
     let doc = try { std.json.Doc.parse(args_raw)? } catch { std.json.Bad { .. } => return .Some(.Err(mcp.Tool.Result.error("invalid JSON arguments"))) }
     let r = doc.root()
     let rc = jstr(r, "cwd"); let cwd = if !rc.is_empty() { rc } else if !eff_cwd.is_empty() { eff_cwd.clone() } else { st.default_cwd.clone() }
     let rs = jstr(r, "sessionId"); let sid = if !rs.is_empty() { rs } else if !eff_sid.is_empty() { eff_sid.clone() } else { "default" }
+    if name == "batch_search" {
+        let ws = match st.open_workspace_cached(cwd) { .Ok(w) => w, .Err(m) => return .Some(.Err(mcp.Tool.Result.error(m))) }
+        let queries = parse_search_queries(r)
+        let seed_walks: Map<str, CachedWalk> = Map.new()
+        let ws_root_v: view str = ws.root
+        for q in queries {
+            if q.pattern.trim().is_empty() || q.qtype == "git" { continue }
+            let start = if !q.path.trim().is_empty() {
+                match ws.resolve_contained(q.path, false) { .Ok((a, _)) => a, .Err(_) => continue }
+            } else { ws_root_v.to_owned() }
+            let ck = "$start\u{0}${q.glob_filter}\u{0}${q.file_type}\u{0}${q.sort_by}"
+            if st.walk_lru.get_view(ck) is .Some(cw) {
+                seed_walks.insert(ck, CachedWalk { dir_mtimes: cw.dir_mtimes.clone(), files: cw.files.clone(), truncated: cw.truncated, last_used_ms: cw.last_used_ms })
+            }
+        }
+        return .Some(.Ok(.BatchSearch { job_id, ws, queries, max_chars: ju64(r, "maxChars"), redact: st.cfg.secret_redaction, seed_walks, ts: now_ms() }))
+    }
     if name == "run_checks" {
         let ws = match try { Workspace.open(cwd)? } { .Ok(w) => w, .Err(_) => return .Some(.Err(mcp.Tool.Result.error("failed to resolve workspace: $cwd"))) }
         return .Some(.Ok(.RunChecks { job_id, cwd: ws.root, session_id: sid, commands: parse_check_cmds(r), concurrency: ju64(r, "concurrency"), timeout_sec: ju64(r, "timeoutSec"), output_mode: jstr(r, "outputMode"), max_chars: ju64(r, "maxChars"), redact: st.cfg.secret_redaction }))
@@ -56,8 +75,11 @@ pub fn try_prepare_slow_tool(
     .Some(.Ok(.ApplyVerify { job_id, ws_root: ws.root, edit_summary: txt, edit_ok: ok, verify_cmd, verify_timeout_sec: ju64(r, "verifyTimeoutSec"), max_verify_chars: ju64(r, "maxVerifyChars"), redact: st.cfg.secret_redaction }))
 }
 
-pub fn execute_slow_item(move item: SlowWorkItem) -> SlowWorkResult needs { std.sys.Fs, std.sys.Process } {
+pub fn execute_slow_item(move item: SlowWorkItem) -> SlowWorkResult needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     match move item {
+        .BatchSearch { job_id, ws, queries, max_chars, redact, seed_walks, ts } => {
+            .SearchDone { job_id, outcome: run_batch_search_parallel(ws, queries, max_chars, redact, seed_walks, ts) }
+        }
         .RunChecks { job_id, cwd, session_id, commands, concurrency, timeout_sec, output_mode, max_chars, redact } => {
             let outcome = run_checks_detailed(Workspace { root: cwd.clone(), ignore: agy_core.IgnoreSet.empty() }, commands, concurrency, timeout_sec, output_mode, max_chars, redact)
             .ChecksDone { job_id, cwd, session_id, outcome }
@@ -74,6 +96,13 @@ pub fn execute_slow_item(move item: SlowWorkItem) -> SlowWorkResult needs { std.
 pub fn finalize_slow_result(mut st: DaemonState, move res: SlowWorkResult) -> (u64, mcp.Tool.Result) needs { std.sys.Fs, std.sys.Clock } {
     match move res {
         .Direct { job_id, text, ok } => (job_id, tool_res(text, ok)),
+        .SearchDone { job_id, outcome } => {
+            for (ck, cw) in outcome.walk_deltas {
+                if st.walk_lru.len() >= WALK_CACHE_CAP { st.walk_lru.clear() }
+                st.walk_lru.insert(ck.clone(), cw.clone())
+            }
+            (job_id, mcp.Tool.Result.text(outcome.text))
+        }
         .ChecksDone { job_id, cwd, session_id, outcome } => {
             let (t, ok, jobs) = finalize_checks_in_store(mut st.store, cwd, session_id, outcome, st.cfg.async_trigram_index)
             let indexed = !jobs.is_empty() || t.contains("[run_checks indexed ")
@@ -96,7 +125,7 @@ pub fn finalize_slow_result(mut st: DaemonState, move res: SlowWorkResult) -> (u
     }
 }
 
-pub fn slow_worker_loop(work_ch: std.sync.Channel<SlowWorkItem>, done_ch: std.sync.Channel<SlowWorkResult>, waker: std.sys.Waker) needs { std.sys.Fs, std.sys.Process } {
+pub fn slow_worker_loop(work_ch: std.sync.Channel<SlowWorkItem>, done_ch: std.sync.Channel<SlowWorkResult>, waker: std.sys.Waker) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     loop {
         match try { std.sync.Channel.recv(work_ch)? } {
             .Ok(item) => {

@@ -75,7 +75,7 @@ test "keepalive global and per-session overrides persist across daemon reopen" {
 }
 
 test "latency p95/max, per-session LS isolation, and slow worker execute/finalize" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let td = std.r#test.TempDir.with_prefix("agy-daemon-slow")?
         defer std.r#test.TempDir.close_quiet(move td)
         let root = td.path()
@@ -136,5 +136,42 @@ test "run_checks compresses overflow, indexes to FTS5, records event, and honors
         let out_f = run_checks_detailed(ws, [CheckCommand { name: "bigfull", command: gen }], 1u64, 15u64, "full", 8800u64, true)
         let (ftxt, _, _) = finalize_checks_in_store(mut st.store, root, "s-full", out_f, st.cfg.async_trigram_index)
         assert !ftxt.contains("[run_checks indexed bigfull")
+    }
+}
+
+test "batch_search slow_worker parallel shard parity and walk_lru delta merge" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let td = std.r#test.TempDir.with_prefix("agy-daemon-bspar")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = td.path()
+        let db_path = std.path.join(root, "bs.db")
+        let st = DaemonState.open(agy_core.Config.default(), db_path, root, root)?
+        defer DaemonState.close(move st)
+
+        for i in 0..64 {
+            let p = std.path.join(root, "f${if i < 10 { "0" } else { "" }}$i.txt")
+            let body = if i % 7 == 0 { "header\nNeedleToken_$i AlphaCase\nfooter\n" } else { "header\nordinary line $i\nfooter\n" }
+            std.sys.write_text(p, body)?
+        }
+        let ws = Workspace.open(root)?
+        let q_ci: Vec<SearchQuery> = [SearchQuery { qtype: "text", pattern: "needletoken_", case_sensitive: false, max_results: 5u64 }]
+        let serial_ci = run_batch_search(ws.clone(), q_ci, 8800u64, false)
+        let item_ci = SlowWorkItem.BatchSearch { job_id: 11u64, ws: ws.clone(), queries: q_ci, max_chars: 8800u64, redact: false, seed_walks: Map.new(), ts: 1000i64 }
+        let (j11, r11) = finalize_slow_result(mut st, execute_slow_item(move item_ci))
+        assert j11 == 11u64
+        assert std.text.show(r11) == std.text.show(mcp.Tool.Result.text(serial_ci))
+        assert st.walk_lru.len() >= 1u64
+
+        let q4: Vec<SearchQuery> = [
+            SearchQuery { qtype: "text", pattern: "alphacase", case_sensitive: false, max_results: 6u64 },
+            SearchQuery { qtype: "text", pattern: "NeedleToken_14", case_sensitive: true, max_results: 6u64 },
+            SearchQuery { qtype: "regex", pattern: "NeedleToken_[0-9]+", case_sensitive: true, max_results: 6u64 },
+            SearchQuery { qtype: "glob", pattern: "f0*.txt", max_results: 5u64 },
+        ]
+        let serial_4 = run_batch_search(ws.clone(), q4, 8800u64, false)
+        let item_4 = SlowWorkItem.BatchSearch { job_id: 12u64, ws, queries: q4, max_chars: 8800u64, redact: false, seed_walks: st.walk_lru.clone(), ts: 2000i64 }
+        let (j12, r12) = finalize_slow_result(mut st, execute_slow_item(move item_4))
+        assert j12 == 12u64
+        assert std.text.show(r12) == std.text.show(mcp.Tool.Result.text(serial_4))
     }
 }

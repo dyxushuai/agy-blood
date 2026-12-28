@@ -384,16 +384,7 @@ pub fn DaemonState.dispatch_tool(
     }
     if name == "batch_search" {
         let ws = match st.open_workspace_cached(cwd) { .Ok(w) => w, .Err(m) => return mcp.Tool.Result.error(m) }
-        let qs: Vec<SearchQuery> = []
-        if r.get("queries") is .Some(arr) && arr.is_array() {
-            for i in 0..arr.len() {
-                if arr.at(i) is .Some(it) && it.is_object() {
-                    let m = jstr(it, "outputMode"); let sb = jstr(it, "sortBy")
-                    qs.push(SearchQuery { qtype: jstr(it, "type"), pattern: jstr(it, "pattern"), path: jstr(it, "path"), glob_filter: jstr(it, "glob"), case_sensitive: jbool(it, "caseSensitive", false), file_type: jstr(it, "fileType"), multiline: jbool(it, "multiline", false), output_mode: if m.is_empty() { "content" } else { m }, sort_by: if sb.is_empty() { "path" } else { sb }, context_lines: ju64(it, "contextLines"), max_results: ju64(it, "maxResults") })
-                }
-            }
-        }
-        return mcp.Tool.Result.text(run_batch_search_cached(ws, qs, ju64(r, "maxChars"), st.cfg.secret_redaction, mut st.file_text_cache, mut st.walk_lru, now_ms()))
+        return mcp.Tool.Result.text(run_batch_search_cached(ws, parse_search_queries(r), ju64(r, "maxChars"), st.cfg.secret_redaction, mut st.file_text_cache, mut st.walk_lru, now_ms()))
     }
     if name == "run_checks" {
         let ws = match try { Workspace.open(cwd.clone())? } { .Ok(w) => w, .Err(_) => return mcp.Tool.Result.error("failed to resolve workspace: $cwd") }

@@ -1,0 +1,199 @@
+/// Multi-core parallel `batch_search` runner using Blood `std.tasks.run_workers` and SIMD prefilters.
+namespace agy_rt
+
+pub struct SearchOutcome {
+    pub text: str,
+    pub walk_deltas: Vec<(str, CachedWalk)>,
+}
+
+priv struct FileMatchEntry {
+    pub rel: str,
+    pub txt: str,
+    pub line_hits: Vec<u64>,
+    pub files_only_hit: bool,
+}
+
+priv struct ShardScanResult {
+    pub matches: Vec<FileMatchEntry>,
+    pub err: str,
+}
+
+priv fn scan_literal_positions(hay: str, needle: str) -> Vec<u64> {
+    let line_hits: Vec<u64> = []
+    if hay.is_empty() || needle.is_empty() || (try { hay.find(needle)? }) is .Err(_) { return line_hits }
+    let scan = 0u64; let cur_li = 0u64; let pos = 0u64; let last_li: Option<u64> = .None
+    while (try { hay.find_from(needle, pos)? }) is .Ok(off) {
+        while scan < off && scan < hay.len() { if hay.byte(scan) == '\n' { cur_li += 1u64 }; scan += 1u64 }
+        if !(last_li is .Some(prev) && prev == cur_li) { line_hits.push(cur_li); last_li = .Some(cur_li) }
+        pos = off + needle.len(); if pos >= hay.len() { break }
+    }
+    line_hits
+}
+
+priv fn scan_shard_entries(files: [(str, str)], lo: u64, hi: u64, q: SearchQuery, cap: u64, is_lit_cs: bool, wi: u64, prefix_done: std.sync.Atomic<u64>) -> ShardScanResult needs { std.sys.Fs } {
+    let matches: Vec<FileMatchEntry> = []
+    let hits = 0u64
+    let is_single_regex = q.qtype == "regex" && !q.multiline
+    let files_only = q.output_mode == "files_with_matches"
+    let matcher_opt: Option<regex.Matcher> = if is_lit_cs { .None } else {
+        let raw_pat = if q.qtype == "text" { regex_escape(q.pattern) } else { q.pattern.clone() }
+        let flags = if q.multiline && !q.case_sensitive { "(?im)" } else if q.multiline { "(?m)" } else if !q.case_sensitive { "(?i)" } else { "" }
+        let m = try { regex.Matcher.compile("${flags}${raw_pat}", regex.CompileOptions {})? } catch {
+            regex.Refused { .. } => return ShardScanResult { matches: [], err: "error: invalid or unsupported regex pattern\n" },
+        }
+        .Some(m)
+    }
+    let sc = regex.Scratch.new()
+    let spans: buf<regex.Span> = std.buf.new<regex.Span>()
+    let i = lo
+    while i < hi {
+        if hits >= cap { break }
+        if wi > 0u64 && (i - lo) % 8u64 == 0u64 && prefix_done.load(std.sync.Ordering.Acquire) != 0u64 { break }
+        let (abs, rel) = files[i]
+        i += 1u64
+        let txt_opt: Option<str> = try { std.sys.Fs.read_text(abs)? }
+        let .Some(txt) = txt_opt else { continue }
+        if is_lit_cs {
+            if txt.is_empty() || (try { txt.find(q.pattern)? }) is .Err(_) { continue }
+            if files_only {
+                matches.push(FileMatchEntry { rel: rel.clone(), txt: "", line_hits: [], files_only_hit: true })
+                hits += 1u64
+            } else {
+                let lh = scan_literal_positions(txt, q.pattern)
+                if !lh.is_empty() {
+                    hits += lh.len()
+                    matches.push(FileMatchEntry { rel: rel.clone(), txt, line_hits: lh, files_only_hit: false })
+                }
+            }
+        } else if matcher_opt is .Some(matcher) {
+            let (matched, lh) = scan_regex_file(txt, matcher, mut sc, mut spans, is_single_regex, q.multiline, files_only)
+            if !matched { continue }
+            if files_only && !is_single_regex {
+                matches.push(FileMatchEntry { rel: rel.clone(), txt: "", line_hits: [], files_only_hit: true })
+                hits += 1u64
+            } else {
+                hits += if files_only { 1u64 } else { lh.len() }
+                matches.push(FileMatchEntry { rel: rel.clone(), txt, line_hits: lh, files_only_hit: false })
+            }
+        }
+        if wi == 0u64 && hits >= cap { prefix_done.store(1u64, std.sync.Ordering.Release) }
+    }
+    ShardScanResult { matches, err: "" }
+}
+
+priv fn merge_shard_results(shards: [ShardScanResult], q: SearchQuery, cap: u64) -> str {
+    let ctx = if q.context_lines > 5u64 { 5u64 } else { q.context_lines }
+    let out = std.bytes.Bytes.new()
+    let total_hits = 0u64
+    for s in shards {
+        if !s.err.is_empty() { return s.err.clone() }
+        for m in s.matches {
+            if total_hits >= cap { break }
+            if m.files_only_hit { total_hits += 1u64; out.push_str("${m.rel}\n"); continue }
+            emit_file_hits(m.rel, m.txt, m.line_hits, q.output_mode, ctx, cap, mut total_hits, mut out)
+        }
+        if total_hits >= cap { break }
+    }
+    if total_hits == 0u64 { "(no matches)\n" } else { out.into_str_lossy() }
+}
+
+pub fn scan_files_parallel(files: [(str, str)], q: SearchQuery, max_workers: u64) -> str needs { std.sys.Fs, std.tasks.Tasks } {
+    let cap = clamp_results(q.max_results)
+    let is_lit_cs = q.qtype == "text" && !q.multiline && q.case_sensitive
+    let n = files.len()
+    if n == 0u64 { return "(no matches)\n" }
+    let prefix_done: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0u64)
+    let w_est = n / 16u64
+    let w = if n < 32u64 || max_workers <= 1u64 || w_est < 2u64 { 1u64 }
+        else if w_est < max_workers { w_est } else { max_workers }
+    let res = if w <= 1u64 {
+        let single = scan_shard_entries(files, 0u64, n, q, cap, is_lit_cs, 0u64, prefix_done)
+        merge_shard_results([single], q, cap)
+    } else {
+        let chunk = (n + w - 1u64) / w
+        let shards: Vec<ShardScanResult> = std.tasks.run_workers<ShardScanResult>(w, |wi: u64| -> ShardScanResult {
+            let lo = wi * chunk
+            let hi = if lo + chunk < n { lo + chunk } else { n }
+            if lo >= hi { ShardScanResult { matches: [], err: "" } }
+            else { scan_shard_entries(files, lo, hi, q, cap, is_lit_cs, wi, prefix_done) }
+        })
+        merge_shard_results(shards, q, cap)
+    }
+    let _ = std.sync.Atomic.into_inner<u64>(move prefix_done)
+    res
+}
+
+priv struct ResolvedWalk {
+    pub files: Vec<(str, str)>,
+    pub truncated: bool,
+    pub err: str,
+}
+
+priv fn run_single_query_par(ws: Workspace, q: SearchQuery, rw: ResolvedWalk, file_workers: u64) -> str needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    if q.pattern.trim().is_empty() { return "error: empty pattern\n" }
+    if q.qtype == "git" { return run_readonly_git(ws, q.pattern, q.max_results) }
+    if !rw.err.is_empty() { return "error: ${rw.err}\n" }
+    let b = if q.qtype == "glob" { run_glob(rw.files, q.pattern, q.max_results) }
+        else if q.qtype == "fuzzy" { run_fuzzy(rw.files, q.pattern, q.max_results) }
+        else if q.qtype == "text" || q.qtype == "regex" { scan_files_parallel(rw.files, q, file_workers) }
+        else { "error: unsupported query type '${q.qtype}'\n" }
+    if rw.truncated { "${b}[note: file scan truncated at ${MAX_SEARCH_FILES} files]\n" } else { b }
+}
+
+pub fn run_batch_search_parallel(ws: Workspace, queries: [SearchQuery], max_chars: u64, redact: bool, seed_walks: Map<str, CachedWalk>, ts: i64) -> SearchOutcome needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    if queries.is_empty() { return SearchOutcome { text: "No queries provided.\n", walk_deltas: [] } }
+    let cap = if queries.len() > 20u64 { 20u64 } else { queries.len() }
+    let root_dir: view str = ws.root
+    let resolved_map: Map<str, ResolvedWalk> = Map.new()
+    let walk_deltas: Vec<(str, CachedWalk)> = []
+    let rws: Vec<ResolvedWalk> = []
+    for i in 0..cap {
+        let q = queries[i]
+        if q.pattern.trim().is_empty() || q.qtype == "git" {
+            rws.push(ResolvedWalk { files: [], truncated: false, err: "" })
+            continue
+        }
+        let start = if !q.path.trim().is_empty() {
+            match ws.resolve_contained(q.path, false) {
+                .Ok((a, _)) => a,
+                .Err(m) => { rws.push(ResolvedWalk { files: [], truncated: false, err: m }); continue }
+            }
+        } else { root_dir.to_owned() }
+        let ck = "$start\u{0}${q.glob_filter}\u{0}${q.file_type}\u{0}${q.sort_by}"
+        if resolved_map.get_view(ck) is .Some(cached_rw) {
+            rws.push(ResolvedWalk { files: cached_rw.files.clone(), truncated: cached_rw.truncated, err: cached_rw.err.clone() })
+            continue
+        }
+        let rw = match seed_walks.get_view(ck) {
+            .Some(cw) => if is_walk_fresh(cw) {
+                ResolvedWalk { files: cw.files.clone(), truncated: cw.truncated, err: "" }
+            } else {
+                let (files, tr, dms) = collect_workspace_files_tracked(ws, start, q.glob_filter, q.file_type, MAX_SEARCH_FILES, q.sort_by)
+                let ord = sort_files(files, q.sort_by)
+                if !dms.is_empty() { walk_deltas.push((ck.clone(), CachedWalk { dir_mtimes: dms, files: ord.clone(), truncated: tr, last_used_ms: ts })) }
+                ResolvedWalk { files: ord, truncated: tr, err: "" }
+            },
+            .None => {
+                let (files, tr, dms) = collect_workspace_files_tracked(ws, start, q.glob_filter, q.file_type, MAX_SEARCH_FILES, q.sort_by)
+                let ord = sort_files(files, q.sort_by)
+                if !dms.is_empty() { walk_deltas.push((ck.clone(), CachedWalk { dir_mtimes: dms, files: ord.clone(), truncated: tr, last_used_ms: ts })) }
+                ResolvedWalk { files: ord, truncated: tr, err: "" }
+            },
+        }
+        resolved_map.insert(ck, rw.clone())
+        rws.push(rw)
+    }
+    let sections: Vec<str> = if cap == 1u64 {
+        let body = run_single_query_par(ws, queries[0], rws[0], 8u64)
+        ["## Query 1 [${queries[0].qtype}]\n$body"]
+    } else {
+        let qw = if cap < 4u64 { cap } else { 4u64 }
+        let out_secs: Vec<str> = std.tasks.run_workers<str>(cap, |qi: u64| -> str {
+            let body = run_single_query_par(ws, queries[qi], rws[qi], if qw >= 2u64 { 2u64 } else { 4u64 })
+            "## Query ${qi + 1u64} [${queries[qi].qtype}]\n$body"
+        })
+        out_secs
+    }
+    let text = agy_core.redact_secrets(agy_core.render_water_filled(sections, max_chars), redact).text
+    SearchOutcome { text, walk_deltas }
+}
