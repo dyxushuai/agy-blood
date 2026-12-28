@@ -176,7 +176,7 @@ def suite_a(plugin_dir, agy_bin):
     p, _ = run_cmd([bin_path, "daemon", "status", "--json"])
     assert p.returncode == 0, f"daemon status rc={p.returncode}: {p.stdout} {p.stderr}"
     ds = json.loads(p.stdout)
-    assert ds.get("running") is True and ds.get("health", {}).get("version") == "0.3.0", f"unexpected daemon status: {ds}"
+    assert ds.get("running") is True and ds.get("health", {}).get("version") == "0.3.1", f"unexpected daemon status: {ds}"
 
     p, _ = run_cmd([bin_path, "doctor", "--target", plugin_dir])
     assert p.returncode == 0, f"doctor rc={p.returncode}: {p.stdout} {p.stderr}"
@@ -195,7 +195,7 @@ def suite_a(plugin_dir, agy_bin):
     ]
     hits = [b for b in banned if b in skill]
     assert not hits, f"stale Node references in SKILL.md: {hits}"
-    print("[PASS] Suite A: plugin validate (findings=[]), daemon v0.3.0 running, doctor (daemon+DB), SKILL.md hygiene")
+    print("[PASS] Suite A: plugin validate (findings=[]), daemon v0.3.1 running, doctor (daemon+DB), SKILL.md hygiene")
 
 
 def suite_b(plugin_dir, transcript_path):
@@ -612,7 +612,7 @@ def suite_e(plugin_dir):
             pst, _ = run_cmd([bin_path, "daemon", "status", "--port", str(lc_port), "--json"], env=lc_env)
             assert pst.returncode == 0, f"daemon status failed: {pst.stdout} {pst.stderr}"
             st_obj = json.loads(pst.stdout)
-            assert st_obj.get("running") is True and st_obj.get("health", {}).get("version") == "0.3.0", f"unexpected status: {st_obj}"
+            assert st_obj.get("running") is True and st_obj.get("health", {}).get("version") == "0.3.1", f"unexpected status: {st_obj}"
             ps2, _ = run_cmd([bin_path, "daemon", "start", "--port", str(lc_port), "--json"], env=lc_env)
             assert ps2.returncode == 0 and json.loads(ps2.stdout).get("alreadyRunning") is True, f"second daemon start failed: {ps2.stdout}"
             pke1, _ = run_cmd([bin_path, "keepalive", "enable", "--port", str(lc_port)], env=lc_env)
