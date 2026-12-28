@@ -24,6 +24,16 @@ test "model_profile and keepalive_guards" {
     assert is_keepalive_prompt("[agy-blood TTL Keepalive 1/1] Reply OK only")
     assert is_keepalive_prompt("[agy-dart TTL Keepalive Manual] Reply OK only")
     assert !is_keepalive_prompt("hello")
+    let tx_ka = "{\"type\":\"PLANNER_RESPONSE\",\"content\":\"done\"}\n{\"type\":\"SYSTEM_MESSAGE\",\"content\":\"[agy-blood TTL Keepalive 1/1] Reply OK only\"}\n"
+    let (k1, u1) = classify_pre_invocation_keepalive("commit", "commit", tx_ka, false, -1i64)
+    assert k1 && !u1
+    let (k2, u2) = classify_pre_invocation_keepalive("commit", "commit", "", true, 1500i64)
+    assert k2 && !u2
+    let tx_rep = "{\"type\":\"PLANNER_RESPONSE\",\"content\":\"done\"}\n{\"type\":\"USER_INPUT\",\"content\":\"continue\"}\n"
+    let (k3, u3) = classify_pre_invocation_keepalive("continue", "continue", tx_rep, false, -1i64)
+    assert !k3 && u3
+    let (k4, u4) = classify_pre_invocation_keepalive("new task", "commit", "", false, -1i64)
+    assert !k4 && u4
     assert evaluate_keepalive(KeepaliveInput { enabled: false, manual: true, last_context_tokens: 0u64, ..base.clone() }, cfg, 1000i64) is .Fire { .. }
 }
 

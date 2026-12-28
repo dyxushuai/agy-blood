@@ -336,13 +336,27 @@ pub fn handle_pre_invocation(mut st: DaemonState, raw_stdin: str, env_root: str,
     let direct_conv = agy_core.resolve_direct_conv_id(root, env_conv)
     let tx_path = agy_core.find_str_nested(root, "transcriptPath") ?? agy_core.find_str_nested(root, "transcript_path") ?? ""
     let last_user_input = agy_core.find_str_nested(root, "lastUserInput") ?? agy_core.find_str_nested(root, "last_user_input") ?? ""
+    let tx_tail = if !tx_path.is_empty() {
+        match read_text_opt(tx_path) {
+            .Some(tx_text) => if tx_text.len() > 65536u64 { let v: view str = tx_text[agy_core.ceil_char_boundary(tx_text, tx_text.len() - 65536u64)..tx_text.len()]; v.to_owned() } else { tx_text },
+            .None => "",
+        }
+    } else { "" }
     let is_ka_turn = agy_core.is_keepalive_prompt(last_user_input)
     if direct_conv != "default" {
+        let ts = now_ms()
         let kr = ensure_ka(mut st, direct_conv)
+        let ms_since = if kr.last_sent_ms > 0i64 { ts - kr.last_sent_ms } else { -1i64 }
+        let (is_ka, is_genuine_user) = agy_core.classify_pre_invocation_keepalive(last_user_input, kr.last_user_input, tx_tail, kr.pending_ack, ms_since)
         kr.is_running = true; kr.pending_ack = false
-        if !is_ka_turn && !last_user_input.trim().is_empty() { kr.pings_used = 0u64 }
+        if is_genuine_user {
+            kr.pings_used = 0u64
+            let trimmed_in = last_user_input.trim()
+            if !trimmed_in.is_empty() { kr.last_user_input = trimmed_in }
+        }
         if !tx_path.is_empty() { kr.transcript_path = tx_path.clone() }
         st.keepalive_sessions.insert(direct_conv.clone(), kr)
+        is_ka_turn = is_ka
     }
     if is_ka_turn { return "{}" }
     let doom_info: Option<(u64, u64, u64)> = if !tx_path.is_empty() && st.transcript_cursors.get_view(direct_conv) is .Some(cur) && cur.doom.alerted_level > 0u64 {
@@ -354,10 +368,8 @@ pub fn handle_pre_invocation(mut st: DaemonState, raw_stdin: str, env_root: str,
             return agy_core.encode_pre_invocation_anchor("[agy-blood doom-loop] Repeated tool failures detected (cycles=$cycles, fails=$fails). Re-check assumptions before retrying.")
         }
     }
-    if !st.cfg.post_compact_auto_inject || tx_path.is_empty() { return "{}" }
-    let .Some(tx_text) = read_text_opt(tx_path) else { return "{}" }
-    let tail = if tx_text.len() > 65536u64 { let v: view str = tx_text[agy_core.ceil_char_boundary(tx_text, tx_text.len() - 65536u64)..tx_text.len()]; v.to_owned() } else { tx_text }
-    let metrics = agy_core.analyze_transcript_jsonl(tail)
+    if !st.cfg.post_compact_auto_inject || tx_tail.is_empty() { return "{}" }
+    let metrics = agy_core.analyze_transcript_jsonl(tx_tail)
     let has_compact = metrics.compactions > 0u64 && !metrics.last_compaction_id.is_empty()
     let watch = if st.cfg.cache_watch && metrics.last_context_tokens >= st.cfg.critical_tokens { "critical" } else if st.cfg.cache_watch && metrics.last_context_tokens >= st.cfg.warn_tokens { "warn" } else { "" }
     if !has_compact && watch.is_empty() { return "{}" }
