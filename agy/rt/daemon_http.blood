@@ -194,7 +194,7 @@ priv fn handle_rpc_post(mut st: DaemonState, req: http.Request) -> http.Response
     if method == "daemon.stats" { return rpc_ok_raw(id_raw, st.render_stats_json()) }
     if method == "daemon.shutdown" { st.shutdown_requested = true; return rpc_ok_raw(id_raw, "{\"ok\":true,\"stopping\":true}") }
     if method == "keepalive.status" { return rpc_ok_raw(id_raw, st.render_keepalive_json()) }
-    if method != "hook.dispatch" && method != "cli_filter.record" && method != "keepalive.set" && method != "keepalive.warm" {
+    if method != "hook.dispatch" && method != "cli_filter.record" && method != "keepalive.set" && method != "keepalive.warm" && method != "keepalive.register" {
         return rpc_err(id_raw, -32601i64, "method not found: $method")
     }
     let .Some(p) = r.get("params") else { return rpc_err(id_raw, -32602i64, "missing params object") }
@@ -217,6 +217,10 @@ priv fn handle_rpc_post(mut st: DaemonState, req: http.Request) -> http.Response
         capture_ls_creds(mut st, p, target_cid)
         if st.set_keepalive_override(target_cid, on) is .Err(msg) { return rpc_err(id_raw, -32602i64, msg) }
         return rpc_ok_raw(id_raw, st.render_keepalive_json())
+    }
+    if method == "keepalive.register" {
+        capture_ls_creds(mut st, p, jstr(p, "conversationId").trim())
+        return rpc_ok_raw(id_raw, "{\"ok\":true}")
     }
     let cid = jstr(p, "conversationId").trim()
     if !agy_core.is_safe_conv_id(cid) { return rpc_err(id_raw, -32602i64, "valid conversationId required") }

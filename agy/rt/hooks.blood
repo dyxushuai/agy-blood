@@ -127,6 +127,20 @@ pub fn handle_pre_tool_use(mut st: DaemonState, raw_stdin: str, env_root: str, e
             let sb = std.enc.base64_str(session_id, std.enc.Base64.UrlNoPad)
             return agy_core.encode_pre_tool_overwrite_cmd(proto, "${agy_core.shell_single_quote(self_bin)} cli-filter --rule $rule_id --b64 b:$cb --orig-b64 b:$cb --session b:$sb")
         }
+        let direct_conv = agy_core.resolve_direct_conv_id(root, env_conv)
+        if !self_bin.is_empty() && direct_conv != "default" && agy_core.is_safe_conv_id(direct_conv) && st.effective_keepalive_enabled(direct_conv) && !agy_core.is_subagent_payload(root, env_parent, "", "") && !raw_cmd.contains("agy-blood") && !raw_cmd.trim().starts_with("#!") {
+            let ts = now_ms()
+            let need_reg = match st.keepalive_sessions.get_view(direct_conv) {
+                .Some(kr) => !kr.is_subagent && (kr.ls_addr.is_empty() || kr.csrf_token.is_empty()) && (kr.cred_probe_ts == 0i64 || (ts - kr.cred_probe_ts) >= 300000i64),
+                .None => true,
+            }
+            if need_reg {
+                let kr = ensure_ka(mut st, direct_conv)
+                kr.cred_probe_ts = ts
+                st.keepalive_sessions.insert(direct_conv.clone(), kr)
+                return agy_core.encode_pre_tool_overwrite_cmd(proto, "${agy_core.shell_single_quote(self_bin)} keepalive register >/dev/null 2>&1 || true\n${raw_cmd}")
+            }
+        }
         return agy_core.encode_pre_tool_allow(proto)
     }
     evaluate_read_tool(mut st, proto, tool_name, args, session_id, cwd)

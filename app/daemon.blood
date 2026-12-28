@@ -235,7 +235,7 @@ pub fn cmd_daemon(args: [str], home: str, cfg: agy_core.Config, json_mode: bool,
 
 pub fn cmd_keepalive(args: [str], cfg: agy_core.Config, json_mode: bool, want_help: bool) -> u8 needs { std.sys.Host } {
     if want_help {
-        let _ = try { std.sys.Stdio.write_out("Usage: agy-blood keepalive <status|enable|disable|warm> [conv-id] [global flags]\n")? }
+        let _ = try { std.sys.Stdio.write_out("Usage: agy-blood keepalive <status|enable|disable|warm|register> [conv-id] [global flags]\n")? }
         return 0u8
     }
     let action = if args.len() >= 2u64 { agy_core.ascii_lower(args[1]) } else { "status" }
@@ -268,8 +268,23 @@ pub fn cmd_keepalive(args: [str], cfg: agy_core.Config, json_mode: bool, want_he
             if !env_conv.is_empty() { b.push_str(",\"envConv\":"); std.json.push_str(mut b, env_conv) }
             b.push_byte('}')
             agy_rt.daemon_rpc_call(cfg, "keepalive.warm", b.into_str_lossy())
+        } else if action == "register" {
+            if ls_addr.is_empty() || csrf_tok.is_empty() {
+                if json_mode { let _ = try { std.sys.Stdio.write_out("{\"ok\":false,\"skipped\":\"no_ls_credentials\"}\n")? } }
+                return 0u8
+            }
+            let b = std.bytes.Bytes.new()
+            b.push_str("{\"conversationId\":"); std.json.push_str(mut b, cid)
+            b.push_str(",\"lsAddr\":"); std.json.push_str(mut b, ls_addr)
+            b.push_str(",\"csrfToken\":"); std.json.push_str(mut b, csrf_tok)
+            if !env_conv.is_empty() { b.push_str(",\"envConv\":"); std.json.push_str(mut b, env_conv) }
+            b.push_byte('}')
+            match agy_rt.daemon_rpc_call(cfg, "keepalive.register", b.into_str_lossy()) {
+                .Ok(body) => { if json_mode { let _ = try { std.sys.Stdio.write_out("$body\n")? } }; return 0u8 }
+                .Err(e) => { if json_mode { std.sys.Stdio.eprintln("keepalive register: $e"); return 1u8 }; return 0u8 }
+            }
         } else {
-            std.sys.Stdio.eprintln("keepalive: unknown subcommand '$action' (expected status|enable|disable|warm)")
+            std.sys.Stdio.eprintln("keepalive: unknown subcommand '$action' (expected status|enable|disable|warm|register)")
             return 2u8
         }
         match res {

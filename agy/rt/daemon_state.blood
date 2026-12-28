@@ -22,7 +22,7 @@ pub struct KeepaliveRuntime {
     pub conv_id: str, pub enabled_override: Option<bool> = .None, pub is_subagent: bool = false, pub is_running: bool = false,
     pub is_archived: bool = false, pub stop_reason: str = "", pub idle_anchor_ms: i64 = 0i64, pub last_sent_ms: i64 = 0i64,
     pub pending_ack: bool = false, pub pings_used: u64 = 0u64, pub last_result: str = "", pub transcript_path: str = "",
-    pub ls_addr: str = "", pub csrf_token: str = "", pub last_user_input: str = "",
+    pub ls_addr: str = "", pub csrf_token: str = "", pub last_user_input: str = "", pub cred_probe_ts: i64 = 0i64,
 }
 
 pub struct McpHttpSession {

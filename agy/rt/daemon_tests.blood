@@ -305,3 +305,37 @@ test "pre_invocation keeps synthetic keepalive turns silent and resets pings_use
         assert st.keepalive_sessions.get_view(cid) is .Some(k4) && k4.pings_used == 0u64 && k4.last_user_input == "next task" && k4.idle_anchor_ms == 0i64
     }
 }
+
+test "keepalive.register RPC and one-shot PreToolUse credential bootstrap" {
+    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        let td = std.r#test.TempDir.with_prefix("agy-daemon-ka-reg")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = td.path()
+        let db_path = std.path.join(root, "kr.db")
+        let st = DaemonState.open(agy_core.Config.default(), db_path, root, root)?
+        defer DaemonState.close(move st)
+
+        let _ = st.set_keepalive_override("", true)
+        let cid = "44444444-4444-4444-4444-444444444444"
+        let req_raw = "{\"conversationId\":\"$cid\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"python3 -c 'print(1)'\"}}}"
+        let r1 = handle_pre_tool_use(mut st, req_raw, "", "", cid, "", "/usr/local/bin/agy-blood")
+        assert r1.contains("keepalive register >/dev/null 2>&1 || true\\npython3 -c 'print(1)'")
+
+        // Second immediate call is rate-limited (no duplicate bootstrap)
+        let r2 = handle_pre_tool_use(mut st, req_raw, "", "", cid, "", "/usr/local/bin/agy-blood")
+        assert !r2.contains("keepalive register")
+
+        // Register via RPC and verify hasCreds:true without leaking token
+        let secret = "tok-reg-secret-777"
+        let rpc_r = call_daemon_http(mut st, "POST", "/rpc", "", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"keepalive.register\",\"params\":{\"envConv\":\"$cid\",\"lsAddr\":\"127.0.0.1:41299\",\"csrfToken\":\"$secret\"}}")
+        let rpc_b = match rpc_r.body { .Text(s) => s, _ => "" }
+        assert rpc_r.status == 200u16 && rpc_b.contains("\"ok\":true")
+        let ka_j = st.render_keepalive_json()
+        assert ka_j.contains("\"hasCreds\":true") && !ka_j.contains(secret)
+
+        // Subagents are never rewritten for credential bootstrap
+        let sub_cid = "55555555-5555-5555-5555-555555555555"
+        let sub_raw = "{\"conversationId\":\"$sub_cid\",\"isSubagent\":true,\"cwd\":\"$root\",\"toolCall\":{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"python3 -c 'print(1)'\"}}}"
+        assert !handle_pre_tool_use(mut st, sub_raw, "", "", sub_cid, "", "/usr/local/bin/agy-blood").contains("keepalive register")
+    }
+}
