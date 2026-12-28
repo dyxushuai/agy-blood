@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shlex
@@ -150,6 +151,15 @@ def check_install_commands(markdown: str, rel_path: str, install_script: Path) -
 
         dash = re.search(r"\|\s*(?:ba)?sh\s+-s\s+--\s+(.+)$", install_line)
         args = shlex.split(dash.group(1)) if dash else []
+        # The command contract checks installation paths, independent of GitHub API availability.
+        if not any(arg == "--version" or arg.startswith("--version=") for arg in args):
+            metadata = install_script.parent.parent / "codemeta.json"
+            try:
+                version = json.loads(metadata.read_text(encoding="utf-8"))["version"]
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                errors.append(f"[CMD-01] {rel_path}: cannot read release version from codemeta.json: {exc}")
+                continue
+            args.extend(["--version", f"v{version}"])
         if "--dry-run" not in args:
             args.append("--dry-run")
 

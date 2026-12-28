@@ -3,8 +3,11 @@
 
 from __future__ import annotations
 
+import os
 import sys
+import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from verify_content import check_install_commands, check_landing_html, check_readme_prose  # noqa: E402
@@ -69,9 +72,19 @@ def main() -> int:
         "~/.local/bin/agy-blood doctor\n"
         "```\n"
     )
-    assert not check_install_commands(good_cmd, "fixture.md", install_script)
+    with tempfile.TemporaryDirectory() as tools:
+        curl = Path(tools) / "curl"
+        curl.write_text("#!/bin/sh\nexit 22\n", encoding="utf-8")
+        curl.chmod(0o755)
+        with patch.dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}"):
+            errs = check_install_commands(good_cmd, "fixture.md", install_script)
+            assert not errs, errs
+            for arg in ("--version invalid", "--version=invalid"):
+                explicit = good_cmd.replace("| sh", f"| sh -s -- {arg}")
+                errs = check_install_commands(explicit, "fixture.md", install_script)
+                assert any("version must match" in e for e in errs), errs
 
-    print("OK: agy-blood verify_content fixtures passed (4 negative, 4 positive)")
+    print("OK: agy-blood verify_content fixtures passed")
     return 0
 
 
