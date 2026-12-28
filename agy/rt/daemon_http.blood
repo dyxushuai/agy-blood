@@ -103,7 +103,7 @@ priv fn resolve_mcp_session(mut st: DaemonState, surface: str, body: str, incomi
         return .Ok((sid, McpHttpSession { surface: surface.clone(), session: move s, default_cwd: cwd, session_id: asid, created_ms: ts, last_seen_ms: ts }))
     }
     if st.mcp_sessions.remove(incoming_sid) is .Some(ms) { return .Ok((incoming_sid.clone(), move ms)) }
-    if st.deleted_mcp_sessions.lookup(incoming_sid) is .Some(_) {
+    if st.deleted_mcp_sessions.contains(incoming_sid) {
         return .Err(http.Response.error_json(404u16, "session_not_found", "unknown Mcp-Session-Id"))
     }
     let s = match rehydrate_mcp_session(surface) {
@@ -309,7 +309,7 @@ priv fn finish_slow_results(
             let outbound = session.take_outbound(); let now = now_ms()
             let close = !keep_alive || conns.len_linear() >= MAX_ACTIVE_CONNS
             let sent = send_http_resp(cfd, encode_mcp_outbound(sid.clone(), outbound), mut date_cache, mut tx, close)
-            if st.deleted_mcp_sessions.lookup(sid) is .None && st.mcp_sessions.get_view(sid) is .None {
+            if !st.deleted_mcp_sessions.contains(sid) && st.mcp_sessions.get_view(sid) is .None {
                 st.mcp_sessions.insert(sid, McpHttpSession { surface, session: move session, default_cwd, session_id, created_ms, last_seen_ms: now })
             }
             let dur = now - t0; st.record_latency(if dur > 0i64 { dur.to_u64() } else { 0u64 })
@@ -370,7 +370,7 @@ priv fn process_conn(
                 if is_mcp_post && check_request_auth(st.cfg, false, req) is .None {
                     let body = body_as_str(req)
                     let incoming_sid = (req.header("mcp-session-id") ?? "").trim()
-                    if !body.trim().is_empty() && !incoming_sid.is_empty() && st.deleted_mcp_sessions.lookup(incoming_sid) is .None {
+                    if !body.trim().is_empty() && !incoming_sid.is_empty() && !st.deleted_mcp_sessions.contains(incoming_sid) {
                         let surf = if path == "/mcp/fast" { "fast" } else if path == "/mcp/context" { "context" } else { "unified" }
                         let req_cwd = (req.header("x-agy-cwd") ?? "").trim()
                         let req_agy_sid = (req.header("x-agy-session-id") ?? "").trim()

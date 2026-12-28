@@ -336,15 +336,14 @@ pub fn scan_regex_bytes(raw: [u8], matcher: regex.Matcher, mut sc: regex.Scratch
         for si in 0..spans.len() {
             let sp = spans[si]
             let hi = if sp.hi <= raw.len { sp.hi } else { raw.len }
-            for k in sp.lo..hi { if raw[k] == '\n' { cross_nl = true; break } }
+            if sp.lo < hi && std.bytes.find_byte(raw, sp.lo, hi, '\n') < hi { cross_nl = true; break }
             if cross_nl { break }
         }
     }
     if cross_nl {
         let pos = 0u64; let li = 0u64
         while pos <= raw.len {
-            let end = pos
-            while end < raw.len && raw[end] != '\n' { end += 1u64 }
+            let end = if pos < raw.len { std.bytes.find_byte(raw, pos, raw.len, '\n') } else { raw.len }
             if end > pos && matcher.is_match_bytes_at_scratch(raw[pos..end], 0u64, mut sc) { line_hits.push(li) }
             if end >= raw.len { break }
             pos = end + 1u64; li += 1u64
@@ -354,7 +353,11 @@ pub fn scan_regex_bytes(raw: [u8], matcher: regex.Matcher, mut sc: regex.Scratch
     let cur_li = 0u64; let scan = 0u64; let last_li: Option<u64> = .None
     for si in 0..spans.len() {
         let off = spans[si].lo
-        while scan < off && scan < raw.len { if raw[scan] == '\n' { cur_li += 1u64 }; scan += 1u64 }
+        if scan < off {
+            let hi = if off < raw.len { off } else { raw.len }
+            cur_li += std.bytes.count_byte(raw[scan..hi], '\n')
+            scan = hi
+        }
         if last_li is .Some(prev) && prev == cur_li && !multiline { continue }
         line_hits.push(cur_li); last_li = .Some(cur_li)
     }
@@ -511,7 +514,7 @@ priv fn read_text_guarded(abs: str) -> Result<str, str> needs { std.sys.Fs } {
     let raw_opt: Option<Vec<u8>> = try { std.sys.Fs.read(abs)? }
     let .Some(raw) = raw_opt else { return .Err("unreadable file") }
     let probe = if raw.len() > 8192u64 { 8192u64 } else { raw.len() }
-    for i in 0..probe { if raw[i] == 0u8 { return .Err("binary file not supported in read_slices") } }
+    if std.bytes.find_byte(raw.view_of(), 0u64, probe, 0u8) < probe { return .Err("binary file not supported in read_slices") }
     match try { std.text.from_utf8(raw)? } { .Ok(t) => .Ok(t), .Err(_) => .Err("file is not valid UTF-8 text") }
 }
 

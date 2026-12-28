@@ -153,7 +153,7 @@ pub fn DaemonState.close(move st: DaemonState) needs { std.sys.Fs } {
 }
 
 pub fn DaemonState.effective_keepalive_enabled(st: DaemonState, conv_id: str) -> bool {
-    if st.keepalive_sessions.lookup(conv_id) is .Some(kr) && kr.enabled_override is .Some(b) { return b }
+    if st.keepalive_sessions.get_view(conv_id) is .Some(kr) && kr.enabled_override is .Some(b) { return b }
     if st.keepalive_global_override is .Some(b) { return b }
     st.cfg.keepalive_enabled
 }
@@ -268,10 +268,14 @@ pub fn DaemonState.invalidate_path_globally(mut st: DaemonState, abs_path: str) 
 pub fn DaemonState.try_acquire_edit_locks(mut st: DaemonState, session_id: str, paths: [str], ts: i64) -> Result<(), str> {
     let acquired: Vec<str> = []
     for p in paths {
-        if st.edit_locks.lookup(p) is .Some(cur) && (ts - cur.acquired_ms) < EDIT_LOCK_TTL_MS && cur.session_id != session_id {
+        let holder = match st.edit_locks.get_view(p) {
+            .Some(cur) => if (ts - cur.acquired_ms) < EDIT_LOCK_TTL_MS && cur.session_id != session_id { cur.session_id.clone() } else { "" },
+            .None => "",
+        }
+        if !holder.is_empty() {
             for a in acquired { let _ = st.edit_locks.remove(a) }
             st.metrics.edit_lock_conflicts += 1u64
-            return .Err("edit lock held by session '${cur.session_id}' for '$p'")
+            return .Err("edit lock held by session '$holder' for '$p'")
         }
         st.edit_locks.insert(p.clone(), EditLockEntry { session_id: session_id.clone(), acquired_ms: ts })
         acquired.push(p.clone())
@@ -281,7 +285,8 @@ pub fn DaemonState.try_acquire_edit_locks(mut st: DaemonState, session_id: str, 
 
 pub fn DaemonState.release_edit_locks(mut st: DaemonState, session_id: str, paths: [str]) {
     for p in paths {
-        if st.edit_locks.lookup(p) is .Some(cur) && cur.session_id == session_id { let _ = st.edit_locks.remove(p) }
+        let owned = st.edit_locks.get_view(p) is .Some(cur) && cur.session_id == session_id
+        if owned { let _ = st.edit_locks.remove(p) }
     }
 }
 
@@ -504,7 +509,7 @@ pub fn DaemonState.render_keepalive_json(st: DaemonState) -> str {
         let k = keys[i]
         if st.keepalive_sessions.get_view(k) is .Some(kr) {
             let en = st.effective_keepalive_enabled(k)
-            let tok = match st.transcript_cursors.lookup(k) { .Some(c) => c.metrics.last_context_tokens, .None => 0u64 }
+            let tok = match st.transcript_cursors.get_view(k) { .Some(c) => c.metrics.last_context_tokens, .None => 0u64 }
             let has_creds = !kr.ls_addr.is_empty() && !kr.csrf_token.is_empty()
             out.push_str("{\"convId\":"); std.json.push_str(mut out, kr.conv_id)
             out.push_str(",\"enabled\":$en,\"isSubagent\":${kr.is_subagent},\"isRunning\":${kr.is_running},\"pingsUsed\":${kr.pings_used},\"contextTokens\":$tok,\"idleAnchorMs\":${kr.idle_anchor_ms},\"hasCreds\":$has_creds,\"lastResult\":")

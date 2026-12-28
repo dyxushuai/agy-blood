@@ -44,9 +44,11 @@ pub fn refresh_telemetry(mut st: DaemonState, ts: i64) needs { std.sys.Fs, std.s
     let kkeys: Vec<str> = []
     for i in 0..st.keepalive_sessions.keys_view().len() { kkeys.push(st.keepalive_sessions.keys_view()[i].clone()) }
     for cid in kkeys {
-        if st.keepalive_sessions.lookup(cid) is .Some(kr) && !kr.transcript_path.is_empty() {
-            tail_one_transcript(mut st, cid, kr.transcript_path, ts)
+        let tx_path = match st.keepalive_sessions.get_view(cid) {
+            .Some(kr) => kr.transcript_path.clone(),
+            .None => "",
         }
+        if !tx_path.is_empty() { tail_one_transcript(mut st, cid, tx_path, ts) }
     }
     let brain_mtime = dir_mtime_ns(std.path.join(st.home, ".gemini/antigravity-cli/brain"))
     if st.last_dir_scan_ms == 0i64 || ((ts - st.last_dir_scan_ms >= 30_000i64) && (brain_mtime != st.cached_brain_mtime_ns || st.cached_newest_tx.is_empty())) {
@@ -153,10 +155,10 @@ priv fn attempt_keepalive(mut st: DaemonState, conv_id: str, manual: bool, ts: i
     if !ls_addr.is_empty() && !csrf.is_empty() && probe_conversation_live(conv_id, ls_addr, csrf) is .Some((run, arch, sub)) {
         kr.is_running = run; kr.is_archived = arch; kr.is_subagent = kr.is_subagent || sub
     }
-    let (tok, model_id) = match st.transcript_cursors.lookup(conv_id) {
-        .Some(c) => (c.metrics.last_context_tokens, c.model_id),
-        .None => match st.transcript_cursors.lookup("_latest") {
-            .Some(c2) => (c2.metrics.last_context_tokens, c2.model_id),
+    let (tok, model_id) = match st.transcript_cursors.get_view(conv_id) {
+        .Some(c) => (c.metrics.last_context_tokens, c.model_id.clone()),
+        .None => match st.transcript_cursors.get_view("_latest") {
+            .Some(c2) => (c2.metrics.last_context_tokens, c2.model_id.clone()),
             .None => (0u64, ""),
         },
     }

@@ -44,7 +44,11 @@ priv fn collect_lit_lines(raw: [u8], needle: [u8], lp: regex.FastLitPair) -> Vec
     while pos < starts {
         let off = regex.fast_lit_find_from(raw, pos, starts, needle, lp)
         if off >= starts { break }
-        while scan < off && scan < raw.len { if raw[scan] == '\n' { cur_li += 1u64 }; scan += 1u64 }
+        if scan < off {
+            let hi = if off < raw.len { off } else { raw.len }
+            cur_li += std.bytes.count_byte(raw[scan..hi], '\n')
+            scan = hi
+        }
         if !(last_li is .Some(prev) && prev == cur_li) { line_hits.push(cur_li); last_li = .Some(cur_li) }
         pos = off + m
     }
@@ -60,7 +64,11 @@ priv fn collect_icase_lines(raw: [u8], needle: [u8], ip: regex.FastIcasePair) ->
     while pos < starts {
         let off = regex.fast_icase_find_from(raw, pos, starts, needle, ip)
         if off >= starts { break }
-        while scan < off && scan < raw.len { if raw[scan] == '\n' { cur_li += 1u64 }; scan += 1u64 }
+        if scan < off {
+            let hi = if off < raw.len { off } else { raw.len }
+            cur_li += std.bytes.count_byte(raw[scan..hi], '\n')
+            scan = hi
+        }
         if !(last_li is .Some(prev) && prev == cur_li) { line_hits.push(cur_li); last_li = .Some(cur_li) }
         pos = off + m
     }

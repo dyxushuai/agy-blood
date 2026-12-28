@@ -437,9 +437,14 @@ pub fn Store.search(
     }
     let hits: Vec<SearchHit> = []; let keys = scores.keys_view()
     for i in 0..keys.len() {
-        let k = keys[i]; let body = bodies.lookup(k) ?? ""
+        let k = keys[i]
+        let body = bodies.remove(k) ?? ""
         let (snippet, truncated) = extract_snippet(body, q_lower, SNIPPET_MAX_BYTES)
-        hits.push(SearchHit { source_id: sids.lookup(k) ?? "", ord: ords.lookup(k) ?? 0i64, title: titles.lookup(k) ?? "", snippet, score: scores.lookup(k) ?? 0.0, truncated })
+        let sid = sids.remove(k) ?? ""
+        let ord = ords.lookup(k) ?? 0i64
+        let title = titles.remove(k) ?? ""
+        let score = scores.lookup(k) ?? 0.0
+        hits.push(SearchHit { source_id: sid, ord, title, snippet, score, truncated })
     }
     hits.sort_by { a, b =>
         if a.score > b.score { .Less } else if a.score < b.score { .Greater }

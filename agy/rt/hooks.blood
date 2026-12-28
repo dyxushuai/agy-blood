@@ -60,9 +60,10 @@ pub fn handle_session_start(mut st: DaemonState, raw_stdin: str, env_parent: str
         let sha = workspace_head_sha(ws_dir)
         let kind = if st.cfg.repo_hubs { "snap_hubs" } else { "snap_basic" }
         let ckey = "$ws_dir|$sha|$kind"
-        if !sha.is_empty() && st.repo_snap_cache.lookup(ckey) is .Some(cs) {
+        let cached_snap: Option<str> = if !sha.is_empty() && st.repo_snap_cache.get_view(ckey) is .Some(cs) { .Some(cs.payload.clone()) } else { .None }
+        if cached_snap is .Some(cs_payload) {
             st.metrics.repo_hits += 1u64
-            snap = cs.payload
+            snap = cs_payload
             st.repo_snap_cache.insert(ckey, CachedRepoSnap { payload: snap.clone(), last_used_ms: ts })
         } else if !sha.is_empty() && (try { st.store.get_repo_cache(ws_dir, sha, kind)? }) is .Ok(.Some(c)) && !c.is_empty() {
             st.metrics.repo_hits += 1u64
@@ -340,10 +341,13 @@ pub fn handle_pre_invocation(mut st: DaemonState, raw_stdin: str, env_root: str,
         if !tx_path.is_empty() { kr.transcript_path = tx_path.clone() }
         st.keepalive_sessions.insert(direct_conv.clone(), kr)
     }
-    if !tx_path.is_empty() && st.transcript_cursors.lookup(direct_conv) is .Some(cur) && cur.doom.alerted_level > 0u64 {
-        let won = (try { st.store.cas_meta("doom_loop_alert:$direct_conv", std.text.show(cur.doom.alerted_level))? }) is .Ok(true)
+    let doom_info: Option<(u64, u64, u64)> = if !tx_path.is_empty() && st.transcript_cursors.get_view(direct_conv) is .Some(cur) && cur.doom.alerted_level > 0u64 {
+        .Some((cur.doom.alerted_level, cur.doom.edit_fail_cycles, cur.doom.consecutive_failures))
+    } else { .None }
+    if doom_info is .Some((alert_lvl, cycles, fails)) {
+        let won = (try { st.store.cas_meta("doom_loop_alert:$direct_conv", std.text.show(alert_lvl))? }) is .Ok(true)
         if won {
-            return agy_core.encode_pre_invocation_anchor("[agy-blood doom-loop] Repeated tool failures detected (cycles=${cur.doom.edit_fail_cycles}, fails=${cur.doom.consecutive_failures}). Re-check assumptions before retrying.")
+            return agy_core.encode_pre_invocation_anchor("[agy-blood doom-loop] Repeated tool failures detected (cycles=$cycles, fails=$fails). Re-check assumptions before retrying.")
         }
     }
     if !st.cfg.post_compact_auto_inject || tx_path.is_empty() { return "{}" }
