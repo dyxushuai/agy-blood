@@ -151,8 +151,22 @@ priv fn handle_mcp_post(mut st: DaemonState, surface: str, req: http.Request) ->
     encode_mcp_outbound(sid, outbound)
 }
 
+priv fn capture_ls_creds(mut st: DaemonState, p: std.json.DocNode, fallback_conv: str) {
+    let ls_addr = jstr(p, "lsAddr"); let csrf = jstr(p, "csrfToken").trim()
+    if ls_addr.is_empty() || agy_core.parse_loopback_addr(ls_addr) is .None || csrf.is_empty() { return }
+    st.ls_addr = ls_addr.clone(); st.csrf_token = csrf.clone()
+    let fb = fallback_conv.trim()
+    let conv = if !fb.is_empty() && fb != "default" { fb } else { jstr(p, "envConv").trim() }
+    if !conv.is_empty() && conv != "default" && agy_core.is_safe_conv_id(conv) {
+        let kr = match st.keepalive_sessions.lookup(conv) { .Some(k) => k, .None => KeepaliveRuntime { conv_id: conv.clone() } }
+        kr.ls_addr = ls_addr; kr.csrf_token = csrf
+        st.keepalive_sessions.insert(conv, kr)
+    }
+}
+
 priv fn rpc_cli_filter_record(mut st: DaemonState, p: std.json.DocNode, id_raw: str) -> http.Response needs { std.sys.Fs, std.sys.Clock } {
     let sid = jstr(p, "sessionId"); if sid.is_empty() { sid = "default" }
+    capture_ls_creds(mut st, p, sid)
     let wt = jstr(p, "worktree"); if wt.is_empty() { wt = "." }
     let rule = jstr(p, "rule"); let orig = jstr(p, "origCmd"); let content = jstr(p, "content")
     let ok = jbool(p, "ok", true)
@@ -189,17 +203,9 @@ priv fn handle_rpc_post(mut st: DaemonState, req: http.Request) -> http.Response
     if method == "hook.dispatch" {
         let ev = jstr(p, "event")
         if ev.is_empty() { return rpc_err(id_raw, -32602i64, "missing event") }
-        let ls_addr = jstr(p, "lsAddr"); let csrf = jstr(p, "csrfToken").trim()
-        if !ls_addr.is_empty() && agy_core.parse_loopback_addr(ls_addr) is .Some(_) && !csrf.is_empty() {
-            st.ls_addr = ls_addr.clone(); st.csrf_token = csrf.clone()
-            let env_conv = jstr(p, "envConv")
-            let conv = match parse_root(jstr(p, "raw")) { .Some(rd) => agy_core.resolve_direct_conv_id(rd.root(), env_conv), .None => env_conv.trim() }
-            if !conv.is_empty() && conv != "default" && agy_core.is_safe_conv_id(conv) {
-                let kr = match st.keepalive_sessions.lookup(conv) { .Some(k) => k, .None => KeepaliveRuntime { conv_id: conv.clone() } }
-                kr.ls_addr = ls_addr; kr.csrf_token = csrf
-                st.keepalive_sessions.insert(conv, kr)
-            }
-        }
+        let env_conv = jstr(p, "envConv")
+        let conv = match parse_root(jstr(p, "raw")) { .Some(rd) => agy_core.resolve_direct_conv_id(rd.root(), env_conv), .None => env_conv.trim() }
+        capture_ls_creds(mut st, p, conv)
         let out = st.dispatch_hook(ev, jstr(p, "raw"), jstr(p, "envRoot"), jstr(p, "envParent"), jstr(p, "envConv"), jstr(p, "envWs"), jstr(p, "envProto"), jstr(p, "selfBin"))
         let res = std.bytes.Bytes.new(); res.push_str("{\"output\":"); std.json.push_str(mut res, out); res.push_byte('}')
         return rpc_ok_raw(id_raw, res.into_str_lossy())
@@ -208,11 +214,14 @@ priv fn handle_rpc_post(mut st: DaemonState, req: http.Request) -> http.Response
     if method == "keepalive.set" {
         let .Some(en_n) = p.get("enabled") else { return rpc_err(id_raw, -32602i64, "missing enabled boolean") }
         let .Some(on) = en_n.as_bool() else { return rpc_err(id_raw, -32602i64, "enabled must be a boolean") }
-        if st.set_keepalive_override(jstr(p, "conversationId").trim(), on) is .Err(msg) { return rpc_err(id_raw, -32602i64, msg) }
+        let target_cid = jstr(p, "conversationId").trim()
+        capture_ls_creds(mut st, p, target_cid)
+        if st.set_keepalive_override(target_cid, on) is .Err(msg) { return rpc_err(id_raw, -32602i64, msg) }
         return rpc_ok_raw(id_raw, st.render_keepalive_json())
     }
     let cid = jstr(p, "conversationId").trim()
     if !agy_core.is_safe_conv_id(cid) { return rpc_err(id_raw, -32602i64, "valid conversationId required") }
+    capture_ls_creds(mut st, p, cid)
     match trigger_manual_warm(mut st, cid, now_ms()) {
         .Ok(_) => rpc_ok_raw(id_raw, st.render_keepalive_json()),
         .Err(m) => rpc_err(id_raw, -32000i64, m),

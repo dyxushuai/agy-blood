@@ -245,17 +245,28 @@ pub fn cmd_keepalive(args: [str], cfg: agy_core.Config, json_mode: bool, want_he
     if cid.starts_with("-") { std.sys.Stdio.eprintln("keepalive: unknown flag '$cid'"); return 2u8 }
     let fetch_cfg = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
     provide { http.DnsLookup, http.ClientFetch(fetch_cfg) } {
+        let ls_addr = (std.sys.Env.var("ANTIGRAVITY_LS_ADDRESS") ?? "").trim()
+        let csrf_tok = (std.sys.Env.var("ANTIGRAVITY_CSRF_TOKEN") ?? "").trim()
+        let env_conv = (std.sys.Env.var("ANTIGRAVITY_CONVERSATION_ID") ?? "").trim()
         let res = if action == "status" {
             agy_rt.daemon_rpc_call(cfg, "keepalive.status", "{}")
         } else if action == "enable" || action == "disable" {
             let on = action == "enable"
             let b = std.bytes.Bytes.new()
-            b.push_str("{\"enabled\":$on,\"conversationId\":"); std.json.push_str(mut b, cid); b.push_byte('}')
+            b.push_str("{\"enabled\":$on,\"conversationId\":"); std.json.push_str(mut b, cid)
+            if !ls_addr.is_empty() { b.push_str(",\"lsAddr\":"); std.json.push_str(mut b, ls_addr) }
+            if !csrf_tok.is_empty() { b.push_str(",\"csrfToken\":"); std.json.push_str(mut b, csrf_tok) }
+            if !env_conv.is_empty() { b.push_str(",\"envConv\":"); std.json.push_str(mut b, env_conv) }
+            b.push_byte('}')
             agy_rt.daemon_rpc_call(cfg, "keepalive.set", b.into_str_lossy())
         } else if action == "warm" {
             if cid.is_empty() { std.sys.Stdio.eprintln("keepalive warm: conversation ID is required"); return 2u8 }
             let b = std.bytes.Bytes.new()
-            b.push_str("{\"conversationId\":"); std.json.push_str(mut b, cid); b.push_byte('}')
+            b.push_str("{\"conversationId\":"); std.json.push_str(mut b, cid)
+            if !ls_addr.is_empty() { b.push_str(",\"lsAddr\":"); std.json.push_str(mut b, ls_addr) }
+            if !csrf_tok.is_empty() { b.push_str(",\"csrfToken\":"); std.json.push_str(mut b, csrf_tok) }
+            if !env_conv.is_empty() { b.push_str(",\"envConv\":"); std.json.push_str(mut b, env_conv) }
+            b.push_byte('}')
             agy_rt.daemon_rpc_call(cfg, "keepalive.warm", b.into_str_lossy())
         } else {
             std.sys.Stdio.eprintln("keepalive: unknown subcommand '$action' (expected status|enable|disable|warm)")
@@ -272,7 +283,7 @@ pub fn cmd_keepalive(args: [str], cfg: agy_core.Config, json_mode: bool, want_he
                     if r.get("sessions") is .Some(arr) && arr.is_array() {
                         for i in 0..arr.len() {
                             if arr.at(i) is .Some(s) && s.is_object() {
-                                let _ = try { std.sys.Stdio.write_out("- ${j_str(s, "convId")}: enabled=${j_bool(s, "enabled")}, pings=${j_u64(s, "pingsUsed")}, tokens=${j_u64(s, "contextTokens")}, last=${j_str(s, "lastResult")}\n")? }
+                                let _ = try { std.sys.Stdio.write_out("- ${j_str(s, "convId")}: enabled=${j_bool(s, "enabled")}, pings=${j_u64(s, "pingsUsed")}, tokens=${j_u64(s, "contextTokens")}, creds=${j_bool(s, "hasCreds")}, last=${j_str(s, "lastResult")}\n")? }
                             }
                         }
                     }

@@ -391,7 +391,7 @@ pub fn handle_stop(mut st: DaemonState, raw_stdin: str, env_conv: str) -> str ne
     STOP_ALLOW_JSON
 }
 
-pub fn run_cli_filter(args: [str], cfg: agy_core.Config) -> (str, str, u8) needs { std.sys.Process, http.Client } {
+pub fn run_cli_filter(args: [str], cfg: agy_core.Config) -> (str, str, u8) needs { std.sys.Env, std.sys.Process, http.Client } {
     let rule = ""; let cb = ""; let ob = ""; let sb = ""; let i = 0u64
     while i < args.len() {
         if i + 1u64 < args.len() && args[i] == "--rule" { rule = args[i + 1u64]; i += 2u64 }
@@ -422,12 +422,18 @@ pub fn run_cli_filter(args: [str], cfg: agy_core.Config) -> (str, str, u8) needs
     }
     let truncated = red_all.len() > agy_core.MAX_FILTER_BYTES; let src_id = ""
     let wt = match uw.cd_path { .Some(d) => d, .None => "." }
+    let ls_addr = (std.sys.Env.var("ANTIGRAVITY_LS_ADDRESS") ?? "").trim()
+    let csrf_tok = (std.sys.Env.var("ANTIGRAVITY_CSRF_TOKEN") ?? "").trim()
+    let env_conv = (std.sys.Env.var("ANTIGRAVITY_CONVERSATION_ID") ?? "").trim()
     let rec = std.bytes.Bytes.new()
     rec.push_str("{\"sessionId\":"); std.json.push_str(mut rec, sid)
     rec.push_str(",\"worktree\":"); std.json.push_str(mut rec, wt)
     rec.push_str(",\"rule\":"); std.json.push_str(mut rec, rule)
     rec.push_str(",\"origCmd\":"); std.json.push_str(mut rec, orig)
     rec.push_str(",\"content\":"); std.json.push_str(mut rec, if truncated { red_all.clone() } else { "" })
+    if !ls_addr.is_empty() { rec.push_str(",\"lsAddr\":"); std.json.push_str(mut rec, ls_addr) }
+    if !csrf_tok.is_empty() { rec.push_str(",\"csrfToken\":"); std.json.push_str(mut rec, csrf_tok) }
+    if !env_conv.is_empty() { rec.push_str(",\"envConv\":"); std.json.push_str(mut rec, env_conv) }
     rec.push_str(",\"ok\":${code_u8 == 0u8},\"exitCode\":$code_i,\"rawBytes\":${red_all.len()},\"returnedBytes\":${out_b.len() + err_b.len()},\"truncated\":$truncated}")
     if daemon_rpc_call(cfg, "cli_filter.record", rec.into_str_lossy()) is .Ok(rbody) {
         if (try { std.json.Doc.parse(rbody)? }) is .Ok(d) && d.root().get("sourceId") is .Some(n) && n.as_str() is .Some(s) {

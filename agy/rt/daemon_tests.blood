@@ -223,3 +223,36 @@ test "send_keepalive_ping rejects missing credentials and non-loopback addresses
         assert send_keepalive_ping("conv-test", "ping", "evil.com:443", "tok", "/tmp") is .Err("non-loopback ls_addr")
     }
 }
+
+test "keepalive skips missing creds without error and captures creds from RPC without leaking token" {
+    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        let td = std.r#test.TempDir.with_prefix("agy-daemon-ka-creds")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = td.path()
+        let db_path = std.path.join(root, "ka.db")
+        let st = DaemonState.open(agy_core.Config.default(), db_path, root, root)?
+        defer DaemonState.close(move st)
+
+        // Ensure missing creds skip cleanly without incrementing keepalive_errors
+        let wres = attempt_keepalive_with_env(mut st, "11111111-1111-1111-1111-111111111111", true, 1000i64, "", "")
+        assert wres is .Err("skipped:no_ls_credentials")
+        assert st.metrics.keepalive_errors == 0u64
+
+        // Capture creds via keepalive.set RPC and verify hasCreds:true with no token leak
+        let secret = "super-secret-csrf-token-xyz"
+        let resp_set = call_daemon_http(mut st, "POST", "/rpc", "", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"keepalive.set\",\"params\":{\"enabled\":true,\"conversationId\":\"11111111-1111-1111-1111-111111111111\",\"lsAddr\":\"127.0.0.1:41234\",\"csrfToken\":\"$secret\"}}")
+        let b_set = match resp_set.body { .Text(s) => s, _ => "" }
+        assert resp_set.status == 200u16
+        assert b_set.contains("\"hasCreds\":true")
+        assert !b_set.contains(secret)
+
+        // Capture creds via cli_filter.record RPC for a second conversation
+        let secret2 = "another-secret-csrf-999"
+        let resp_cf = call_daemon_http(mut st, "POST", "/rpc", "", "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"cli_filter.record\",\"params\":{\"sessionId\":\"22222222-2222-2222-2222-222222222222\",\"worktree\":\".\",\"rule\":\"test\",\"origCmd\":\"echo ok\",\"content\":\"\",\"ok\":true,\"exitCode\":0,\"rawBytes\":2,\"returnedBytes\":2,\"truncated\":false,\"lsAddr\":\"127.0.0.1:41235\",\"csrfToken\":\"$secret2\"}}")
+        assert resp_cf.status == 200u16
+        let ka_json = st.render_keepalive_json()
+        assert ka_json.contains("22222222-2222-2222-2222-222222222222")
+        assert ka_json.contains("\"hasCreds\":true")
+        assert !ka_json.contains(secret2)
+    }
+}
