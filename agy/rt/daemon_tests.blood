@@ -265,3 +265,31 @@ test "keepalive skips missing creds without error and captures creds from RPC wi
         assert !ka_json.contains(secret2)
     }
 }
+
+test "pre_invocation keeps synthetic keepalive turns silent and resets pings_used on user turns" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("agy-daemon-ka-silent")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = td.path()
+        let db_path = std.path.join(root, "kas.db")
+        let st = DaemonState.open(agy_core.Config.default(), db_path, root, root)?
+        defer DaemonState.close(move st)
+
+        let cid = "conv-ka-silent"
+        let kr = ensure_ka(mut st, cid)
+        kr.pings_used = 1u64
+        st.keepalive_sessions.insert(cid.clone(), kr)
+        st.transcript_cursors.insert(cid.clone(), TranscriptCursor {
+            conv_id: cid.clone(), path: "/tmp/tx.jsonl",
+            doom: agy_core.DoomLoopState { consecutive_failures: 3u64, edit_fail_cycles: 2u64, alerted_level: 2u64 },
+        })
+
+        let ka_raw = "{\"conversationId\":\"conv-ka-silent\",\"transcriptPath\":\"/tmp/tx.jsonl\",\"lastUserInput\":\"[agy-blood TTL Keepalive 1/1] Reply OK only\"}"
+        assert handle_pre_invocation(mut st, ka_raw, "", "", cid) == "{}"
+        assert st.keepalive_sessions.get_view(cid) is .Some(k1) && k1.pings_used == 1u64
+
+        let user_raw = "{\"conversationId\":\"conv-ka-silent\",\"transcriptPath\":\"/tmp/tx.jsonl\",\"lastUserInput\":\"continue work\"}"
+        let _ = handle_pre_invocation(mut st, user_raw, "", "", cid)
+        assert st.keepalive_sessions.get_view(cid) is .Some(k2) && k2.pings_used == 0u64
+    }
+}

@@ -335,12 +335,16 @@ pub fn handle_pre_invocation(mut st: DaemonState, raw_stdin: str, env_root: str,
     let session_id = agy_core.resolve_session_id(root, env_root, env_parent, env_conv)
     let direct_conv = agy_core.resolve_direct_conv_id(root, env_conv)
     let tx_path = agy_core.find_str_nested(root, "transcriptPath") ?? agy_core.find_str_nested(root, "transcript_path") ?? ""
+    let last_user_input = agy_core.find_str_nested(root, "lastUserInput") ?? agy_core.find_str_nested(root, "last_user_input") ?? ""
+    let is_ka_turn = agy_core.is_keepalive_prompt(last_user_input)
     if direct_conv != "default" {
         let kr = ensure_ka(mut st, direct_conv)
         kr.is_running = true; kr.pending_ack = false
+        if !is_ka_turn && !last_user_input.trim().is_empty() { kr.pings_used = 0u64 }
         if !tx_path.is_empty() { kr.transcript_path = tx_path.clone() }
         st.keepalive_sessions.insert(direct_conv.clone(), kr)
     }
+    if is_ka_turn { return "{}" }
     let doom_info: Option<(u64, u64, u64)> = if !tx_path.is_empty() && st.transcript_cursors.get_view(direct_conv) is .Some(cur) && cur.doom.alerted_level > 0u64 {
         .Some((cur.doom.alerted_level, cur.doom.edit_fail_cycles, cur.doom.consecutive_failures))
     } else { .None }

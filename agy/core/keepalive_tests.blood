@@ -15,11 +15,15 @@ test "model_profile and keepalive_guards" {
     assert evaluate_keepalive(KeepaliveInput { pending_ack: true, last_sent_ms: now_due - 5000i64, ..base.clone() }, cfg, now_due) is .Skip { reason: "pending_ack" }
     assert evaluate_keepalive(KeepaliveInput { last_sent_ms: now_due - 5000i64, ..base.clone() }, cfg, now_due) is .Skip { reason: "cooldown" }
     assert evaluate_keepalive(KeepaliveInput { enabled: false, ..base.clone() }, cfg, now_due) is .Skip { reason: "disabled" }
-    assert evaluate_keepalive(KeepaliveInput { pings_used: 3u64, ..base.clone() }, cfg, now_due) is .Skip { reason: "max_pings" }
+    assert cfg.keepalive_max_pings == 1u64
+    assert evaluate_keepalive(KeepaliveInput { pings_used: 1u64, ..base.clone() }, cfg, now_due) is .Skip { reason: "max_pings" }
     assert evaluate_keepalive(KeepaliveInput { last_context_tokens: 8000u64, ..base.clone() }, cfg, now_due) is .Skip { reason: "below_roi_tokens" }
     assert evaluate_keepalive(base.clone(), cfg, 1000i64 + 310_000i64) is .Skip { reason: "expired" }
     assert evaluate_keepalive(base.clone(), cfg, 1000i64 + 60_000i64) is .Skip { reason: "not_due" }
-    assert evaluate_keepalive(base.clone(), cfg, now_due) is .Fire { .. }
+    assert evaluate_keepalive(base.clone(), cfg, now_due) is .Fire { message: "[agy-blood TTL Keepalive 1/1] Reply OK only to keep the prompt cache warm. Do not call any tools or modify any files.", .. }
+    assert is_keepalive_prompt("[agy-blood TTL Keepalive 1/1] Reply OK only")
+    assert is_keepalive_prompt("[agy-dart TTL Keepalive Manual] Reply OK only")
+    assert !is_keepalive_prompt("hello")
     assert evaluate_keepalive(KeepaliveInput { enabled: false, manual: true, last_context_tokens: 0u64, ..base.clone() }, cfg, 1000i64) is .Fire { .. }
 }
 

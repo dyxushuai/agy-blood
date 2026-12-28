@@ -69,11 +69,17 @@ pub fn is_safe_conv_id(conv_id: str) -> bool {
     true
 }
 
-pub fn build_keepalive_message(manual: bool) -> str {
+pub fn is_keepalive_prompt(raw: str) -> bool {
+    let low = ascii_lower(raw.trim())
+    if low.is_empty() { return false }
+    low.contains("[agy-blood ttl keepalive") || low.contains("[agy-dart ttl keepalive") || low.contains("[agy-blood ttl保活") || low.contains("[agy-dart ttl保活")
+}
+
+pub fn build_keepalive_message(manual: bool, next_used: u64, max_pings: u64) -> str {
     if manual {
         "[agy-blood TTL Keepalive Manual] Reply OK only to keep the prompt cache warm. Do not call any tools or modify any files."
     } else {
-        "[agy-blood TTL Keepalive] Reply OK only to keep the prompt cache warm. Do not call any tools or modify any files."
+        "[agy-blood TTL Keepalive ${next_used}/${max_pings}] Reply OK only to keep the prompt cache warm. Do not call any tools or modify any files."
     }
 }
 
@@ -84,7 +90,7 @@ pub fn evaluate_keepalive(inp: KeepaliveInput, cfg: Config, now_ms: i64) -> Keep
     if !inp.manual && is_ineligible_stop_reason(inp.stop_reason) { return .Skip { reason: "ineligible_stop_reason" } }
     if inp.pending_ack && inp.last_sent_ms > 0i64 && (now_ms - inp.last_sent_ms) < 60000i64 { return .Skip { reason: "pending_ack" } }
     if inp.last_sent_ms > 0i64 && (now_ms - inp.last_sent_ms) < cfg.keepalive_cooldown_ms.to_i64() { return .Skip { reason: "cooldown" } }
-    if inp.manual { return .Fire { message: build_keepalive_message(true), remaining_sec: 0i64 } }
+    if inp.manual { return .Fire { message: build_keepalive_message(true, 0u64, cfg.keepalive_max_pings), remaining_sec: 0i64 } }
     if !inp.enabled { return .Skip { reason: "disabled" } }
     if cfg.keepalive_max_pings == 0u64 || inp.pings_used >= cfg.keepalive_max_pings { return .Skip { reason: "max_pings" } }
     let prof = resolve_model_profile(inp.model_id)
@@ -96,7 +102,7 @@ pub fn evaluate_keepalive(inp: KeepaliveInput, cfg: Config, now_ms: i64) -> Keep
     let rem = ttl.to_i64() - idle_sec
     if rem <= 0i64 { return .Skip { reason: "expired" } }
     if rem > cfg.keepalive_trigger_lead_sec.to_i64() { return .Skip { reason: "not_due" } }
-    .Fire { message: build_keepalive_message(false), remaining_sec: rem }
+    .Fire { message: build_keepalive_message(false, inp.pings_used + 1u64, cfg.keepalive_max_pings), remaining_sec: rem }
 }
 
 pub struct DoomLoopState {
