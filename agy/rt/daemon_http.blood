@@ -154,9 +154,8 @@ priv fn handle_mcp_post(mut st: DaemonState, surface: str, req: http.Request) ->
 priv fn capture_ls_creds(mut st: DaemonState, p: std.json.DocNode, fallback_conv: str) {
     let ls_addr = jstr(p, "lsAddr"); let csrf = jstr(p, "csrfToken").trim()
     if ls_addr.is_empty() || agy_core.parse_loopback_addr(ls_addr) is .None || csrf.is_empty() { return }
-    st.ls_addr = ls_addr.clone(); st.csrf_token = csrf.clone()
-    let fb = fallback_conv.trim()
-    let conv = if !fb.is_empty() && fb != "default" { fb } else { jstr(p, "envConv").trim() }
+    let env_conv = jstr(p, "envConv").trim()
+    let conv = if !env_conv.is_empty() && env_conv != "default" { env_conv } else { fallback_conv.trim() }
     if !conv.is_empty() && conv != "default" && agy_core.is_safe_conv_id(conv) {
         let kr = match st.keepalive_sessions.lookup(conv) { .Some(k) => k, .None => KeepaliveRuntime { conv_id: conv.clone() } }
         kr.ls_addr = ls_addr; kr.csrf_token = csrf

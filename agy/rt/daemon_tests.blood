@@ -234,7 +234,7 @@ test "keepalive skips missing creds without error and captures creds from RPC wi
         defer DaemonState.close(move st)
 
         // Ensure missing creds skip cleanly without incrementing keepalive_errors
-        let wres = attempt_keepalive_with_env(mut st, "11111111-1111-1111-1111-111111111111", true, 1000i64, "", "")
+        let wres = trigger_manual_warm(mut st, "11111111-1111-1111-1111-111111111111", 1000i64)
         assert wres is .Err("skipped:no_ls_credentials")
         assert st.metrics.keepalive_errors == 0u64
 
@@ -246,9 +246,18 @@ test "keepalive skips missing creds without error and captures creds from RPC wi
         assert b_set.contains("\"hasCreds\":true")
         assert !b_set.contains(secret)
 
+        // Ensure envConv binds caller's creds to caller and never leaks to target conversationId
+        let resp_other = call_daemon_http(mut st, "POST", "/rpc", "", "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"keepalive.set\",\"params\":{\"enabled\":true,\"conversationId\":\"33333333-3333-3333-3333-333333333333\",\"envConv\":\"11111111-1111-1111-1111-111111111111\",\"lsAddr\":\"127.0.0.1:41234\",\"csrfToken\":\"$secret\"}}")
+        assert resp_other.status == 200u16
+        assert trigger_manual_warm(mut st, "33333333-3333-3333-3333-333333333333", 2000i64) is .Err("skipped:no_ls_credentials")
+        assert st.metrics.keepalive_errors == 0u64
+        let ka_after_other = st.render_keepalive_json()
+        assert ka_after_other.contains("\"hasCreds\":false")
+        assert !ka_after_other.contains(secret)
+
         // Capture creds via cli_filter.record RPC for a second conversation
         let secret2 = "another-secret-csrf-999"
-        let resp_cf = call_daemon_http(mut st, "POST", "/rpc", "", "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"cli_filter.record\",\"params\":{\"sessionId\":\"22222222-2222-2222-2222-222222222222\",\"worktree\":\".\",\"rule\":\"test\",\"origCmd\":\"echo ok\",\"content\":\"\",\"ok\":true,\"exitCode\":0,\"rawBytes\":2,\"returnedBytes\":2,\"truncated\":false,\"lsAddr\":\"127.0.0.1:41235\",\"csrfToken\":\"$secret2\"}}")
+        let resp_cf = call_daemon_http(mut st, "POST", "/rpc", "", "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"cli_filter.record\",\"params\":{\"sessionId\":\"22222222-2222-2222-2222-222222222222\",\"worktree\":\".\",\"rule\":\"test\",\"origCmd\":\"echo ok\",\"content\":\"\",\"ok\":true,\"exitCode\":0,\"rawBytes\":2,\"returnedBytes\":2,\"truncated\":false,\"lsAddr\":\"127.0.0.1:41235\",\"csrfToken\":\"$secret2\"}}")
         assert resp_cf.status == 200u16
         let ka_json = st.render_keepalive_json()
         assert ka_json.contains("22222222-2222-2222-2222-222222222222")

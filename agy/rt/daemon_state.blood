@@ -49,7 +49,7 @@ pub linear struct DaemonState {
     pub mcp_sessions: Map<str, McpHttpSession>, pub deleted_mcp_sessions: Map<str, i64>,
     pub metrics: DaemonMetrics, pub last_telemetry_ms: i64 = 0i64, pub last_dir_scan_ms: i64 = 0i64,
     pub cached_brain_mtime_ns: i64 = 0i64, pub cached_log_dir_mtime_ns: i64 = 0i64,
-    pub cached_safety_logs: Vec<str>, pub cached_newest_tx: str = "", pub ls_addr: str = "", pub csrf_token: str = "",
+    pub cached_safety_logs: Vec<str>, pub cached_newest_tx: str = "",
     pub last_keepalive_sweep_ms: i64 = 0i64, pub next_session_seq: u64 = 1u64, pub next_job_id: u64 = 1u64,
     pub req_latencies_ms: Vec<u64>, pub lat_cursor: u64 = 0u64,
     pub cached_p95_ms: u64 = 0u64, pub lat_dirty: bool = false,
@@ -505,7 +505,7 @@ pub fn DaemonState.render_keepalive_json(st: DaemonState) -> str {
         if st.keepalive_sessions.get_view(k) is .Some(kr) {
             let en = st.effective_keepalive_enabled(k)
             let tok = match st.transcript_cursors.lookup(k) { .Some(c) => c.metrics.last_context_tokens, .None => 0u64 }
-            let has_creds = (!kr.ls_addr.is_empty() && !kr.csrf_token.is_empty()) || (!st.ls_addr.is_empty() && !st.csrf_token.is_empty())
+            let has_creds = !kr.ls_addr.is_empty() && !kr.csrf_token.is_empty()
             out.push_str("{\"convId\":"); std.json.push_str(mut out, kr.conv_id)
             out.push_str(",\"enabled\":$en,\"isSubagent\":${kr.is_subagent},\"isRunning\":${kr.is_running},\"pingsUsed\":${kr.pings_used},\"contextTokens\":$tok,\"idleAnchorMs\":${kr.idle_anchor_ms},\"hasCreds\":$has_creds,\"lastResult\":")
             std.json.push_str(mut out, kr.last_result); out.push_byte('}')

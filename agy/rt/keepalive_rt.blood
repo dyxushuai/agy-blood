@@ -146,14 +146,10 @@ pub fn send_keepalive_ping(conv_id: str, message: str, ls_addr: str, csrf_token:
 }
 
 priv fn attempt_keepalive(mut st: DaemonState, conv_id: str, manual: bool, ts: i64) -> Result<str, str> needs { std.sys.Fs, std.sys.Env, std.sys.Process, http.Client } {
-    attempt_keepalive_with_env(mut st, conv_id, manual, ts, std.sys.Env.var("ANTIGRAVITY_LS_ADDRESS") ?? "", std.sys.Env.var("ANTIGRAVITY_CSRF_TOKEN") ?? "")
-}
-
-pub fn attempt_keepalive_with_env(mut st: DaemonState, conv_id: str, manual: bool, ts: i64, ls_env: str, csrf_env: str) -> Result<str, str> needs { std.sys.Fs, std.sys.Env, std.sys.Process, http.Client } {
     if !agy_core.is_safe_conv_id(conv_id) { return .Err("invalid conversationId") }
     let kr = ensure_ka(mut st, conv_id)
-    let ls_addr = if !kr.ls_addr.is_empty() { kr.ls_addr.clone() } else if !ls_env.is_empty() { ls_env } else { st.ls_addr.clone() }
-    let csrf = if !kr.csrf_token.is_empty() { kr.csrf_token.clone() } else if !csrf_env.is_empty() { csrf_env } else { st.csrf_token.clone() }
+    let ls_addr = kr.ls_addr.clone()
+    let csrf = kr.csrf_token.clone()
     if !ls_addr.is_empty() && !csrf.is_empty() && probe_conversation_live(conv_id, ls_addr, csrf) is .Some((run, arch, sub)) {
         kr.is_running = run; kr.is_archived = arch; kr.is_subagent = kr.is_subagent || sub
     }
