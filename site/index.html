@@ -4,14 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>agy-blood | Native Daemon &amp; SIMD Search for Coding Agents</title>
-  <meta name="description" content="Native Blood MCP daemon for coding agents: 16-core SIMD search faster than ripgrep, context compression, edit locks, and TLA+ verified state machines.">
+  <meta name="description" content="Native Blood MCP daemon for coding agents: 16-core SIMD search faster than ripgrep, context compression, shared caches, and TLA+ verified state machines.">
   <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1">
   <link rel="canonical" href="https://dyxushuai.github.io/agy-blood/">
   <link rel="alternate" type="text/plain" title="LLMs Context Index" href="llms.txt">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="agy-blood">
   <meta property="og:title" content="agy-blood: One native daemon. Faster than ripgrep.">
-  <meta property="og:description" content="Single Blood binary for coding agents: Streamable HTTP MCP, 16-core SIMD search, context compression with FTS5/CJK recall, edit locks, and zero Node.js.">
+  <meta property="og:description" content="Single Blood binary for coding agents: Streamable HTTP MCP, 16-core SIMD search, context compression with FTS5/CJK recall, shared caches, and zero Node.js.">
   <meta property="og:url" content="https://dyxushuai.github.io/agy-blood/">
   <meta property="og:image" content="https://dyxushuai.github.io/agy-blood/og-image.png">
   <meta property="og:image:width" content="1280">
@@ -31,12 +31,12 @@
       {
         "@type": ["SoftwareApplication", "SoftwareSourceCode"],
         "name": "agy-blood",
-        "description": "Self-contained native Blood C/S MCP daemon and lifecycle-hook runtime for coding agents: Streamable HTTP MCP with 12 tools, built-in 16-core SIMD repo search, automatic context compression with SQLite WAL FTS5 and CJK trigram recall, cross-session edit locks, opt-in KV-cache TTL keepalive, zero Node.js, seeded property tests, and TLA+ models.",
+        "description": "Self-contained native Blood C/S MCP daemon and lifecycle-hook runtime for coding agents: Streamable HTTP MCP with 12 tools, built-in 16-core SIMD repo search, automatic context compression with SQLite WAL FTS5 and CJK hot_chunks recall, shared LRU caches, opt-in KV-cache TTL keepalive, zero Node.js, seeded property tests, and TLA+ models.",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "Linux, macOS",
-        "softwareVersion": "0.3.1",
-        "downloadUrl": "https://github.com/dyxushuai/agy-blood/releases/tag/v0.3.1",
-        "releaseNotes": "https://github.com/dyxushuai/agy-blood/releases/tag/v0.3.1",
+        "softwareVersion": "0.4.0",
+        "downloadUrl": "https://github.com/dyxushuai/agy-blood/releases/tag/v0.4.0",
+        "releaseNotes": "https://github.com/dyxushuai/agy-blood/releases/tag/v0.4.0",
         "programmingLanguage": "Blood",
         "license": "https://spdx.org/licenses/MIT.html",
         "codeRepository": "https://github.com/dyxushuai/agy-blood",
@@ -49,9 +49,9 @@
         "featureList": [
           "Single native Blood C/S daemon serving 12 Streamable HTTP MCP tools over /mcp/fast and /mcp/context with session rehydration",
           "Built-in multi-core SIMD batch_search with parallel cold walk and zero-allocation raw byte scanning",
-          "Read Guard, Read Dedup, cli_filter, run_checks overflow indexing, and ctx_execute backed by SQLite WAL FTS5 and CJK trigram RRF",
-          "Cross-session file edit locks, atomic apply_edits rollback, sensitive file guard, read-only git allowlist, and SSRF protection",
-          "Eight TLA+ state-machine specifications and 27 seeded property test suites"
+          "Read Guard, Read Dedup, cli_filter, run_checks overflow indexing, and ctx_execute backed by SQLite WAL FTS5 and hot_chunks CJK RRF",
+          "Single-writer serialization, atomic apply_edits rollback, sensitive file guard, read-only git allowlist, and SSRF protection",
+          "Seven TLA+ state-machine specifications and 26 seeded property test suites"
         ]
       },
       {
@@ -74,7 +74,7 @@
             "@type": "HowToStep",
             "position": 3,
             "name": "Run daemon and verify health",
-            "text": "Run agy-blood daemon install-service and agy-blood doctor to confirm /health, SQLite WAL state, and manifest integrity."
+            "text": "Run systemctl --user enable --now agy-blood.service (or agy-blood daemon start) and agy-blood doctor to confirm /health, SQLite WAL state, and manifest integrity."
           }
         ]
       },
@@ -86,7 +86,7 @@
             "name": "What makes agy-blood different from stdio MCP plugins?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "One persistent single-writer Blood daemon serves every concurrent agent session over Streamable HTTP MCP. It shares walk_lru, outline_lru, hot chunks, cross-session edit locks, and SQLite WAL across dozens of sessions with automatic rehydration after restarts."
+              "text": "One persistent single-writer Blood daemon serves every concurrent agent session over Streamable HTTP MCP. It shares walk_lru, outline_lru, hot chunks, and SQLite WAL across dozens of sessions with automatic rehydration after restarts."
             }
           },
           {
@@ -110,7 +110,7 @@
             "name": "How does overflow indexing prevent losing details?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "cli_filter, run_checks, and ctx_execute redact secrets first, return a compact summary with failure anchors, and spill full text into SQLite FTS5 plus CJK trigram indexes. The agent retrieves exact passages on demand with ctx_search."
+              "text": "cli_filter, run_checks, and ctx_execute redact secrets first, return a compact summary with failure anchors, and spill full text into SQLite FTS5 plus in-memory hot_chunks for CJK search. The agent retrieves exact passages on demand with ctx_search."
             }
           },
           {
@@ -1188,7 +1188,7 @@
                     <rect x="504" y="64" width="208" height="172" rx="10" fill="#1b151a" stroke="#e11d2a" stroke-width="1.5"></rect>
                     <text x="608" y="98" text-anchor="middle" fill="#f4f2ed" font-family="Space Grotesk, sans-serif" font-size="15" font-weight="700">Single-writer core</text>
                     <text x="608" y="124" text-anchor="middle" fill="#9ca4b2" font-family="JetBrains Mono, monospace" font-size="12">epoll keep-alive loop</text>
-                    <text x="608" y="148" text-anchor="middle" fill="#9ca4b2" font-family="JetBrains Mono, monospace" font-size="12">edit_locks + walk_lru</text>
+                    <text x="608" y="148" text-anchor="middle" fill="#9ca4b2" font-family="JetBrains Mono, monospace" font-size="12">walk_lru + keepalive</text>
                     <text x="608" y="172" text-anchor="middle" fill="#9ca4b2" font-family="JetBrains Mono, monospace" font-size="12">outline_lru + hot_chunks</text>
                     <text x="608" y="196" text-anchor="middle" fill="#9ca4b2" font-family="JetBrains Mono, monospace" font-size="12">SQLite WAL + FTS5/CJK</text>
                     <text x="608" y="218" text-anchor="middle" fill="#ff6670" font-family="JetBrains Mono, monospace" font-size="12">Zero lock contention</text>
@@ -1211,7 +1211,7 @@
                 </div>
                 <div class="arch-caption" id="arch-caption" role="status" aria-live="polite">
                   <span class="arch-cap-title" id="arch-cap-title">Single-writer core</span>
-                  <span class="arch-cap-body" id="arch-cap-body">Owns SQLite WAL, edit locks, LRU caches, and keepalive in one epoll loop with zero SQLITE_BUSY contention.</span>
+                  <span class="arch-cap-body" id="arch-cap-body">Owns SQLite WAL, shared LRU caches, hot_chunks, and keepalive in one epoll loop with zero SQLITE_BUSY contention.</span>
                 </div>
               </div>
             </div>
@@ -1255,7 +1255,7 @@
               </svg>
               <div>
                 <h3>Automatic context compression with instant recall</h3>
-                <p>Read Guard intercepts oversized blind reads and attaches symbol outlines. <code>cli_filter</code>, <code>run_checks</code>, and <code>ctx_execute</code> compress verbose logs, redact secrets, and spill full text into SQLite FTS5 plus CJK trigram indexes for targeted <code>ctx_search</code> recall.</p>
+                <p>Read Guard intercepts oversized blind reads and attaches symbol outlines. <code>cli_filter</code>, <code>run_checks</code>, and <code>ctx_execute</code> compress verbose logs, redact secrets, and spill full text into SQLite FTS5 plus in-memory <code>hot_chunks</code> for targeted <code>ctx_search</code> recall.</p>
               </div>
             </article>
             <article class="pillar-item">
@@ -1265,7 +1265,7 @@
               </svg>
               <div>
                 <h3>Safe concurrent edits and defense in depth</h3>
-                <p>Cross-session edit locks prevent parallel subagents from corrupting the same file, paired with atomic <code>apply_edits</code> rollback, sensitive file guards, a read-only git allowlist, stripped execution environments, and SSRF filtering.</p>
+                <p>Single-writer serialization keeps parallel subagents isolated, paired with atomic <code>apply_edits</code> rollback, sensitive file guards, a read-only git allowlist, stripped execution environments, and SSRF filtering.</p>
               </div>
             </article>
             <article class="pillar-item">
@@ -1275,7 +1275,7 @@
               </svg>
               <div>
                 <h3>Verified with TLA+ models and seeded property tests</h3>
-                <p>Read guards, compaction anchors, staged atomic installs, and cache coherence are checked against eight TLA+ specifications and 27 seeded property suites, with zero unwrap calls and zero unsafe blocks in production code.</p>
+                <p>Read guards, compaction anchors, staged atomic installs, and cache coherence are checked against seven TLA+ specifications and 26 seeded property suites, with zero unwrap calls and zero unsafe blocks in production code.</p>
               </div>
             </article>
           </div>
@@ -1346,7 +1346,7 @@
         <div class="faq-list">
           <details open>
             <summary>What makes agy-blood different from stdio MCP plugins?</summary>
-            <div class="faq-body">One persistent single-writer Blood daemon serves every concurrent agent session over Streamable HTTP MCP. It shares <code>walk_lru</code>, <code>outline_lru</code>, hot chunks, cross-session edit locks, and SQLite WAL across dozens of sessions with automatic rehydration after restarts.</div>
+            <div class="faq-body">One persistent single-writer Blood daemon serves every concurrent agent session over Streamable HTTP MCP. It shares <code>walk_lru</code>, <code>outline_lru</code>, hot chunks, and SQLite WAL across dozens of sessions with automatic rehydration after restarts.</div>
           </details>
           <details>
             <summary>How can batch_search over HTTP MCP be faster than ripgrep?</summary>
@@ -1358,7 +1358,7 @@
           </details>
           <details>
             <summary>How does overflow indexing prevent losing details?</summary>
-            <div class="faq-body"><code>cli_filter</code>, <code>run_checks</code>, and <code>ctx_execute</code> redact secrets first, return a compact summary with failure anchors, and spill full text into SQLite FTS5 plus CJK trigram indexes. The agent retrieves exact passages on demand with <code>ctx_search</code>.</div>
+            <div class="faq-body"><code>cli_filter</code>, <code>run_checks</code>, and <code>ctx_execute</code> redact secrets first, return a compact summary with failure anchors, and spill full text into SQLite FTS5 plus in-memory <code>hot_chunks</code> for CJK search. The agent retrieves exact passages on demand with <code>ctx_search</code>.</div>
           </details>
           <details>
             <summary>Does agy-blood require Node.js or custom C FFI?</summary>
@@ -1445,7 +1445,7 @@
       var ARCH_INFO = {
         clients: ["Agent clients & hooks", "Antigravity, Claude Code, Codex CLI, and Pi share one local daemon instead of launching duplicate stdio runtimes."],
         http: ["Streamable HTTP & /rpc", "Serves 12 MCP tools across /mcp/fast and /mcp/context with session rehydration, plus 5 lifecycle hooks over POST /rpc."],
-        core: ["Single-writer core", "Owns SQLite WAL, edit locks, LRU caches, and keepalive in one epoll loop with zero SQLITE_BUSY contention."],
+        core: ["Single-writer core", "Owns SQLite WAL, shared LRU caches, hot_chunks, and keepalive in one epoll loop with zero SQLITE_BUSY contention."],
         simd: ["slow_worker SIMD pool", "Runs parallel batch_search with per-worker reusable byte buffers, raw AVX2 fast_lit/fast_icase prefilters, and 16-core cold walks."],
         subproc: ["Async subprocess pool", "Executes run_checks, ctx_execute, and apply_edits verify off the main loop, redacts secrets, and indexes overflow into FTS5."]
       };
@@ -1539,7 +1539,7 @@
           ].join("\n")
         },
         claude: {
-          note: "Point ~/.claude.json at the shared local Streamable HTTP daemon so Claude Code shares caches and edit locks with other agents.",
+          note: "Point ~/.claude.json at the shared local Streamable HTTP daemon so Claude Code shares LRU and hot_chunks caches with other agents.",
           code: [
             "{",
             "  \"mcpServers\": {",
@@ -1582,7 +1582,7 @@
         systemd: {
           note: "Run agy-blood as a persistent user service with automatic restart and instant health checks.",
           code: [
-            "agy-blood daemon install-service",
+            "systemctl --user enable --now agy-blood.service",
             "systemctl --user status agy-blood",
             "curl -s http://127.0.0.1:47891/health",
             "agy-blood doctor"

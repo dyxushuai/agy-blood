@@ -1,7 +1,7 @@
 namespace agy_cli
 
 priv fn print_root_help() needs { std.sys.Stdio } {
-    let _ = try { std.sys.Stdio.write_out("agy-blood ${agy_core.VERSION}\nUsage: agy-blood <command> [args] [global flags]\nCommands: daemon <serve|start|stop|restart|status> | keepalive <status|enable|disable|warm> | hook <event> | cli-filter | audit <cache|safety> | install | doctor | uninstall\nGlobal flags: --host H  --port P  --url http://H:P  --token T  --json  -h|--help  --version\n")? }
+    let _ = try { std.sys.Stdio.write_out("agy-blood ${agy_core.VERSION}\nUsage: agy-blood <command> [args] [global flags]\nCommands: daemon <serve|start|stop|restart|status> | keepalive <status|enable|disable|warm|register> | hook <event> | cli-filter | audit <cache|safety> | install | doctor | uninstall\nGlobal flags: --host H  --port P  --url http://H:P  --token T  --json  -h|--help  --version\n")? }
 }
 
 pub fn main() -> u8 fails { std.sys.IoError } {
@@ -145,5 +145,5 @@ priv fn load_runtime_config(home: str) -> agy_core.Config needs { std.sys.Fs, st
 }
 
 test "agy_cli smoke" {
-    assert agy_core.VERSION == "0.3.1"
+    assert agy_core.VERSION == "0.4.0"
 }

@@ -36,6 +36,14 @@ def run_cmd(cmd, *, input_text=None, cwd=None, env=None, timeout=60):
     return p, dt_ms
 
 
+def _binary_version(bin_path):
+    p, _ = run_cmd([bin_path, "--version"])
+    assert p.returncode == 0, f"--version failed rc={p.returncode}: {p.stdout} {p.stderr}"
+    m = re.fullmatch(r"agy-blood\s+(\S+)", p.stdout.strip())
+    assert m, f"unexpected --version output: {p.stdout!r}"
+    return m.group(1)
+
+
 def find_free_port():
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
@@ -173,10 +181,11 @@ def suite_a(plugin_dir, agy_bin):
     assert val.get("findings") == [], f"plugin validate findings: {val}"
     assert val.get("components", {}).get("mcpServers") == 2, f"unexpected mcpServers count: {val}"
 
+    expected_ver = _binary_version(bin_path)
     p, _ = run_cmd([bin_path, "daemon", "status", "--json"])
     assert p.returncode == 0, f"daemon status rc={p.returncode}: {p.stdout} {p.stderr}"
     ds = json.loads(p.stdout)
-    assert ds.get("running") is True and ds.get("health", {}).get("version") == "0.3.1", f"unexpected daemon status: {ds}"
+    assert ds.get("running") is True and ds.get("health", {}).get("version") == expected_ver, f"unexpected daemon status: {ds}"
 
     p, _ = run_cmd([bin_path, "doctor", "--target", plugin_dir])
     assert p.returncode == 0, f"doctor rc={p.returncode}: {p.stdout} {p.stderr}"
@@ -195,7 +204,7 @@ def suite_a(plugin_dir, agy_bin):
     ]
     hits = [b for b in banned if b in skill]
     assert not hits, f"stale Node references in SKILL.md: {hits}"
-    print("[PASS] Suite A: plugin validate (findings=[]), daemon v0.3.1 running, doctor (daemon+DB), SKILL.md hygiene")
+    print(f"[PASS] Suite A: plugin validate (findings=[]), daemon v{expected_ver} running, doctor (daemon+DB), SKILL.md hygiene")
 
 
 def suite_b(plugin_dir, transcript_path):
@@ -611,8 +620,9 @@ def suite_e(plugin_dir):
             assert ps.returncode == 0 and json.loads(ps.stdout).get("ok") is True, f"daemon start failed: rc={ps.returncode} out={ps.stdout} err={ps.stderr}"
             pst, _ = run_cmd([bin_path, "daemon", "status", "--port", str(lc_port), "--json"], env=lc_env)
             assert pst.returncode == 0, f"daemon status failed: {pst.stdout} {pst.stderr}"
+            expected_ver = _binary_version(bin_path)
             st_obj = json.loads(pst.stdout)
-            assert st_obj.get("running") is True and st_obj.get("health", {}).get("version") == "0.3.1", f"unexpected status: {st_obj}"
+            assert st_obj.get("running") is True and st_obj.get("health", {}).get("version") == expected_ver, f"unexpected status: {st_obj}"
             ps2, _ = run_cmd([bin_path, "daemon", "start", "--port", str(lc_port), "--json"], env=lc_env)
             assert ps2.returncode == 0 and json.loads(ps2.stdout).get("alreadyRunning") is True, f"second daemon start failed: {ps2.stdout}"
             pke1, _ = run_cmd([bin_path, "keepalive", "enable", "--port", str(lc_port)], env=lc_env)

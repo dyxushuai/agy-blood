@@ -4,7 +4,7 @@ This page compares `agy-blood` with the Node.js `agy-dart` v1.22.13 runtime and 
 
 ## Side-by-side comparison
 
-| Dimension | `agy-blood` (`0.3.1`) | Node `agy-dart` v1.22.13 | Antigravity without plugin |
+| Dimension | `agy-blood` (`0.4.0`) | Node `agy-dart` v1.22.13 | Antigravity without plugin |
 | --- | --- | --- | --- |
 | Runtime dependency | None (single `9.7 MiB` binary) | Node.js runtime | None |
 | Custom C FFI | None (`pkg/diff` allowlisted callbacks only) | Native C `node:sqlite` binding | Not applicable |
@@ -13,8 +13,8 @@ This page compares `agy-blood` with the Node.js `agy-dart` v1.22.13 runtime and 
 | Multi-doc CJK search (`路由`) | `1.75 ms` (`1.66x` faster) | `2.91 ms` | No indexed search |
 | `ctx_index` (`~89 KiB`, unique) | `11.88 ms` (`0.52x`) | `6.22 ms` | No indexed storage |
 | Default database | `~/.agy-blood/context.db` | `~/.agy-dart/context.db` | None |
-| Formal verification | `4` TLA+ specs (`EXIT=0`), `5` mutants (`EXIT=12`) | None | Not applicable |
-| Property testing | `16` suites x `64` seeds (`1,024` cases) | Node unit tests | Not applicable |
+| Formal verification | `7` TLA+ specs (`EXIT=0`), `8` mutants (`EXIT=12`) | None | Not applicable |
+| Property testing | `26` suites x `64` seeds (`1,664` cases) | Node unit tests | Not applicable |
 | Extra features | Single-process C/S daemon, opt-in keepalive; no GUI | Sidecar UI, Dynamic Island, Watchdog, Memory Bank | None |
 
 ## Measured performance (`8f0c8b3`, interleaved A/B)
@@ -44,7 +44,7 @@ Historical baseline: `agy-blood` `0.3.0` moved hooks to `POST /rpc` on the persi
 | `ctx_search` exact (multi-doc DB) | 15 | `3.32 ms` (`2.60-4.07`, p95 `3.90`) | `1.37 ms` (`1.00-2.78`, p95 `2.35`) | `0.41x` |
 | `ctx_search` CJK `路由` (multi-doc DB) | 15 | `1.75 ms` (`1.40-2.06`, p95 `1.96`) | `2.91 ms` (`2.39-3.50`, p95 `3.41`) | `1.66x` |
 
-Compared to `aee9e07` Blood, `batch_search text` improved `11.5x` (`7.95 -> 0.69 ms`) and `ctx_index` improved `2.91x` (`34.62 -> 11.88 ms`). The remaining gap vs C `node:sqlite` comes from maintaining pure-Blood `chunk_trigrams` (because `pkg/bsqlite` lacks `tokenize='trigram'`) and running Pass 2 trigram scans when Pass 1 FTS5 returns fewer than `limit` exact hits.
+Compared to `aee9e07` Blood, `batch_search text` improved `11.5x` (`7.95 -> 0.69 ms`) and `ctx_index` improved `2.91x` (`34.62 -> 11.88 ms`). The `8f0c8b3` baseline predates schema `blood-2`, which dropped `chunk_trigrams` in favor of an in-memory `hot_chunks` cache and scoped `chunk_bodies` fallback scan.
 
 ## When not to use agy-blood
 

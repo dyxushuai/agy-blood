@@ -161,7 +161,7 @@ pub fn cmd_uninstall(target: str, restore_backup: str) -> u8 needs { std.sys.Fs,
 }
 
 pub fn render_plugin_json() -> str {
-    r#"{"$schema":"https://antigravity.google/schemas/v1/plugin.json","name":"agy-blood","displayName":"agy-blood","version":"0.3.1","description":"Pure C/S native Blood daemon for Google Antigravity: Streamable HTTP MCP, global caches & edit locks, async FTS5 + trigram indexing, live KV-cache telemetry & opt-in keepalive.","license":"MIT","keywords":["antigravity","prompt-caching","kv-cache","mcp","streamable-http","fts5","blood"],"logo":"assets/logo.svg","suggestedPrompts":["Search symbols across the codebase, outline large files, and apply multi-file edits with inline verification","Analyze a large build or server log locally and summarize only the root causes","Show agy-blood daemon health, context savings report, and keepalive status"]}"#
+    "{\"$$schema\":\"https://antigravity.google/schemas/v1/plugin.json\",\"name\":\"agy-blood\",\"displayName\":\"agy-blood\",\"version\":\"${agy_core.VERSION}\",\"description\":\"Pure C/S native Blood daemon for Google Antigravity: Streamable HTTP MCP, shared LRU & hot_chunks caches, SQLite WAL FTS5 search, live KV-cache telemetry & opt-in keepalive.\",\"license\":\"MIT\",\"keywords\":[\"antigravity\",\"prompt-caching\",\"kv-cache\",\"mcp\",\"streamable-http\",\"fts5\",\"blood\"],\"logo\":\"assets/logo.svg\",\"suggestedPrompts\":[\"Search symbols across the codebase, outline large files, and apply multi-file edits with inline verification\",\"Analyze a large build or server log locally and summarize only the root causes\",\"Show agy-blood daemon health, context savings report, and keepalive status\"]}"
 }
 
 pub fn render_mcp_config_json(tool_loading: str, daemon_url: str) -> str {

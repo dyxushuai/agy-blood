@@ -61,6 +61,7 @@ agy plugin validate ~/.gemini/config/plugins/agy-blood --strict --json
 ~/.gemini/config/plugins/agy-blood/bin/agy-blood keepalive enable <conv-id>
 ~/.gemini/config/plugins/agy-blood/bin/agy-blood keepalive disable <conv-id>
 ~/.gemini/config/plugins/agy-blood/bin/agy-blood keepalive warm <conv-id>
+~/.gemini/config/plugins/agy-blood/bin/agy-blood keepalive register <conv-id>
 ```
 
 	`daemon start` detaches via `setsid` (falling back to `nohup` if unavailable) and logs to `~/.agy-blood/daemon.log`. `daemon stop` is idempotent. Non-loopback `--host` binds require `--token` or `AGY_BLOOD_DAEMON_TOKEN`.

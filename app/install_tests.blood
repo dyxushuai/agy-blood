@@ -3,6 +3,7 @@ namespace agy_cli
 test "manifests parse as valid JSON and hooks escape quotes" {
     let p_doc = std.json.Doc.parse(render_plugin_json())?
     assert p_doc.root().get("name") is .Some(n) && n.as_str() == .Some("agy-blood")
+    assert p_doc.root().get("version") is .Some(v) && v.as_str() == .Some(agy_core.VERSION)
 
     let m_doc = std.json.Doc.parse(render_mcp_config_json("fast-eager", "http://127.0.0.1:47891"))?
     let .Some(servers) = m_doc.root().get("mcpServers") else { assert false; return }

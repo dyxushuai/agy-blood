@@ -44,3 +44,13 @@ python3 scripts/build_llms_txt.py --check
 2. Make the smallest change that solves the issue and add a regression or seeded property test that fails on the old behavior.
 3. Run the local check sequence above and confirm every command exits `0`.
 4. Describe why the change is needed, how it works, and which commands you ran in the pull request body.
+
+## Release checklist
+
+1. Bump the version and date across all manifests, docs, metadata, and generated `llms*.txt` files:
+   `python3 scripts/release.py --bump X.Y.Z`
+2. Run all local verification checks (`check-gates.sh`, 64-seed property tests, `--release --lto full` build, `stress-test.py`, `dogfood-e2e.py --suite c` and `--suite e`, `everystate` specs and mutants, `scripts/release.py --check --tag vX.Y.Z`, `scripts/test_verify_content.py`, and `ruff`).
+3. Commit and push to `main`, then verify both `CI` and `Pages` workflows succeed.
+4. Create and push an annotated tag: `git tag -a vX.Y.Z -m "Release vX.Y.Z" && git push origin vX.Y.Z`.
+5. Wait for the `Release` workflow to publish `agy-blood-vX.Y.Z-linux-x86_64.tar.gz`, `agy-blood-vX.Y.Z-macos-arm64.tar.gz`, and `SHA256SUMS.txt`.
+6. Upgrade the local binary, plugin directory (with backup), and daemon service, then verify `agy-blood doctor`, `agy plugin validate --strict`, and `dogfood-e2e.py --suite a`.

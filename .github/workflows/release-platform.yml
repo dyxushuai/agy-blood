@@ -67,8 +67,10 @@ jobs:
       - name: Run seeded property tests (64 seeds)
         run: blood test -k 'seeded' --seeds 0:64
 
-      - name: Validate LLMEO and SEO artifacts
-        run: python3 scripts/build_llms_txt.py --check
+      - name: Validate release metadata, LLMEO, and SEO artifacts
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: python3 scripts/release.py --check --tag "${RELEASE_TAG}"
 
       - name: Build Linux binary (LTO full)
         if: runner.os == 'Linux'
@@ -93,12 +95,12 @@ jobs:
       - name: Run 8x5 concurrent SQLite WAL stress test
         run: python3 scripts/stress-test.py
 
-      - name: Run portable E2E Suite C on staged plugin install
+      - name: Run portable E2E Suites C and E on staged plugin install
         run: |
           TMP_ROOT="$(mktemp -d)"
           trap 'rm -rf "$TMP_ROOT"' EXIT
           ./target/agy-blood install --target "$TMP_ROOT/plugin" --repo-root "$PWD"
-          python3 scripts/dogfood-e2e.py --plugin-dir "$TMP_ROOT/plugin" --suite c
+          python3 scripts/dogfood-e2e.py --plugin-dir "$TMP_ROOT/plugin" --suite c && python3 scripts/dogfood-e2e.py --plugin-dir "$TMP_ROOT/plugin" --suite e
 
       - name: Package archive and smoke-test tarball
         env:
@@ -121,8 +123,12 @@ jobs:
           SMOKE="$(mktemp -d)"
           trap 'rm -rf "$SMOKE"' EXIT
           tar -xzf "dist/${TARBALL}" -C "$SMOKE"
-          "$SMOKE/agy-blood" --version
+          EXPECTED_VER="${RELEASE_TAG#v}"
+          VER_OUT="$("$SMOKE/agy-blood" --version)"
+          echo "${VER_OUT}"
+          test "${VER_OUT}" = "agy-blood ${EXPECTED_VER}"
           "$SMOKE/agy-blood" install --target "$SMOKE/plugin" --repo-root "$SMOKE"
+          python3 -c 'import json, sys; v = json.load(open(sys.argv[1], encoding="utf-8"))["version"]; assert v == sys.argv[2], f"plugin.json version {v!r} != {sys.argv[2]!r}"' "$SMOKE/plugin/plugin.json" "${EXPECTED_VER}"
           "$SMOKE/plugin/bin/agy-blood" doctor --target "$SMOKE/plugin"
 
       - name: Upload platform tarball artifact

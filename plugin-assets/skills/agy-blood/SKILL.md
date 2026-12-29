@@ -26,13 +26,13 @@ Read guard: 45 KiB source, 128 KiB patches, 16 KB noisy/minified (soft mode: 1 r
 
 ## Indexed retrieval and recovery
 
-Index docs/dirs/URLs via `ctx_index({path|url|content, glob?, maxFiles?, label})`; query via `ctx_search({queries, sourceId, scope, limit, offset})` (FTS5 + Okapi BM25 + trigram + 2-char CJK RRF); expand full/adjacent chunks via `ctx_search({sourceId, ord, contextChunks, byteOffset})`. Batch commands: `ctx_batch({commands, queries})`. After compaction use the anchor first. Call `ctx_resume` only for missing checkpoint data or search handles (`sessionId` on shared hosts).
+Index docs/dirs/URLs via `ctx_index({path|url|content, glob?, maxFiles?, label})`; query via `ctx_search({queries, sourceId, scope, limit, offset})` (FTS5 + Okapi BM25 + `hot_chunks` + 2-char CJK RRF); expand full/adjacent chunks via `ctx_search({sourceId, ord, contextChunks, byteOffset})`. Batch commands: `ctx_batch({commands, queries})`. After compaction use the anchor first. Call `ctx_resume` only for missing checkpoint data or search handles (`sessionId` on shared hosts).
 
 ## Diagnostics & Config
 
 - Health check: `~/.gemini/config/plugins/agy-blood/bin/agy-blood doctor` (verifies binary, all 3 manifests, live daemon health, DB `integrity_check`, and WAL size).
 - Daemon control: `agy-blood daemon status|restart|stop|start` (manages the single-process Streamable HTTP MCP + `/rpc` daemon on `127.0.0.1:47891`).
-- Keepalive control: `agy-blood keepalive status|enable|disable|warm [conv-id]` (opt-in KV-cache TTL keepalive).
+- Keepalive control: `agy-blood keepalive status|enable|disable|warm|register [conv-id]` (opt-in KV-cache TTL keepalive).
 - KV-cache & safety audits: `agy-blood audit cache [transcript.jsonl]` and `agy-blood audit safety` (auto-discovers recent `~/.gemini/antigravity-cli/log/cli-*.log` tails).
 - In-session diagnostics: `ctx_doctor`, `ctx_stats` (`reset: true` purges session), `ctx_purge({scope: "stale", olderThanDays: 14, vacuum: true})`.
 - Config lookup (when `AGY_BLOOD_CONFIG_PATH` is unset): `~/.agy-blood/config.json`. DB defaults to `~/.agy-blood/context.db`. Env vars (`AGY_BLOOD_*`) override file settings.

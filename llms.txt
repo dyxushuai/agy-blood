@@ -1,16 +1,16 @@
 # agy-blood
 
-> Self-contained native Blood (`0.0.25`) C/S MCP daemon, lifecycle-hook runtime, and audit CLI for Google Antigravity, Claude Code, Codex CLI, and Pi. Compiles to one multicall binary with `12` Streamable HTTP MCP tools (`4` fast on `/mcp/fast` and `8` context on `/mcp/context`), `5` lifecycle hooks over JSON-RPC `/rpc` plus `cli-filter`, global LRU caches, cross-session edit locks, async trigram indexing, opt-in KV-cache TTL keepalive, SQLite WAL storage with FTS5 and CJK trigram search, zero Node.js runtime dependency, and zero custom C FFI.
+> Self-contained native Blood (`0.0.25`) C/S MCP daemon, lifecycle-hook runtime, and audit CLI for Google Antigravity, Claude Code, Codex CLI, and Pi. Compiles to one multicall binary with `12` Streamable HTTP MCP tools (`4` fast on `/mcp/fast` and `8` context on `/mcp/context`), `5` lifecycle hooks over JSON-RPC `/rpc` plus `cli-filter`, shared LRU and `hot_chunks` caches, opt-in KV-cache TTL keepalive, SQLite WAL storage (schema `blood-2`) with FTS5 and CJK substring search, zero Node.js runtime dependency, and zero custom C FFI.
 
 Base URL: https://raw.githubusercontent.com/dyxushuai/agy-blood/main/
 
 ## Key facts for agents
 
-- Architecture (`0.3.1`): pure C/S single-writer daemon (`GET /health`, Streamable HTTP `/mcp/fast` and `/mcp/context`, internal JSON-RPC 2.0 `POST /rpc`) across 3 acyclic packages (`agy.core` with `caps: []`, `agy.rt` with zero `provide {`, and `app` as the sole production host capability provider). Prebuilt release binaries cover Linux `x86_64` and macOS `arm64` (Apple Silicon).
+- Architecture (`0.4.0`): pure C/S single-writer daemon (`GET /health`, Streamable HTTP `/mcp/fast` and `/mcp/context`, internal JSON-RPC 2.0 `POST /rpc`) across 3 acyclic packages (`agy.core` with `caps: []`, `agy.rt` with zero `provide {`, and `app` as the sole production host capability provider). Prebuilt release binaries cover Linux `x86_64` and macOS `arm64` (Apple Silicon).
 - Self-contained state: database (`~/.agy-blood/context.db`, `PRAGMA wal_autocheckpoint = 200`), config (`~/.agy-blood/config.json`), and backups (`~/.agy-blood/backups/`) all live under `~/.agy-blood/`.
 - Config lookup: reads `AGY_BLOOD_CONFIG_PATH` when set, otherwise `~/.agy-blood/config.json`. Non-loopback daemon binds fail closed without `--token` / `AGY_BLOOD_DAEMON_TOKEN`.
 - Benchmarks (measured on `8f0c8b3`, `9.6 MiB`, Linux x86-64, `nproc=16`, load avg `11.62`, vs Node `v26.15.1` `agy-dart` v1.22.13): cold hooks `1.20` to `1.25 ms` (`26.22x` to `56.63x`, Linux `fork+execve` floor), steady repo `batch_search text` `0.69 ms` (`21.13x`), CJK `ctx_search` `1.75 ms` (`1.66x`), `ctx_index` ~89 KiB `11.88 ms` (`0.52x` vs C `node:sqlite`).
-- Verification: `29/29` unit tests via `scripts/check-gates.sh`, `16` seeded property suites x `64` seeds (`1,024` cases), `4` TLA+ specs (`EXIT=0`) and `5` negative-control mutants (`EXIT=12`) via `everystate 0.4.13`, `8x5` WAL stress test, and `scripts/dogfood-e2e.py` (including headless `agy 1.6.4` sessions).
+- Verification: `scripts/check-gates.sh`, `26` seeded property suites x `64` seeds (`1,664` cases), `7` TLA+ specs (`EXIT=0`) and `8` negative-control mutants (`EXIT=12`) via `everystate 0.4.13`, `8x5` WAL stress test, and `scripts/dogfood-e2e.py` (including headless `agy 1.6.4` sessions).
 - Out of scope: Sidecar web dashboard GUI, macOS and Windows Dynamic Island popouts, Stall Watchdog, and Memory Bank distillation.
 
 ## Start here
@@ -20,7 +20,7 @@ Base URL: https://raw.githubusercontent.com/dyxushuai/agy-blood/main/
 
 ## Architecture and comparisons
 
-- [Architecture and design](docs/architecture.md): 3-package DAG, pure-Blood BM25 + batched trigram indexing, SIMD workspace search, formal invariants, and Antigravity `1.6.4` dogfood details.
+- [Architecture and design](docs/architecture.md): 3-package DAG, pure-Blood BM25 + in-memory `hot_chunks` search, SIMD workspace search, formal invariants, and Antigravity `1.6.4` dogfood details.
 - [How agy-blood compares](docs/comparison.md): Objective side-by-side comparison against Node `agy-dart` v1.22.13 and raw Antigravity, full benchmark tables, and when not to use `agy-blood`.
 
 ## Reference and operations

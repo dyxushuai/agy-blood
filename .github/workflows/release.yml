@@ -47,6 +47,59 @@ jobs:
           esac
           echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
 
+  verify-metadata:
+    needs: resolve
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v5
+      - name: Verify release metadata, Python lint, and content contracts
+        env:
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          python3 -B -c "import ast, pathlib, sys; [ast.parse(pathlib.Path(p).read_text(encoding='utf-8'), filename=p) for p in sys.argv[1:]]" scripts/*.py plugin-assets/skills/agy-blood/examples/ctx_trace_summary.py
+          uvx ruff check --select E9,F,B scripts plugin-assets/skills/agy-blood/examples/ctx_trace_summary.py
+          python3 scripts/release.py --check --tag "${RELEASE_TAG}"
+          python3 scripts/test_verify_content.py
+
+  formal-everystate:
+    needs: resolve
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install everystate 0.4.13
+        run: |
+          npm install -g everystate@0.4.13
+          everystate --version
+      - name: Verify TLA+ specifications and negative-control mutants
+        run: |
+          set -euo pipefail
+          for f in formal/*.tla; do
+            everystate -deadlock -config "${f%.tla}.cfg" "$f"
+            echo "SPEC $f EXIT=0"
+          done
+          for f in formal/mutants/*.tla; do
+            set +e
+            everystate -deadlock -config "${f%.tla}.cfg" "$f"
+            rc=$?
+            set -e
+            echo "MUTANT $f EXIT=$rc"
+            if [ "$rc" -ne 12 ]; then
+              echo "FAIL: expected EXIT=12 for mutant $f, got $rc"
+              exit 1
+            fi
+          done
+
   cross-macos:
     needs: resolve
     runs-on: ubuntu-24.04-arm
@@ -93,7 +146,7 @@ jobs:
 
   publish:
     if: github.event_name == 'push' || (github.ref_name == github.event.repository.default_branch && !inputs.dry_run)
-    needs: [resolve, linux, macos]
+    needs: [resolve, verify-metadata, formal-everystate, linux, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write

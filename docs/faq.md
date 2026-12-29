@@ -4,7 +4,7 @@ These concise answers explain what `agy-blood` provides, where it keeps state, a
 
 ## What is agy-blood?
 
-`agy-blood` is a self-contained native Blood (`0.0.25`) C/S MCP daemon, lifecycle-hook runtime, and audit CLI for Google Antigravity, Claude Code, Codex CLI, and Pi. It compiles to one multicall binary providing `12` Streamable HTTP MCP tools (`4` fast on `/mcp/fast` and `8` context on `/mcp/context`), `5` lifecycle hooks forwarded via `POST /rpc` plus `cli-filter`, global LRU caches, cross-session edit locks, async trigram indexing, opt-in KV-cache TTL keepalive, SQLite WAL storage with FTS5 and CJK trigram search, and Antigravity `1.6.4` cache and safety audits.
+`agy-blood` is a self-contained native Blood (`0.0.25`) C/S MCP daemon, lifecycle-hook runtime, and audit CLI for Google Antigravity, Claude Code, Codex CLI, and Pi. It compiles to one multicall binary providing `12` Streamable HTTP MCP tools (`4` fast on `/mcp/fast` and `8` context on `/mcp/context`), `5` lifecycle hooks forwarded via `POST /rpc` plus `cli-filter`, shared LRU and `hot_chunks` caches, opt-in KV-cache TTL keepalive, SQLite WAL storage (schema `blood-2`) with FTS5 and CJK substring search, and Antigravity `1.6.4` cache and safety audits.
 
 ## Does agy-blood require Node.js or custom C FFI?
 
@@ -20,15 +20,15 @@ Run `./target/agy-blood uninstall --target ~/.gemini/config/plugins/agy-blood --
 
 ## Why does agy-blood run as a persistent C/S daemon?
 
-Starting in `0.3.0`, a single-writer daemon owns the SQLite WAL store, global outline and repo LRU caches, cross-session edit locks, async trigram indexing queue, real-time transcript/safety tailing, and opt-in KV-cache TTL keepalive. Hooks forward through `POST /rpc` without per-call DB open/close churn, while MCP clients connect over Streamable HTTP (`/mcp/fast` and `/mcp/context`).
+Starting in `0.3.0`, a single-writer daemon owns the SQLite WAL store, global outline and repo LRU caches, in-memory `hot_chunks` cache, real-time transcript/safety tailing, and opt-in KV-cache TTL keepalive. Hooks forward through `POST /rpc` without per-call DB open/close churn, while MCP clients connect over Streamable HTTP (`/mcp/fast` and `/mcp/context`).
 
 ## Why is ctx_index slower than C SQLite on 89 KiB documents?
 
-SQLite's C `node:sqlite` binding uses native trigram tokenization. Because `pkg/bsqlite` lacks `tokenize='trigram'`, `agy-blood` maintains `chunk_trigrams` in pure Blood using 16-row batched prepared statements (`11.88 ms` vs `6.22 ms`).
+The historical `8f0c8b3` benchmark measured an earlier schema that maintained `chunk_trigrams` in pure Blood using 16-row batched prepared statements (`11.88 ms` vs `6.22 ms` in C `node:sqlite`). Schema `blood-2` dropped `chunk_trigrams` in favor of the in-memory `hot_chunks` cache plus a scoped `chunk_bodies` fallback scan to eliminate SQLite trigram write amplification.
 
 ## What did formal verification and property testing catch?
 
-`everystate 0.4.13` checks 4 TLA+ specifications (`EXIT=0`) and 5 negative-control mutants (`EXIT=12`). Modeling uncovered and fixed 4 real defects: a 3-strike read-guard lockout when `bypass_armed` fell through, concurrent `PreInvocation` double-anchor races (fixed via transactional `Store.cas_meta`), cross-session same-ms `source_id` collisions, and non-staged plugin replacement crashes. Sixteen seeded property suites (`64` seeds each, `1,024` cases) guard those invariants continuously.
+`everystate 0.4.13` checks 7 TLA+ specifications (`EXIT=0`) and 8 negative-control mutants (`EXIT=12`). Modeling uncovered and fixed 4 real defects: a 3-strike read-guard lockout when `bypass_armed` fell through, concurrent `PreInvocation` double-anchor races (fixed via transactional `Store.cas_meta`), cross-session same-ms `source_id` collisions, and non-staged plugin replacement crashes. Twenty-six seeded property suites (`64` seeds each, `1,664` cases) guard those invariants continuously.
 
 ## What is intentionally out of scope for agy-blood?
 
