@@ -404,3 +404,50 @@ test "first-principles transcript resolution avoids cross-session fallback and h
         assert kj.contains("\"convId\":\"conv-beta\"") && kj.contains("\"contextTokens\":0")
     }
 }
+
+test "hook paths canonicalize symlinks to match MCP outline_lru and read_dedup" {
+    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        let td = std.r#test.TempDir.with_prefix("agy-daemon-symlink")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = std.sys.Fs.resolve(td.path())?
+        let real_dir = std.path.join(root, "real")
+        let link_dir = std.path.join(root, "link")
+        std.sys.Fs.make_dir_all(real_dir.clone())?
+        let ln_cmd = std.sys.command("ln")
+        std.sys.arg(mut ln_cmd, "-s"); std.sys.arg(mut ln_cmd, real_dir.clone()); std.sys.arg(mut ln_cmd, link_dir.clone())
+        let ln_res = std.sys.Process.run_status(ln_cmd)?
+        assert (match ln_res.status { .Code { code } => code == 0u8, _ => false })
+
+        let big_real = std.path.join(real_dir, "big_mod.py")
+        let big_link = std.path.join(link_dir, "big_mod.py")
+        let big_buf = std.bytes.Bytes.new()
+        for i in 0..800u64 { big_buf.push_str("def func_$i(x):\n    return x + $i  # padding for outline threshold\n") }
+        std.sys.write_text(big_real.clone(), big_buf.into_str_lossy())?
+
+        let shared_real = std.path.join(real_dir, "shared.txt")
+        let shared_link = std.path.join(link_dir, "shared.txt")
+        let sh_buf = std.bytes.Bytes.new()
+        for i in 0..200u64 { sh_buf.push_str("line $i shared content padding for read_dedup\n") }
+        std.sys.write_text(shared_real.clone(), sh_buf.into_str_lossy())?
+
+        let db_path = std.path.join(real_dir, "sym.db")
+        let st = DaemonState.open(agy_core.Config.default(), db_path, real_dir.clone(), real_dir.clone())?
+        defer DaemonState.close(move st)
+
+        let pre_big = "{\"conversationId\":\"s-hook\",\"cwd\":\"$link_dir\",\"toolCall\":{\"name\":\"read_file\",\"args\":{\"Path\":\"$big_link\"}}}"
+        let r_big = handle_pre_tool_use(mut st, pre_big, "", "", "s-hook", "", "")
+        assert r_big.contains("\"decision\":\"deny\"") && st.metrics.outline_misses == 1u64
+
+        let _ = st.dispatch_tool("read_slices", "{\"cwd\":\"$real_dir\",\"outlines\":[\"big_mod.py\"]}", real_dir.clone(), "s-mcp")
+        assert st.metrics.outline_hits >= 1u64 && st.metrics.outline_misses == 1u64
+
+        let read_sh = "{\"conversationId\":\"s-hook\",\"cwd\":\"$link_dir\",\"toolCall\":{\"name\":\"read_file\",\"args\":{\"Path\":\"$shared_link\"}}}"
+        let _ = handle_post_tool_use(mut st, read_sh, "", "", "s-hook")
+        let r_dup = handle_pre_tool_use(mut st, read_sh, "", "", "s-hook", "", "")
+        assert r_dup.contains("\"decision\":\"deny\"")
+
+        st.invalidate_path_globally(shared_real)
+        let r_after = handle_pre_tool_use(mut st, read_sh, "", "", "s-hook", "", "")
+        assert r_after.contains("\"decision\":\"allow\"")
+    }
+}

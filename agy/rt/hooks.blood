@@ -24,9 +24,14 @@ priv fn parse_root(raw: str) -> Option<std.json.Doc> from { raw } {
 
 priv fn read_text_opt(path: str) -> Option<str> needs { std.sys.Fs } { let o: Option<str> = try { std.sys.Fs.read_text(path)? }; o }
 
+priv fn canonical_hook_path(base: str, raw: str) -> str needs { std.sys.Fs } {
+    let norm = std.path.normalize(if raw.starts_with("/") { raw.clone() } else { std.path.join(base, raw) })
+    match try { std.sys.Fs.resolve(norm.clone())? } { .Ok(r) => r, .Err(_) => norm }
+}
+
 priv fn invalidate_and_record_mod(mut st: DaemonState, session_id: str, base: str, p: str) needs { std.sys.Fs, std.sys.Clock } {
     if p.is_empty() { return }
-    let abs = if p.starts_with("/") { p.clone() } else { std.path.join(base, p) }
+    let abs = canonical_hook_path(base, p)
     st.invalidate_path_globally(abs.clone())
     record_mod_file(mut st.store, session_id, base, abs)
 }
@@ -150,7 +155,7 @@ priv fn evaluate_read_tool(mut st: DaemonState, proto: agy_core.HookProtocol, to
     if !st.cfg.read_hook { return agy_core.encode_pre_tool_allow(proto) }
     let raw_path = first_str(args, ["Path", "path", "file_path", "filePath", "AbsolutePath"])
     if raw_path.is_empty() { return agy_core.encode_pre_tool_allow(proto) }
-    let abs = if raw_path.starts_with("/") { raw_path.clone() } else { std.path.join(cwd, raw_path) }
+    let abs = canonical_hook_path(cwd, raw_path)
     if st.cfg.sensitive_file_guard != .Off {
         let sens = agy_core.detect_sensitive_file(abs)
         if sens.matched && st.cfg.sensitive_file_guard == .Deny { return agy_core.encode_pre_tool_deny(proto, "Blocked sensitive file (${sens.reason}): $raw_path") }
@@ -291,7 +296,7 @@ pub fn handle_post_tool_use(mut st: DaemonState, raw_stdin: str, env_root: str, 
     } else if (tool_name == "read_file" || tool_name == "view_file") && st.cfg.read_dedup {
         let p = first_str(args, ["Path", "path", "file_path", "filePath", "AbsolutePath"])
         if !p.is_empty() {
-            let abs = if p.starts_with("/") { p } else { std.path.join(cwd, p) }
+            let abs = canonical_hook_path(cwd, p)
             if (try { std.sys.Fs.stat(abs)? }) is .Ok(info) && info.kind == std.sys.FileKind.File {
                 let has_range = args.get("StartLine") is .Some(_) || args.get("EndLine") is .Some(_)
                 if !has_range {
