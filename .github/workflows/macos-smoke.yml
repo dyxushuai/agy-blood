@@ -4,12 +4,17 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Published release tag to verify on Darwin arm64 (for example v0.4.2)'
+        description: 'Release tag to verify on Darwin arm64 (for example v0.4.2)'
         required: true
+        type: string
+      run_id:
+        description: 'Optional Release workflow run ID to download tarball-macos-arm64 artifact instead of a published release'
+        required: false
         type: string
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   smoke:
@@ -31,11 +36,12 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Download and verify published macOS tarball
+      - name: Download and verify macOS tarball
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ inputs.tag }}
+          RUN_ID: ${{ inputs.run_id }}
         run: |
           set -euo pipefail
           case "${RELEASE_TAG}" in
@@ -45,13 +51,31 @@ jobs:
               exit 1
               ;;
           esac
+          case "${RELEASE_TAG}" in
+            *[!0-9A-Za-z._-]*)
+              echo "error: release tag contains invalid characters: '${RELEASE_TAG}'" >&2
+              exit 1
+              ;;
+          esac
           TARBALL="agy-blood-${RELEASE_TAG}-macos-arm64.tar.gz"
           rm -rf dist target
           mkdir -p dist target
-          gh release download "${RELEASE_TAG}" --pattern "${TARBALL}" --pattern "SHA256SUMS.txt" --dir dist
-          SUM_LINE="$(awk -v f="${TARBALL}" '$2 == f || $2 == "*"f { print; exit }' dist/SHA256SUMS.txt)"
-          test -n "${SUM_LINE}"
-          (cd dist && printf '%s\n' "${SUM_LINE}" | shasum -a 256 -c -)
+          if [ -n "${RUN_ID}" ]; then
+            case "${RUN_ID}" in
+              ''|*[!0-9]*)
+                echo "error: run_id must be numeric (got '${RUN_ID}')" >&2
+                exit 1
+                ;;
+            esac
+            gh run download "${RUN_ID}" --name tarball-macos-arm64 --dir dist
+            test -f "dist/${TARBALL}"
+            shasum -a 256 "dist/${TARBALL}"
+          else
+            gh release download "${RELEASE_TAG}" --pattern "${TARBALL}" --pattern "SHA256SUMS.txt" --dir dist
+            SUM_LINE="$(awk -v f="${TARBALL}" '$2 == f || $2 == "*"f { print; exit }' dist/SHA256SUMS.txt)"
+            test -n "${SUM_LINE}"
+            (cd dist && printf '%s\n' "${SUM_LINE}" | shasum -a 256 -c -)
+          fi
           tar -xzf "dist/${TARBALL}" -C target
           chmod 0755 target/agy-blood
 
@@ -61,6 +85,7 @@ jobs:
         run: |
           set -euo pipefail
           codesign --verify --strict --verbose=2 target/agy-blood
+          codesign -dvv target/agy-blood 2>&1
           otool -L target/agy-blood
           EXPECTED_VER="${RELEASE_TAG#v}"
           VER_OUT="$(target/agy-blood --version)"
