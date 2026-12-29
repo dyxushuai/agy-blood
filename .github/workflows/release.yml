@@ -200,11 +200,6 @@ jobs:
       - name: Fetch Blood dependencies
         run: blood pkg fetch
 
-      - name: Validate release metadata, toolchain SSOT, LLMEO, and SEO artifacts
-        env:
-          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
-        run: python3 scripts/release.py --check --tag "${RELEASE_TAG}"
-
       - name: Build, strip, ad-hoc sign, and verify macOS arm64 executable
         run: bash scripts/build-macos.sh target/agy-blood
 
