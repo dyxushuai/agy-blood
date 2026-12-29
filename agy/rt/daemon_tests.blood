@@ -449,5 +449,42 @@ test "hook paths canonicalize symlinks to match MCP outline_lru and read_dedup" 
         st.invalidate_path_globally(shared_real)
         let r_after = handle_pre_tool_use(mut st, read_sh, "", "", "s-hook", "", "")
         assert r_after.contains("\"decision\":\"allow\"")
+
+        // Symlinked workspace SessionStart hits repo_snap_cache and ctx_index matches ctx_search across symlink/real path
+        std.sys.Fs.make_dir_all(std.path.join(real_dir, ".git"))?
+        std.sys.write_text(std.path.join(real_dir, ".git/HEAD"), "0123456789abcdef0123456789abcdef01234567\n")?
+        let _ = handle_session_start(mut st, "{\"conversationId\":\"s-r1\",\"cwd\":\"$link_dir\"}", "", "s-r1", "", "")
+        let hits_before = st.metrics.repo_hits
+        let _ = handle_session_start(mut st, "{\"conversationId\":\"s-r2\",\"cwd\":\"$real_dir\"}", "", "s-r2", "", "")
+        assert st.metrics.repo_hits >= hits_before + 1u64
+
+        let _ = st.dispatch_tool("ctx_index", "{\"cwd\":\"$link_dir\",\"content\":\"symlink_marker_xyz123\",\"label\":\"sym-doc\"}", link_dir.clone(), "s-idx")
+        let sr = st.dispatch_tool("ctx_search", "{\"cwd\":\"$real_dir\",\"queries\":[\"symlink_marker_xyz123\"],\"scope\":\"worktree\"}", real_dir.clone(), "s-q")
+        assert std.text.show(sr).contains("symlink_marker_xyz123")
+    }
+}
+
+test "gc_expired evicts stale transient keepalive and transcript cursors while keeping overrides and cron" {
+    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        let td = std.r#test.TempDir.with_prefix("agy-daemon-gc")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = td.path()
+        let st = DaemonState.open(agy_core.Config.default(), std.path.join(root, "gc.db"), root, root)?
+        defer DaemonState.close(move st)
+
+        let old_ts = 1000i64
+        let now_ts = old_ts + KEEPALIVE_SESSION_TTL_MS + 1000i64
+        st.keepalive_sessions.insert("ka-stale", KeepaliveRuntime { conv_id: "ka-stale", idle_anchor_ms: old_ts })
+        st.keepalive_sessions.insert("ka-override", KeepaliveRuntime { conv_id: "ka-override", enabled_override: .Some(true), idle_anchor_ms: old_ts })
+        st.keepalive_sessions.insert("ka-cron", KeepaliveRuntime { conv_id: "ka-cron", has_active_cron: true, idle_anchor_ms: old_ts })
+        st.transcript_cursors.insert("tc-stale", TranscriptCursor { conv_id: "tc-stale", path: "a", last_updated_ms: old_ts })
+        st.transcript_cursors.insert("tc-fresh", TranscriptCursor { conv_id: "tc-fresh", path: "b", last_updated_ms: now_ts - 1000i64 })
+
+        st.gc_expired(now_ts)
+        assert st.keepalive_sessions.get_view("ka-stale") is .None
+        assert st.keepalive_sessions.get_view("ka-override") is .Some(_)
+        assert st.keepalive_sessions.get_view("ka-cron") is .Some(_)
+        assert st.transcript_cursors.get_view("tc-stale") is .None
+        assert st.transcript_cursors.get_view("tc-fresh") is .Some(_)
     }
 }

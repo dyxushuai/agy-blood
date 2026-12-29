@@ -124,13 +124,20 @@ priv fn encode_mcp_outbound(sid: str, outbound: Vec<mcp.Outbound>) -> http.Respo
     json_resp(200u16, arr.into_str_lossy()).with_header("Mcp-Session-Id", sid)
 }
 
+priv fn mcp_req_headers(req: http.Request) -> (str, str, str) {
+    ((req.header("mcp-session-id") ?? "").trim(), (req.header("x-agy-cwd") ?? "").trim(), (req.header("x-agy-session-id") ?? "").trim())
+}
+
+priv fn store_mcp_session(mut st: DaemonState, sid: str, surf: str, move sess: mcp.Session, cwd: str, asid: str, created: i64, ts: i64) {
+    st.mcp_sessions.insert(sid.clone(), McpHttpSession { surface: surf.clone(), session: move sess, default_cwd: cwd.clone(), session_id: asid.clone(), created_ms: created, last_seen_ms: ts })
+}
+
 priv fn handle_mcp_post(mut st: DaemonState, surface: str, req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, http.Client } {
     let body: view [u8] = req.body_bytes()
     if std.bytes.trim_ascii(body).is_empty() { return http.Response.error_json(400u16, "bad_request", "empty MCP request body") }
     let ts = now_ms()
-    let req_cwd = (req.header("x-agy-cwd") ?? "").trim()
-    let req_agy_sid = (req.header("x-agy-session-id") ?? "").trim()
-    let (sid, ms) = match resolve_mcp_session(mut st, surface, body, (req.header("mcp-session-id") ?? "").trim(), req_cwd.clone(), req_agy_sid.clone(), ts) {
+    let (incoming_sid, req_cwd, req_agy_sid) = mcp_req_headers(req)
+    let (sid, ms) = match resolve_mcp_session(mut st, surface, body, incoming_sid, req_cwd.clone(), req_agy_sid.clone(), ts) {
         .Ok(pair) => move pair,
         .Err(resp) => return move resp,
     }
@@ -141,7 +148,7 @@ priv fn handle_mcp_post(mut st: DaemonState, surface: str, req: http.Request) ->
         let _ = ms_sess.reply_tool(call.id, move st.dispatch_tool(call.name, call.arguments_raw, eff_cwd, eff_sid))
     }
     let outbound = ms_sess.take_outbound()
-    st.mcp_sessions.insert(sid.clone(), McpHttpSession { surface: ms_surf, session: move ms_sess, default_cwd: ms_cwd, session_id: ms_sid, created_ms: ms_created, last_seen_ms: ts })
+    store_mcp_session(mut st, sid.clone(), ms_surf, move ms_sess, ms_cwd, ms_sid, ms_created, ts)
     encode_mcp_outbound(sid, outbound)
 }
 
@@ -161,7 +168,7 @@ priv fn capture_ls_creds(mut st: DaemonState, p: std.json.DocNode, fallback_conv
 priv fn rpc_cli_filter_record(mut st: DaemonState, p: std.json.DocNode, id_raw: str) -> http.Response needs { std.sys.Fs, std.sys.Clock } {
     let sid = jstr(p, "sessionId"); if sid.is_empty() { sid = "default" }
     capture_ls_creds(mut st, p, sid)
-    let wt = jstr(p, "worktree"); if wt.is_empty() { wt = "." }
+    let wt = canonical_worktree(jstr(p, "worktree")); if wt.is_empty() { wt = "." }
     let rule = jstr(p, "rule"); let orig = jstr(p, "origCmd"); let content = jstr(p, "content")
     let ok = jbool(p, "ok", true)
     let exit_code: i64 = if p.get("exitCode") is .Some(n) && n.as_i64() is .Some(v) { v } else { 0i64 }
@@ -366,11 +373,9 @@ priv fn process_conn(
                 let is_mcp_post = req.method() == .Post && (path == "/mcp" || path == "/mcp/unified" || path == "/mcp/fast" || path == "/mcp/context")
                 if is_mcp_post && check_request_auth(st.cfg, false, req) is .None {
                     let body: view [u8] = req.body_bytes()
-                    let incoming_sid = (req.header("mcp-session-id") ?? "").trim()
+                    let (incoming_sid, req_cwd, req_agy_sid) = mcp_req_headers(req)
                     if !std.bytes.trim_ascii(body).is_empty() && !incoming_sid.is_empty() && !st.deleted_mcp_sessions.contains(incoming_sid) {
                         let surf = if path == "/mcp/fast" { "fast" } else if path == "/mcp/context" { "context" } else { "unified" }
-                        let req_cwd = (req.header("x-agy-cwd") ?? "").trim()
-                        let req_agy_sid = (req.header("x-agy-session-id") ?? "").trim()
                         if resolve_mcp_session(mut st, surf, body, incoming_sid, req_cwd.clone(), req_agy_sid.clone(), t0) is .Ok((sid, ms)) {
                             let McpHttpSession { surface: ms_surf, session: ms_sess, default_cwd: ms_cwd, session_id: ms_sid, created_ms: ms_created, last_seen_ms: _ } = move ms
                             let eff_cwd = if !req_cwd.is_empty() { req_cwd } else { ms_cwd.clone() }
@@ -396,7 +401,7 @@ priv fn process_conn(
                                 }
                             }
                             let outbound = ms_sess.take_outbound()
-                            st.mcp_sessions.insert(sid.clone(), McpHttpSession { surface: ms_surf, session: move ms_sess, default_cwd: ms_cwd, session_id: ms_sid, created_ms: ms_created, last_seen_ms: t0 })
+                            store_mcp_session(mut st, sid.clone(), ms_surf, move ms_sess, ms_cwd, ms_sid, ms_created, t0)
                             let dur = now_ms() - t0; st.record_latency(if dur > 0i64 { dur.to_u64() } else { 0u64 })
                             let sent = send_http_resp(cfd, encode_mcp_outbound(sid, outbound), mut date_cache, mut tx, close)
                             if close || !sent { close_conn(mut poller, registered, move cfd); return }

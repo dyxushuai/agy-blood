@@ -4,6 +4,21 @@ namespace agy_rt
 pub const OUTLINE_LRU_CAP: u64 = 512u64
 pub const REPO_CACHE_CAP: u64 = 64u64
 pub const MCP_SESSION_TTL_MS: i64 = 7200000i64
+pub const KEEPALIVE_SESSION_TTL_MS: i64 = 86400000i64
+pub const CURSOR_MAP_CAP: u64 = 256u64
+pub const SAFETY_CURSOR_CAP: u64 = 64u64
+
+pub fn canonical_path(base: str, raw: str) -> str needs { std.sys.Fs } {
+    let norm = std.path.normalize(if raw.starts_with("/") { raw.clone() } else { std.path.join(base, raw) })
+    match try { std.sys.Fs.resolve(norm.clone())? } { .Ok(r) => r, .Err(_) => norm }
+}
+
+pub fn canonical_worktree(raw: str) -> str needs { std.sys.Fs } {
+    let t = raw.trim()
+    if t.is_empty() || t == "." { return t }
+    let norm = std.path.normalize(t)
+    match try { std.sys.Fs.resolve(norm.clone())? } { .Ok(r) => r, .Err(_) => norm }
+}
 
 pub struct CachedOutline { pub mtime_ns: i64, pub file_size: i64, pub rendered: str, pub last_used_ms: i64 }
 pub struct CachedRepoSnap { pub payload: str, pub last_used_ms: i64 }
@@ -42,7 +57,7 @@ pub linear struct DaemonState {
     pub outline_lru: Map<str, CachedOutline>, pub repo_snap_cache: Map<str, CachedRepoSnap>,
     pub file_text_cache: Map<str, CachedFileText>, pub walk_lru: Map<str, CachedWalk>, pub ws_cache: Map<str, CachedWs>,
     pub hot_chunks: Vec<HotChunk>, pub hot_loaded: bool = false, pub hot_complete: bool = false,
-    pub transcript_cursors: Map<str, TranscriptCursor>, pub safety_cursors: Map<str, SafetyFileCursor>,
+    pub transcript_cursors: std.SecureMap<str, TranscriptCursor>, pub safety_cursors: Map<str, SafetyFileCursor>,
     pub safety_summary: agy_core.SafetySummary, pub keepalive_sessions: std.SecureMap<str, KeepaliveRuntime>,
     pub mcp_sessions: std.SecureMap<str, McpHttpSession>, pub deleted_mcp_sessions: std.SecureMap<str, i64>,
     pub metrics: DaemonMetrics, pub last_telemetry_ms: i64 = 0i64, pub last_dir_scan_ms: i64 = 0i64,
@@ -136,11 +151,12 @@ pub fn DaemonState.open(cfg: agy_core.Config, db_path: str, home: str, default_c
     let keepalive_sessions: std.SecureMap<str, KeepaliveRuntime> = std.SecureMap.new()?
     let mcp_sessions: std.SecureMap<str, McpHttpSession> = std.SecureMap.new()?
     let deleted_mcp_sessions: std.SecureMap<str, i64> = std.SecureMap.new()?
+    let transcript_cursors: std.SecureMap<str, TranscriptCursor> = std.SecureMap.new()?
     let store = Store.open(db_path, false)?
     let st = DaemonState {
         store, cfg: cfg.clone(), home: home.clone(), default_cwd: default_cwd.clone(), started_ms: now_ms(),
         outline_lru: Map.new(), repo_snap_cache: Map.new(), file_text_cache: Map.new(), walk_lru: Map.new(), ws_cache: Map.new(), hot_chunks: [],
-        transcript_cursors: Map.new(), safety_cursors: Map.new(), safety_summary: agy_core.SafetySummary {},
+        transcript_cursors, safety_cursors: Map.new(), safety_summary: agy_core.SafetySummary {},
         keepalive_sessions, mcp_sessions, deleted_mcp_sessions,
         cached_safety_logs: [], req_latencies_ms: [], metrics: DaemonMetrics {},
     }
@@ -214,7 +230,7 @@ pub fn DaemonState.invalidate_hot_chunks(mut st: DaemonState) {
 }
 
 pub fn DaemonState.open_workspace_cached(mut st: DaemonState, raw_cwd: str) -> Result<Workspace, str> needs { std.sys.Fs, std.sys.Env } {
-    let key = raw_cwd.trim()
+    let key = canonical_worktree(raw_cwd)
     if !key.is_empty() && st.ws_cache.get_view(key) is .Some(cw) {
         let ig_path = std.path.join(cw.root, ".antigravityignore")
         let cur_mt: i64 = match try { std.sys.Fs.stat(ig_path)? } { .Ok(s) => s.modified.ns, .Err(_) => -1i64 }
@@ -272,9 +288,16 @@ pub fn DaemonState.gc_expired(mut st: DaemonState, ts: i64) {
     let dk: Vec<str> = []; for k in st.deleted_mcp_sessions.keys_view() { if st.deleted_mcp_sessions.get_view(k) is .Some(dt) && (ts - dt) >= MCP_SESSION_TTL_MS { dk.push(k.clone()) } }
     for k in dk { let _ = st.deleted_mcp_sessions.remove(k) }
     let ek: Vec<str> = []
+    let ka_evict: Vec<str> = []
     for k in st.keepalive_sessions.keys_view() {
-        if st.keepalive_sessions.get_view(k) is .Some(kr) && kr.schedule_suppress_until_ms > 0i64 && ts >= kr.schedule_suppress_until_ms {
-            ek.push(k.clone())
+        if st.keepalive_sessions.get_view(k) is .Some(kr) {
+            if kr.schedule_suppress_until_ms > 0i64 && ts >= kr.schedule_suppress_until_ms { ek.push(k.clone()) }
+            let last_ts = kr.idle_anchor_ms
+            if kr.last_sent_ms > last_ts { last_ts = kr.last_sent_ms }
+            if kr.cred_probe_ts > last_ts { last_ts = kr.cred_probe_ts }
+            if kr.enabled_override is .None && !kr.is_running && !kr.has_active_cron && kr.schedule_suppress_until_ms == 0i64 && last_ts > 0i64 && (ts - last_ts) >= KEEPALIVE_SESSION_TTL_MS {
+                ka_evict.push(k.clone())
+            }
         }
     }
     for k in ek {
@@ -283,6 +306,23 @@ pub fn DaemonState.gc_expired(mut st: DaemonState, ts: i64) {
             st.keepalive_sessions.insert(k.clone(), kr)
         }
     }
+    for k in ka_evict { let _ = st.keepalive_sessions.remove(k) }
+    let tc_evict: Vec<str> = []
+    for k in st.transcript_cursors.keys_view() {
+        if st.transcript_cursors.get_view(k) is .Some(tc) && tc.last_updated_ms > 0i64 && (ts - tc.last_updated_ms) >= KEEPALIVE_SESSION_TTL_MS {
+            tc_evict.push(k.clone())
+        }
+    }
+    for k in tc_evict { let _ = st.transcript_cursors.remove(k) }
+    while st.transcript_cursors.len() > CURSOR_MAP_CAP {
+        let oldest_k = ""; let oldest_ts = ts
+        for k in st.transcript_cursors.keys_view() {
+            if st.transcript_cursors.get_view(k) is .Some(tc) && tc.last_updated_ms <= oldest_ts { oldest_ts = tc.last_updated_ms; oldest_k = k.clone() }
+        }
+        if oldest_k.is_empty() { break }
+        let _ = st.transcript_cursors.remove(oldest_k)
+    }
+    if st.safety_cursors.len() > SAFETY_CURSOR_CAP { st.safety_cursors.clear() }
 }
 
 pub fn DaemonState.dispatch_tool(
@@ -293,7 +333,7 @@ pub fn DaemonState.dispatch_tool(
     let default_sid = if !req_sid.is_empty() { req_sid } else { "default" }
     let doc = try { std.json.Doc.parse(args_raw)? } catch { std.json.Bad { .. } => return mcp.Tool.Result.error("invalid JSON arguments") }
     let r = doc.root()
-    let rc = jstr(r, "cwd"); let cwd = if !rc.is_empty() { rc } else { default_cwd }
+    let rc = jstr(r, "cwd"); let cwd = canonical_worktree(if !rc.is_empty() { rc } else { default_cwd })
     let rs = jstr(r, "sessionId"); let sid = if !rs.is_empty() { rs } else { default_sid }
     if name == "apply_edits" {
         let dry = jbool(r, "dryRun", false)

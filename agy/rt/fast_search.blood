@@ -104,6 +104,11 @@ pub fn file_passes_filters(ws: Workspace, abs: str, rel: str, name: str, glob_fi
     true
 }
 
+pub fn is_ignored_rel_path(rel: str) -> bool {
+    for seg in rel.split("/") { if agy_core.is_default_ignored_dir(seg) { return true } }
+    false
+}
+
 pub fn collect_workspace_files_tracked(ws: Workspace, start_dir: str, glob_filter: str, file_type: str, max_files: u64, sort_by: str) -> (Vec<(str, str)>, bool, Vec<(str, i64)>) needs { std.sys.Fs } {
     let opts = make_walk_options([start_dir.clone()], sort_by != "mtime", 0u64)
     let w = walk.Walk.new(move opts); let out: Vec<(str, str)> = []; let truncated = false
@@ -112,8 +117,7 @@ pub fn collect_workspace_files_tracked(ws: Workspace, start_dir: str, glob_filte
     while w.next() is .Some(entry) {
         let ep = entry.path.to_str_lossy()
         let rel = relative_to_root(ep, ws.root)
-        let skip = for seg in rel.split("/") { if agy_core.is_default_ignored_dir(seg) { break true } } else { false }
-        if skip { continue }
+        if is_ignored_rel_path(rel) { continue }
         if entry.kind == std.sys.FileKind.Dir {
             if !too_many_dirs && ep != start_dir {
                 if dirs.len() >= MAX_TRACKED_DIRS { too_many_dirs = true; dirs.clear() }
@@ -365,6 +369,15 @@ pub fn scan_regex_bytes(raw: [u8], matcher: regex.Matcher, mut sc: regex.Scratch
     (!line_hits.is_empty(), line_hits)
 }
 
+priv fn scan_emit_content(rel: str, txt: str, mut scan_buf: std.bytes.Bytes, matcher: regex.Matcher, mut sc: regex.Scratch, mut spans: buf<regex.Span>, is_single_regex: bool, multiline: bool, files_only: bool, output_mode: str, ctx: u64, cap: u64, mut total_hits: u64, mut out: std.bytes.Bytes) {
+    scan_buf.clear()
+    scan_buf.push_str(txt)
+    let (matched, line_hits) = scan_regex_bytes(scan_buf.view_of(), matcher, mut sc, mut spans, is_single_regex, multiline, files_only)
+    if !matched { return }
+    if files_only && !is_single_regex { total_hits += 1u64; out.push_str("$rel\n"); return }
+    emit_file_hits(rel, txt, line_hits, output_mode, ctx, cap, mut total_hits, mut out)
+}
+
 /// Whole-file SIMD prefilter + scratch-reusing span search (zero allocs/splits on non-matching files).
 priv fn run_content_simd(files: Vec<(str, str)>, q: SearchQuery, mut file_cache: Map<str, CachedFileText>, mut checked_in_batch: Set<str>, ts: i64) -> str needs { std.sys.Fs } {
     let cap = clamp_results(q.max_results)
@@ -386,19 +399,9 @@ priv fn run_content_simd(files: Vec<(str, str)>, q: SearchQuery, mut file_cache:
         let (abs, rel) = files[i]
         let big = ensure_file_cached(abs, mut file_cache, mut checked_in_batch, ts)
         if big is .Some(txt) {
-            scan_buf.clear()
-            scan_buf.push_str(txt)
-            let (matched, line_hits) = scan_regex_bytes(scan_buf.view_of(), matcher, mut sc, mut spans, is_single_regex, q.multiline, files_only)
-            if !matched { continue }
-            if files_only && !is_single_regex { total_hits += 1u64; out.push_str("$rel\n"); continue }
-            emit_file_hits(rel, txt, line_hits, q.output_mode, ctx, cap, mut total_hits, mut out)
+            scan_emit_content(rel, txt, mut scan_buf, matcher, mut sc, mut spans, is_single_regex, q.multiline, files_only, q.output_mode, ctx, cap, mut total_hits, mut out)
         } else if file_cache.get_view(abs) is .Some(cf) {
-            scan_buf.clear()
-            scan_buf.push_str(cf.content)
-            let (matched, line_hits) = scan_regex_bytes(scan_buf.view_of(), matcher, mut sc, mut spans, is_single_regex, q.multiline, files_only)
-            if !matched { continue }
-            if files_only && !is_single_regex { total_hits += 1u64; out.push_str("$rel\n"); continue }
-            emit_file_hits(rel, cf.content, line_hits, q.output_mode, ctx, cap, mut total_hits, mut out)
+            scan_emit_content(rel, cf.content, mut scan_buf, matcher, mut sc, mut spans, is_single_regex, q.multiline, files_only, q.output_mode, ctx, cap, mut total_hits, mut out)
         }
     }
     if total_hits == 0u64 { "(no matches)\n" } else { out.into_str_lossy() }

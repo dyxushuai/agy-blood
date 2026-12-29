@@ -208,8 +208,7 @@ priv fn collect_workspace_files_parallel(ws: Workspace, start_dir: str, glob_fil
     while w_seed.next() is .Some(entry) {
         let ep = entry.path.to_str_lossy()
         let rel = relative_to_root(ep, ws_root_v)
-        let skip = for seg in rel.split("/") { if agy_core.is_default_ignored_dir(seg) { break true } } else { false }
-        if skip { continue }
+        if is_ignored_rel_path(rel) { continue }
         if entry.kind == std.sys.FileKind.Dir {
             if entry.depth == 2u64 {
                 subtrees.push(ep)
@@ -244,8 +243,7 @@ priv fn collect_workspace_files_parallel(ws: Workspace, start_dir: str, glob_fil
                 while ww.next() is .Some(e) {
                     let ep = e.path.to_str_lossy()
                     let r = relative_to_root(ep, ws_root_v)
-                    let sk = for seg in r.split("/") { if agy_core.is_default_ignored_dir(seg) { break true } } else { false }
-                    if sk { continue }
+                    if is_ignored_rel_path(r) { continue }
                     if e.kind == std.sys.FileKind.Dir {
                         if !ltoo {
                             if ldirs.len() >= MAX_TRACKED_DIRS { ltoo = true; ldirs.clear() }

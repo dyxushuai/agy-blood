@@ -15,7 +15,7 @@ priv fn tail_one_transcript(mut st: DaemonState, conv_id: str, path: str, ts: i6
     if path.is_empty() { return }
     let st_opt: Option<std.sys.Stat> = try { std.sys.Fs.stat(path)? }
     let .Some(info) = st_opt else { return }
-    let cur = match st.transcript_cursors.lookup(conv_id) {
+    let cur = match st.transcript_cursors.get_cloned(conv_id) {
         .Some(c) => c,
         .None => TranscriptCursor { conv_id: conv_id.clone(), path: path.clone() },
     }
