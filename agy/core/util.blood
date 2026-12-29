@@ -12,8 +12,7 @@ pub fn clamp_budget(requested: u64, default_val: u64, hard_cap: u64) -> u64 {
     if base > hard_cap { hard_cap } else if base < 1u64 { 1u64 } else { base }
 }
 pub fn ascii_lower(s: str) -> str {
-    let has_upper = false
-    for i in 0..s.len() { let b = s.byte(i); if b >= 'A' && b <= 'Z' { has_upper = true; break } }
+    let has_upper = for i in 0..s.len() { let b = s.byte(i); if b >= 'A' && b <= 'Z' { break true } } else { false }
     if !has_upper { return s.clone() }
     let out = std.bytes.Bytes.with_capacity(s.len())
     for i in 0..s.len() { let b = s.byte(i); out.push_byte(if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }) }

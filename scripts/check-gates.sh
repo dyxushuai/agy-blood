@@ -34,9 +34,13 @@ if rg -n 'provide\s*\{' agy --glob '*.blood' --glob '!*_tests.blood'; then
   exit 1
 fi
 
-echo "[gate] 5/6 checking agy/core stays pure (caps: [])"
+echo "[gate] 5/6 checking agy/core stays pure (caps: [], no direct ffi:)"
 if ! rg -q '^\s*caps:\s*\[\]\s*$' agy/core/package.blood; then
   echo "FAIL: agy/core/package.blood must declare caps: []"
+  exit 1
+fi
+if rg -q '^\s*ffi\s*:' agy/core/package.blood; then
+  echo "FAIL: agy/core/package.blood must not declare direct ffi:"
   exit 1
 fi
 

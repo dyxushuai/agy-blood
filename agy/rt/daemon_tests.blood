@@ -139,7 +139,7 @@ test "run_checks compresses overflow, indexes to FTS5, records event, and honors
 
         let gen = r#"python3 -c 'print("\n".join("UNIQUE_SPILL_TOKEN_987654 line padding padding padding" if i==75 else f"test line number {i} padding padding padding padding" for i in range(1,151))); print("error: final failure anchor"); raise SystemExit(1)'"#
         let ws = Workspace.open(root)?
-        let out_c = run_checks_detailed(ws.clone(), [CheckCommand { name: "big", command: gen.clone() }], 1u64, 15u64, "compact", 4000u64, true)
+        let out_c = run_checks_detailed(ws, [CheckCommand { name: "big", command: gen.clone() }], 1u64, 15u64, "compact", 4000u64, true)
         let (ctxt, cok, _) = finalize_checks_in_store(mut st.store, root, "s-ovf", out_c)
         assert !cok
         assert ctxt.contains("[run_checks indexed big as src_") && ctxt.contains("query via ctx_search")
@@ -199,7 +199,7 @@ test "batch_search slow_worker parallel shard parity and walk_lru delta merge" {
         }
         let ws = Workspace.open(root)?
         let q_ci: Vec<SearchQuery> = [SearchQuery { qtype: "text", pattern: "needletoken_", case_sensitive: false, max_results: 5u64 }]
-        let serial_ci = run_batch_search(ws.clone(), q_ci, 8800u64, false)
+        let serial_ci = run_batch_search(ws, q_ci, 8800u64, false)
         let item_ci = SlowWorkItem.BatchSearch { job_id: 11u64, ws: ws.clone(), queries: q_ci, max_chars: 8800u64, redact: false, seed_walks: Map.new(), ts: 1000i64 }
         let (j11, r11) = finalize_slow_result(mut st, execute_slow_item(move item_ci))
         assert j11 == 11u64
@@ -212,7 +212,7 @@ test "batch_search slow_worker parallel shard parity and walk_lru delta merge" {
             SearchQuery { qtype: "regex", pattern: "NeedleToken_[0-9]+", case_sensitive: true, max_results: 6u64 },
             SearchQuery { qtype: "glob", pattern: "f0*.txt", max_results: 5u64 },
         ]
-        let serial_4 = run_batch_search(ws.clone(), q4, 8800u64, false)
+        let serial_4 = run_batch_search(ws, q4, 8800u64, false)
         let item_4 = SlowWorkItem.BatchSearch { job_id: 12u64, ws, queries: q4, max_chars: 8800u64, redact: false, seed_walks: st.walk_lru.clone(), ts: 2000i64 }
         let (j12, r12) = finalize_slow_result(mut st, execute_slow_item(move item_4))
         assert j12 == 12u64
@@ -250,7 +250,7 @@ test "batch_search parallel deep walk matches serial with gitignore and ignored 
             SearchQuery { qtype: "text", pattern: "DeepMatch", case_sensitive: true, max_results: 50u64 },
             SearchQuery { qtype: "regex", pattern: "DeepMatch l[1-4]", case_sensitive: true, max_results: 50u64 },
         ]
-        let serial = run_batch_search(ws.clone(), qs, 8800u64, false)
+        let serial = run_batch_search(ws, qs, 8800u64, false)
         let item = SlowWorkItem.BatchSearch { job_id: 21u64, ws, queries: qs, max_chars: 8800u64, redact: false, seed_walks: Map.new(), ts: 3000i64 }
         let (j21, r21) = finalize_slow_result(mut st, execute_slow_item(move item))
         assert j21 == 21u64
@@ -412,9 +412,9 @@ test "hook paths canonicalize symlinks to match MCP outline_lru and read_dedup" 
         let root = std.sys.Fs.resolve(td.path())?
         let real_dir = std.path.join(root, "real")
         let link_dir = std.path.join(root, "link")
-        std.sys.Fs.make_dir_all(real_dir.clone())?
+        std.sys.Fs.make_dir_all(real_dir)?
         let ln_cmd = std.sys.command("ln")
-        std.sys.arg(mut ln_cmd, "-s"); std.sys.arg(mut ln_cmd, real_dir.clone()); std.sys.arg(mut ln_cmd, link_dir.clone())
+        std.sys.arg(mut ln_cmd, "-s"); std.sys.arg(mut ln_cmd, real_dir); std.sys.arg(mut ln_cmd, link_dir)
         let ln_res = std.sys.Process.run_status(ln_cmd)?
         assert (match ln_res.status { .Code { code } => code == 0u8, _ => false })
 
@@ -422,23 +422,23 @@ test "hook paths canonicalize symlinks to match MCP outline_lru and read_dedup" 
         let big_link = std.path.join(link_dir, "big_mod.py")
         let big_buf = std.bytes.Bytes.new()
         for i in 0..800u64 { big_buf.push_str("def func_$i(x):\n    return x + $i  # padding for outline threshold\n") }
-        std.sys.write_text(big_real.clone(), big_buf.into_str_lossy())?
+        std.sys.write_text(big_real, big_buf.into_str_lossy())?
 
         let shared_real = std.path.join(real_dir, "shared.txt")
         let shared_link = std.path.join(link_dir, "shared.txt")
         let sh_buf = std.bytes.Bytes.new()
         for i in 0..200u64 { sh_buf.push_str("line $i shared content padding for read_dedup\n") }
-        std.sys.write_text(shared_real.clone(), sh_buf.into_str_lossy())?
+        std.sys.write_text(shared_real, sh_buf.into_str_lossy())?
 
         let db_path = std.path.join(real_dir, "sym.db")
-        let st = DaemonState.open(agy_core.Config.default(), db_path, real_dir.clone(), real_dir.clone())?
+        let st = DaemonState.open(agy_core.Config.default(), db_path, real_dir, real_dir)?
         defer DaemonState.close(move st)
 
         let pre_big = "{\"conversationId\":\"s-hook\",\"cwd\":\"$link_dir\",\"toolCall\":{\"name\":\"read_file\",\"args\":{\"Path\":\"$big_link\"}}}"
         let r_big = handle_pre_tool_use(mut st, pre_big, "", "", "s-hook", "", "")
         assert r_big.contains("\"decision\":\"deny\"") && st.metrics.outline_misses == 1u64
 
-        let _ = st.dispatch_tool("read_slices", "{\"cwd\":\"$real_dir\",\"outlines\":[\"big_mod.py\"]}", real_dir.clone(), "s-mcp")
+        let _ = st.dispatch_tool("read_slices", "{\"cwd\":\"$real_dir\",\"outlines\":[\"big_mod.py\"]}", real_dir, "s-mcp")
         assert st.metrics.outline_hits >= 1u64 && st.metrics.outline_misses == 1u64
 
         let read_sh = "{\"conversationId\":\"s-hook\",\"cwd\":\"$link_dir\",\"toolCall\":{\"name\":\"read_file\",\"args\":{\"Path\":\"$shared_link\"}}}"
@@ -458,8 +458,8 @@ test "hook paths canonicalize symlinks to match MCP outline_lru and read_dedup" 
         let _ = handle_session_start(mut st, "{\"conversationId\":\"s-r2\",\"cwd\":\"$real_dir\"}", "", "s-r2", "", "")
         assert st.metrics.repo_hits >= hits_before + 1u64
 
-        let _ = st.dispatch_tool("ctx_index", "{\"cwd\":\"$link_dir\",\"content\":\"symlink_marker_xyz123\",\"label\":\"sym-doc\"}", link_dir.clone(), "s-idx")
-        let sr = st.dispatch_tool("ctx_search", "{\"cwd\":\"$real_dir\",\"queries\":[\"symlink_marker_xyz123\"],\"scope\":\"worktree\"}", real_dir.clone(), "s-q")
+        let _ = st.dispatch_tool("ctx_index", "{\"cwd\":\"$link_dir\",\"content\":\"symlink_marker_xyz123\",\"label\":\"sym-doc\"}", link_dir, "s-idx")
+        let sr = st.dispatch_tool("ctx_search", "{\"cwd\":\"$real_dir\",\"queries\":[\"symlink_marker_xyz123\"],\"scope\":\"worktree\"}", real_dir, "s-q")
         assert std.text.show(sr).contains("symlink_marker_xyz123")
     }
 }

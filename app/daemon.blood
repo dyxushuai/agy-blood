@@ -188,7 +188,7 @@ pub fn print_daemon_help() needs { std.sys.Stdio } {
     let _ = try { std.sys.Stdio.write_out("Usage: agy-blood daemon <serve|start|stop|restart|status> [global flags]\nGlobal flags: --host H  --port P  --url http://H:P  --token T  --json  -h|--help\n")? }
 }
 
-pub fn cmd_daemon(args: [str], home: str, cfg: agy_core.Config, json_mode: bool, want_help: bool) -> u8 needs { std.sys.Host } {
+priv fn cmd_daemon(args: [str], home: str, cfg: agy_core.Config, json_mode: bool, want_help: bool) -> u8 needs { std.sys.Host } {
     if want_help { print_daemon_help(); return 0u8 }
     if args.len() > 2u64 { std.sys.Stdio.eprintln("daemon: unexpected argument '${args[2]}'"); return 2u8 }
     let sub = if args.len() >= 2u64 { args[1] } else { "status" }
@@ -233,7 +233,7 @@ pub fn cmd_daemon(args: [str], home: str, cfg: agy_core.Config, json_mode: bool,
     }
 }
 
-pub fn cmd_keepalive(args: [str], cfg: agy_core.Config, json_mode: bool, want_help: bool) -> u8 needs { std.sys.Host } {
+priv fn cmd_keepalive(args: [str], cfg: agy_core.Config, json_mode: bool, want_help: bool) -> u8 needs { std.sys.Host } {
     if want_help {
         let _ = try { std.sys.Stdio.write_out("Usage: agy-blood keepalive <status|enable|disable|warm|register> [conv-id] [global flags]\n")? }
         return 0u8

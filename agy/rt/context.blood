@@ -37,7 +37,7 @@ pub struct ExecRawOutcome {
     pub redacted: str = "", pub err_msg: str = "",
 }
 
-pub fn run_exec_subprocess(req: ExecRequest, child_env: [str]) -> ExecRawOutcome needs { std.sys.Fs, std.sys.Process } {
+pub fn run_exec_subprocess(req: ExecRequest, child_env: [str]) -> ExecRawOutcome needs { std.sys.Process } {
     let has_code = !req.code.trim().is_empty(); let has_file = !req.file.trim().is_empty()
     if !has_code && !has_file { return ExecRawOutcome { err_msg: "error: specify either code or file for ctx_execute" } }
     let lang = agy_core.ascii_lower(req.language.trim())
@@ -104,7 +104,7 @@ pub fn finalize_exec_in_store(mut store: Store, req: ExecRequest, raw: ExecRawOu
 
 pub fn execute_and_index(mut store: Store, req: ExecRequest) -> (str, bool) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
     let env = build_safe_child_env(req.allowlist)
-    let raw = run_exec_subprocess(req.clone(), env)
+    let raw = run_exec_subprocess(req, env)
     finalize_exec_in_store(mut store, req, raw)
 }
 
@@ -112,7 +112,7 @@ pub struct BatchRawOutcome {
     pub cap: u64 = 0u64, pub all_ok: bool = false, pub redacted: str = "", pub err_msg: str = "",
 }
 
-pub fn run_batch_subprocess(commands: [str], cwd: str, child_env: [str], redact: bool) -> BatchRawOutcome needs { std.sys.Fs, std.sys.Process } {
+pub fn run_batch_subprocess(commands: [str], cwd: str, child_env: [str], redact: bool) -> BatchRawOutcome needs { std.sys.Process } {
     if commands.is_empty() { return BatchRawOutcome { err_msg: "error: no commands provided" } }
     let cap = if commands.len() > 20u64 { 20u64 } else { commands.len() }
     let env_base: Vec<str> = []; for kv in child_env { env_base.push(kv.clone()) }
@@ -225,7 +225,7 @@ priv fn index_one_text(mut store: Store, sid: str, cwd: str, kind: str, lbl: str
     }
 }
 
-pub fn format_ctx_search_hits(queries: [str], scope: str, hit_lists: [Vec<SearchHit>], had_err: bool, redact: bool) -> (str, bool) {
+priv fn format_ctx_search_hits(queries: [str], scope: str, hit_lists: [Vec<SearchHit>], had_err: bool, redact: bool) -> (str, bool) {
     let out = std.bytes.Bytes.new(); let total = 0u64; let qi = 0u64
     for q in queries {
         let qt = q.trim()

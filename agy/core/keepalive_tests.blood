@@ -19,9 +19,9 @@ test "model_profile and keepalive_guards" {
     assert evaluate_keepalive(KeepaliveInput { pings_used: 1u64, ..base.clone() }, cfg, now_due) is .Skip { reason: "max_pings" }
     assert cfg.keepalive_min_tokens == 60000u64
     assert evaluate_keepalive(KeepaliveInput { last_context_tokens: 50000u64, ..base.clone() }, cfg, now_due) is .Skip { reason: "below_roi_tokens" }
-    assert evaluate_keepalive(base.clone(), cfg, 1000i64 + 310_000i64) is .Skip { reason: "expired" }
-    assert evaluate_keepalive(base.clone(), cfg, 1000i64 + 60_000i64) is .Skip { reason: "not_due" }
-    assert evaluate_keepalive(base.clone(), cfg, now_due) is .Fire { message: "[agy-blood TTL Keepalive 1/1] Reply OK only to keep the prompt cache warm. Do not call any tools or modify any files.", .. }
+    assert evaluate_keepalive(base, cfg, 1000i64 + 310_000i64) is .Skip { reason: "expired" }
+    assert evaluate_keepalive(base, cfg, 1000i64 + 60_000i64) is .Skip { reason: "not_due" }
+    assert evaluate_keepalive(base, cfg, now_due) is .Fire { message: "[agy-blood TTL Keepalive 1/1] Reply OK only to keep the prompt cache warm. Do not call any tools or modify any files.", .. }
     assert is_keepalive_prompt("[agy-blood TTL Keepalive 1/1] Reply OK only")
     assert is_keepalive_prompt("[agy-dart TTL Keepalive Manual] Reply OK only")
     let ts_msg = build_keepalive_message(false, 1u64, 1u64, "22:52:18")
@@ -84,7 +84,7 @@ test "schedule guard skips auto keepalive but allows manual warm; task message a
         enabled: true, manual: false, has_schedule: true,
         idle_anchor_ms: 1000000i64, last_context_tokens: 100000u64, model_id: "gemini-4-neon",
     }
-    match evaluate_keepalive(inp.clone(), cfg, 1270000i64) {
+    match evaluate_keepalive(inp, cfg, 1270000i64) {
         .Skip { reason } => assert reason == "active_schedule",
         .Fire { .. } => assert false,
     }

@@ -58,14 +58,14 @@ test "daemon 3-endpoint HTTP (/health, /rpc, /mcp), auth, origin, and old REST r
 
 test "cli global flags, url parser, and non-loopback auth guard" {
     let base = agy_core.Config.default()
-    let g = match parse_global_flags(["daemon", "status", "--url", "http://127.0.0.1:49001", "--json"], base.clone()) { .Ok(v) => v, .Err(_) => { assert false; return } }
+    let g = match parse_global_flags(["daemon", "status", "--url", "http://127.0.0.1:49001", "--json"], base) { .Ok(v) => v, .Err(_) => { assert false; return } }
     assert g.json_mode && !g.help && g.cfg.daemon_host == "127.0.0.1" && g.cfg.daemon_port == 49001u64 && g.rest.len() == 2u64
-    assert parse_global_flags(["daemon", "--port", "99999"], base.clone()) is .Err(_)
-    assert parse_global_flags(["daemon", "--url", "ftp://127.0.0.1:80"], base.clone()) is .Err(_)
-    assert parse_global_flags(["daemon", "--port"], base.clone()) is .Err(_)
-    let g_help = match parse_global_flags(["keepalive", "--help"], base.clone()) { .Ok(v) => v, .Err(_) => { assert false; return } }
+    assert parse_global_flags(["daemon", "--port", "99999"], base) is .Err(_)
+    assert parse_global_flags(["daemon", "--url", "ftp://127.0.0.1:80"], base) is .Err(_)
+    assert parse_global_flags(["daemon", "--port"], base) is .Err(_)
+    let g_help = match parse_global_flags(["keepalive", "--help"], base) { .Ok(v) => v, .Err(_) => { assert false; return } }
     assert g_help.help && g_help.rest.len() == 1u64 && g_help.rest[0] == "keepalive"
-    assert validate_daemon_bind_security(base.clone()) is .Ok(())
+    assert validate_daemon_bind_security(base) is .Ok(())
     assert validate_daemon_bind_security(agy_core.Config { daemon_host: "0.0.0.0", ..base.clone() }) is .Err(_)
     assert validate_daemon_bind_security(agy_core.Config { daemon_host: "0.0.0.0", daemon_token: "tok", ..base }) is .Ok(())
 }

@@ -101,7 +101,7 @@ pub fn Store.set_meta(mut s: Store, key: str, value: str) needs { std.sys.Fs } f
 }
 
 pub fn Store.list_meta_prefix(mut s: Store, prefix: str) -> Vec<(str, str)> needs { std.sys.Fs } fails { bsqlite.Error } {
-    let rows = s.db.query_params("SELECT key, value FROM meta WHERE key >= ? AND key < ?", [bsqlite.OwnedVal.text(prefix.clone()), bsqlite.OwnedVal.text("${prefix}~")])?
+    let rows = s.db.query_params("SELECT key, value FROM meta WHERE key >= ? AND key < ?", [bsqlite.OwnedVal.text(prefix), bsqlite.OwnedVal.text("${prefix}~")])?
     let out: Vec<(str, str)> = []
     for i in 0..rows.len() { out.push((cell_str(rows, i, 0u64), cell_str(rows, i, 1u64))) }
     out

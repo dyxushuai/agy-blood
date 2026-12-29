@@ -137,7 +137,7 @@ priv fn handle_mcp_post(mut st: DaemonState, surface: str, req: http.Request) ->
     if std.bytes.trim_ascii(body).is_empty() { return http.Response.error_json(400u16, "bad_request", "empty MCP request body") }
     let ts = now_ms()
     let (incoming_sid, req_cwd, req_agy_sid) = mcp_req_headers(req)
-    let (sid, ms) = match resolve_mcp_session(mut st, surface, body, incoming_sid, req_cwd.clone(), req_agy_sid.clone(), ts) {
+    let (sid, ms) = match resolve_mcp_session(mut st, surface, body, incoming_sid, req_cwd, req_agy_sid, ts) {
         .Ok(pair) => move pair,
         .Err(resp) => return move resp,
     }
@@ -312,7 +312,7 @@ priv fn finish_slow_results(
             let _ = session.reply_tool(call_id, move tool_res)
             let outbound = session.take_outbound(); let now = now_ms()
             let close = !keep_alive || conns.len_linear() >= MAX_ACTIVE_CONNS
-            let sent = send_http_resp(cfd, encode_mcp_outbound(sid.clone(), outbound), mut date_cache, mut tx, close)
+            let sent = send_http_resp(cfd, encode_mcp_outbound(sid, outbound), mut date_cache, mut tx, close)
             if !st.deleted_mcp_sessions.contains(sid) && st.mcp_sessions.get_view(sid) is .None {
                 st.mcp_sessions.insert(sid, McpHttpSession { surface, session: move session, default_cwd, session_id, created_ms, last_seen_ms: now })
             }
@@ -376,13 +376,13 @@ priv fn process_conn(
                     let (incoming_sid, req_cwd, req_agy_sid) = mcp_req_headers(req)
                     if !std.bytes.trim_ascii(body).is_empty() && !incoming_sid.is_empty() && !st.deleted_mcp_sessions.contains(incoming_sid) {
                         let surf = if path == "/mcp/fast" { "fast" } else if path == "/mcp/context" { "context" } else { "unified" }
-                        if resolve_mcp_session(mut st, surf, body, incoming_sid, req_cwd.clone(), req_agy_sid.clone(), t0) is .Ok((sid, ms)) {
+                        if resolve_mcp_session(mut st, surf, body, incoming_sid, req_cwd, req_agy_sid, t0) is .Ok((sid, ms)) {
                             let McpHttpSession { surface: ms_surf, session: ms_sess, default_cwd: ms_cwd, session_id: ms_sid, created_ms: ms_created, last_seen_ms: _ } = move ms
                             let eff_cwd = if !req_cwd.is_empty() { req_cwd } else { ms_cwd.clone() }
                             let eff_sid = if !req_agy_sid.is_empty() { req_agy_sid } else { ms_sid.clone() }
                             if move ms_sess.feed(body) is .Some(.CallTool { call }) {
                                 let jid = st.next_job_id; st.next_job_id += 1u64
-                                match try_prepare_slow_tool(mut st, jid, call.name, call.arguments_raw, eff_cwd.clone(), eff_sid.clone()) {
+                                match try_prepare_slow_tool(mut st, jid, call.name, call.arguments_raw, eff_cwd, eff_sid) {
                                     .Some(.Ok(item)) => {
                                         if std.sync.Channel.try_send(work_ch, move item) is .Ok(_) {
                                             st.metrics.slow_jobs_offloaded += 1u64

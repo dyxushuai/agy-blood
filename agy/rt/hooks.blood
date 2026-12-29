@@ -27,7 +27,7 @@ priv fn read_text_opt(path: str) -> Option<str> needs { std.sys.Fs } { let o: Op
 priv fn invalidate_and_record_mod(mut st: DaemonState, session_id: str, base: str, p: str) needs { std.sys.Fs, std.sys.Clock } {
     if p.is_empty() { return }
     let abs = canonical_path(base, p)
-    st.invalidate_path_globally(abs.clone())
+    st.invalidate_path_globally(abs)
     record_mod_file(mut st.store, session_id, base, abs)
 }
 
@@ -163,11 +163,11 @@ priv fn evaluate_read_tool(mut st: DaemonState, proto: agy_core.HookProtocol, to
     let ext = agy_core.ext_of_path(abs)
     let low_abs = agy_core.ascii_lower(abs)
     let is_instr = low_abs.ends_with("/agents.md") || low_abs.ends_with("/gemini.md") || low_abs.ends_with("/claude.md") || low_abs.ends_with("/skill.md")
-    let user_ex = false
-    for ex in st.cfg.exempt_extensions { if ext == agy_core.ascii_lower(ex) { user_ex = true; break } }
-    if !user_ex {
+    let user_ex = for ex in st.cfg.exempt_extensions {
+        if ext == agy_core.ascii_lower(ex) { break true }
+    } else {
         let leaf = agy_core.path_leaf(abs)
-        for pat in st.cfg.exempt_paths { if agy_core.glob_match(pat, abs) || agy_core.glob_match(pat, leaf) { user_ex = true; break } }
+        for pat in st.cfg.exempt_paths { if agy_core.glob_match(pat, abs) || agy_core.glob_match(pat, leaf) { break true } } else { false }
     }
     if agy_core.is_binary_or_exempt_ext(ext) || is_instr || user_ex || (tool_name == "view_file" && (args.get("StartPage") is .Some(_) || args.get("EndPage") is .Some(_))) {
         return agy_core.encode_pre_tool_allow(proto)

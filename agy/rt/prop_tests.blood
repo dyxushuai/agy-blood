@@ -211,7 +211,7 @@ test "dogfood regressions: sliding tail, checkpoint classifier, repo_cache, wal,
         let root = td.path()
         let db_path = std.path.join(root, "df.db")
         let cfg = agy_core.Config.default()
-        let st = DaemonState.open(cfg.clone(), db_path, root, root)?
+        let st = DaemonState.open(cfg, db_path, root, root)?
         defer DaemonState.close(move st)
 
         // 1. Sliding-tail compaction ID stability (step_index stays identical as lines shift)
@@ -275,7 +275,7 @@ test "seeded rpc auth origin and jsonrpc error code precedence" (seed: u64) {
         let root = td.path()
         let cfg = agy_core.Config.default()
         cfg.daemon_token = "tok-${t.uint_span(100u64, 999u64)}"
-        let st = DaemonState.open(cfg.clone(), std.path.join(root, "r.db"), root, root)?
+        let st = DaemonState.open(cfg, std.path.join(root, "r.db"), root, root)?
         defer DaemonState.close(move st)
         assert call_daemon_http(mut st, "POST", "/rpc", "Origin: https://evil.example\r\n", "{}").status == 403u16
         assert call_daemon_http(mut st, "POST", "/rpc", "", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"daemon.stats\"}").status == 401u16
@@ -350,7 +350,7 @@ test "seeded keepalive overrides persist across daemon reopen" (seed: u64) {
         let s = !g
         let cid = "conv-${t.uint_span(10u64, 9999u64)}"
         {
-            let st1 = DaemonState.open(cfg.clone(), db, root, root)?
+            let st1 = DaemonState.open(cfg, db, root, root)?
             defer DaemonState.close(move st1)
             assert st1.set_keepalive_override("", g) is .Ok(_)
             assert st1.set_keepalive_override(cid, s) is .Ok(_)

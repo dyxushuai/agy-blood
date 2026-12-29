@@ -60,7 +60,7 @@ pub fn run_apply_edits(ws: Workspace, edits: [FileEdit], opts: ApplyEditsOptions
                 if opts.best_effort { errors.push("${pw.rel}: parent mkdir failed"); continue }
                 write_err = .Some("${pw.rel}: failed to create parent directory"); break
             }
-            if (try { std.sys.write_text(pw.abs, pw.new_content.clone())? }) is .Ok(_) { written.push(pw.clone()) }
+            if (try { std.sys.write_text(pw.abs, pw.new_content)? }) is .Ok(_) { written.push(pw.clone()) }
             else if opts.best_effort { errors.push("${pw.rel}: write failed") }
             else { write_err = .Some("${pw.rel}: write failed"); break }
         }

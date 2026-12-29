@@ -280,12 +280,11 @@ pub fn filter_cli_output(rule_id: str, raw: str, exit_code: i64, max_bytes: u64)
             }
         }
         let body_bud = if max_bytes > 96u64 { max_bytes - 96u64 } else { max_bytes }
-        let truncated = false
-        for i in 0..lines.len() {
+        let truncated = for i in 0..lines.len() {
             let l = lines[i]
-            if out.len() + l.len() + 1u64 > body_bud { truncated = true; break }
+            if out.len() + l.len() + 1u64 > body_bud { break true }
             out.push_str("$l\n")
-        }
+        } else { false }
         if truncated {
             out.push_str("... [diff truncated; use ctx_search with sourceId for remaining hunks]\n")
         }

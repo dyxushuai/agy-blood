@@ -10,14 +10,14 @@ pub const SAFETY_CURSOR_CAP: u64 = 64u64
 
 pub fn canonical_path(base: str, raw: str) -> str needs { std.sys.Fs } {
     let norm = std.path.normalize(if raw.starts_with("/") { raw.clone() } else { std.path.join(base, raw) })
-    match try { std.sys.Fs.resolve(norm.clone())? } { .Ok(r) => r, .Err(_) => norm }
+    match try { std.sys.Fs.resolve(norm)? } { .Ok(r) => r, .Err(_) => norm }
 }
 
 pub fn canonical_worktree(raw: str) -> str needs { std.sys.Fs } {
     let t = raw.trim()
     if t.is_empty() || t == "." { return t }
     let norm = std.path.normalize(t)
-    match try { std.sys.Fs.resolve(norm.clone())? } { .Ok(r) => r, .Err(_) => norm }
+    match try { std.sys.Fs.resolve(norm)? } { .Ok(r) => r, .Err(_) => norm }
 }
 
 pub struct CachedOutline { pub mtime_ns: i64, pub file_size: i64, pub rendered: str, pub last_used_ms: i64 }
@@ -384,7 +384,7 @@ pub fn DaemonState.dispatch_tool(
         return mcp.Tool.Result.text(run_batch_search_cached(ws, parse_search_queries(r), ju64(r, "maxChars"), st.cfg.secret_redaction, mut st.file_text_cache, mut st.walk_lru, now_ms()))
     }
     if name == "run_checks" {
-        let ws = match try { Workspace.open(cwd.clone())? } { .Ok(w) => w, .Err(_) => return mcp.Tool.Result.error("failed to resolve workspace: $cwd") }
+        let ws = match try { Workspace.open(cwd)? } { .Ok(w) => w, .Err(_) => return mcp.Tool.Result.error("failed to resolve workspace: $cwd") }
         let outcome = run_checks_detailed(ws, parse_check_cmds(r), ju64(r, "concurrency"), ju64(r, "timeoutSec"), jstr(r, "outputMode"), ju64(r, "maxChars"), st.cfg.secret_redaction)
         let (txt, ok, indexed) = finalize_checks_in_store(mut st.store, cwd, sid, outcome)
         if indexed { st.invalidate_hot_chunks() }
