@@ -286,7 +286,7 @@ pub fn handle_post_tool_use(mut st: DaemonState, raw_stdin: str, env_root: str, 
     } else if tool_name == "manage_task" {
         if agy_core.ascii_lower(first_str(args, ["Action", "action"])) == "kill" {
             let direct_conv = agy_core.resolve_direct_conv_id(root, env_conv)
-            if direct_conv != "default" && st.keepalive_sessions.lookup(direct_conv) is .Some(kr) {
+            if direct_conv != "default" && st.keepalive_sessions.get_cloned(direct_conv) is .Some(kr) {
                 kr.has_active_cron = false; kr.schedule_suppress_until_ms = 0i64
                 st.keepalive_sessions.insert(direct_conv.clone(), kr)
             }

@@ -323,16 +323,17 @@ pub fn Store.search(
         let (sc_sql, sc_params) = scope_sql_clause(sc, "b.")
         let fts_params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(fts_q)]
         for p in sc_params { fts_params.push(p.clone()) }
-        let fts_rows = try {
+        if (try {
             s.db.query_params("SELECT b.source_id, b.ord, b.title, b.body FROM chunks f JOIN chunk_bodies b ON b.id = f.rowid WHERE chunks MATCH ?${sc_sql} LIMIT 200", fts_params)?
-        } catch { _ => s.db.query("SELECT 1 WHERE 0")? }
-        let items: Vec<(str, i64, str, str)> = Vec.with_capacity(fts_rows.len())
-        for r in 0..fts_rows.len() {
-            let body = cell_str(fts_rows, r, 3u64)
-            if agy_core.ascii_lower(body).contains(q_lower) { exact_fts_hits += 1u64 }
-            items.push((cell_str(fts_rows, r, 0u64), cell_i64(fts_rows, r, 1u64), cell_str(fts_rows, r, 2u64), body))
+        }) is .Ok(fts_rows) {
+            let items: Vec<(str, i64, str, str)> = Vec.with_capacity(fts_rows.len())
+            for r in 0..fts_rows.len() {
+                let body = cell_str(fts_rows, r, 3u64)
+                if agy_core.ascii_lower(body).contains(q_lower) { exact_fts_hits += 1u64 }
+                items.push((cell_str(fts_rows, r, 0u64), cell_i64(fts_rows, r, 1u64), cell_str(fts_rows, r, 2u64), body))
+            }
+            merge_rrf(items, q_terms, mut scores, mut sids, mut ords, mut titles, mut bodies)
         }
-        merge_rrf(items, q_terms, mut scores, mut sids, mut ords, mut titles, mut bodies)
     }
     // Pass 2: scoped chunk_bodies substring scan for CJK, arbitrary substrings, or FTS5 misses.
     let need_hits = limit + offset

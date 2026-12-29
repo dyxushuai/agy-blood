@@ -148,7 +148,7 @@ test "seeded ctx_execute post_tool_use and stop no_db" (seed: u64) {
         let st = DaemonState.open(cfg, db_path, td.path(), td.path())?
         defer DaemonState.close(move st)
         assert handle_stop(mut st, "{\"conversationId\":\"s1\"}", "s1") == STOP_ALLOW_JSON
-        assert st.keepalive_sessions.lookup("s1") is .Some(kr) && !kr.is_running && kr.idle_anchor_ms > 0i64
+        assert st.keepalive_sessions.get_cloned("s1") is .Some(kr) && !kr.is_running && kr.idle_anchor_ms > 0i64
         let tag = "tok${t.uint_span(1u64, 9999u64)}"
         let (out_sh, ok_sh) = execute_and_index(mut st.store, ExecRequest { language: "shell", code: "echo $1", args: [tag.clone()], cwd: td.path(), session_id: "s1", redact: false })
         assert ok_sh && out_sh.contains(tag)

@@ -364,11 +364,6 @@ pub fn scan_regex_bytes(raw: [u8], matcher: regex.Matcher, mut sc: regex.Scratch
     (!line_hits.is_empty(), line_hits)
 }
 
-pub fn scan_regex_file(txt: str, matcher: regex.Matcher, mut sc: regex.Scratch, mut spans: buf<regex.Span>, is_single_regex: bool, multiline: bool, files_only: bool) -> (bool, Vec<u64>) {
-    let raw_b = std.bytes.of_str(txt)
-    scan_regex_bytes(raw_b.view_of(), matcher, mut sc, mut spans, is_single_regex, multiline, files_only)
-}
-
 /// Whole-file SIMD prefilter + scratch-reusing span search (zero allocs/splits on non-matching files).
 priv fn run_content_simd(files: Vec<(str, str)>, q: SearchQuery, mut file_cache: Map<str, CachedFileText>, mut checked_in_batch: Set<str>, ts: i64) -> str needs { std.sys.Fs } {
     let cap = clamp_results(q.max_results)
@@ -379,6 +374,7 @@ priv fn run_content_simd(files: Vec<(str, str)>, q: SearchQuery, mut file_cache:
     }
     let sc = regex.Scratch.new()
     let spans: buf<regex.Span> = std.buf.new<regex.Span>()
+    let scan_buf = std.bytes.Bytes.new()
     let out = std.bytes.Bytes.new()
     let total_hits = 0u64
     let ctx = if q.context_lines > 5u64 { 5u64 } else { q.context_lines }
@@ -388,14 +384,21 @@ priv fn run_content_simd(files: Vec<(str, str)>, q: SearchQuery, mut file_cache:
         if total_hits >= cap { break }
         let (abs, rel) = files[i]
         let big = ensure_file_cached(abs, mut file_cache, mut checked_in_batch, ts)
-        let txt: str = match big {
-            .Some(t) => t,
-            .None => match file_cache.get_view(abs) { .Some(cf) => cf.content.clone(), .None => continue },
+        if big is .Some(txt) {
+            scan_buf.clear()
+            scan_buf.push_str(txt)
+            let (matched, line_hits) = scan_regex_bytes(scan_buf.view_of(), matcher, mut sc, mut spans, is_single_regex, q.multiline, files_only)
+            if !matched { continue }
+            if files_only && !is_single_regex { total_hits += 1u64; out.push_str("$rel\n"); continue }
+            emit_file_hits(rel, txt, line_hits, q.output_mode, ctx, cap, mut total_hits, mut out)
+        } else if file_cache.get_view(abs) is .Some(cf) {
+            scan_buf.clear()
+            scan_buf.push_str(cf.content)
+            let (matched, line_hits) = scan_regex_bytes(scan_buf.view_of(), matcher, mut sc, mut spans, is_single_regex, q.multiline, files_only)
+            if !matched { continue }
+            if files_only && !is_single_regex { total_hits += 1u64; out.push_str("$rel\n"); continue }
+            emit_file_hits(rel, cf.content, line_hits, q.output_mode, ctx, cap, mut total_hits, mut out)
         }
-        let (matched, line_hits) = scan_regex_file(txt, matcher, mut sc, mut spans, is_single_regex, q.multiline, files_only)
-        if !matched { continue }
-        if files_only && !is_single_regex { total_hits += 1u64; out.push_str("$rel\n"); continue }
-        emit_file_hits(rel, txt, line_hits, q.output_mode, ctx, cap, mut total_hits, mut out)
     }
     if total_hits == 0u64 { "(no matches)\n" } else { out.into_str_lossy() }
 }

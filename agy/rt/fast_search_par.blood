@@ -1,3 +1,6 @@
+// Kernel: collect_lit_lines and collect_icase_lines scan raw file bytes with AVX2/SIMD prefilters and zero per-file allocations.
+// Reference: agy/rt/fast_search.blood#run_literal_fast
+// Test: agy/rt/prop_tests.blood#seeded batch_search simd matches naive line scan and git allowlist
 /// Multi-core parallel `batch_search`: 16-core cold walk + zero-alloc raw-byte SIMD scan.
 namespace agy_rt
 

@@ -43,8 +43,8 @@ pub linear struct DaemonState {
     pub file_text_cache: Map<str, CachedFileText>, pub walk_lru: Map<str, CachedWalk>, pub ws_cache: Map<str, CachedWs>,
     pub hot_chunks: Vec<HotChunk>, pub hot_loaded: bool = false, pub hot_complete: bool = false,
     pub transcript_cursors: Map<str, TranscriptCursor>, pub safety_cursors: Map<str, SafetyFileCursor>,
-    pub safety_summary: agy_core.SafetySummary, pub keepalive_sessions: Map<str, KeepaliveRuntime>,
-    pub mcp_sessions: Map<str, McpHttpSession>, pub deleted_mcp_sessions: Map<str, i64>,
+    pub safety_summary: agy_core.SafetySummary, pub keepalive_sessions: std.SecureMap<str, KeepaliveRuntime>,
+    pub mcp_sessions: std.SecureMap<str, McpHttpSession>, pub deleted_mcp_sessions: std.SecureMap<str, i64>,
     pub metrics: DaemonMetrics, pub last_telemetry_ms: i64 = 0i64, pub last_dir_scan_ms: i64 = 0i64,
     pub cached_log_dir_mtime_ns: i64 = 0i64,
     pub cached_safety_logs: Vec<str>,
@@ -99,7 +99,7 @@ pub fn parse_edits_json(r: std.json.DocNode, ws: Workspace) -> (Vec<FileEdit>, V
 }
 
 priv fn ensure_ka(mut st: DaemonState, conv_id: str) -> KeepaliveRuntime {
-    match st.keepalive_sessions.lookup(conv_id) { .Some(kr) => kr, .None => KeepaliveRuntime { conv_id: conv_id.clone() } }
+    match st.keepalive_sessions.get_cloned(conv_id) { .Some(kr) => kr, .None => KeepaliveRuntime { conv_id: conv_id.clone() } }
 }
 
 priv fn load_persisted_keepalive(mut st: DaemonState) needs { std.sys.Fs } {
@@ -132,13 +132,16 @@ pub fn DaemonState.set_keepalive_override(mut st: DaemonState, conv_id: str, ena
     .Ok(())
 }
 
-pub fn DaemonState.open(cfg: agy_core.Config, db_path: str, home: str, default_cwd: str) -> DaemonState needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error, std.sys.IoError } {
+pub fn DaemonState.open(cfg: agy_core.Config, db_path: str, home: str, default_cwd: str) -> DaemonState needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { bsqlite.Error, std.sys.IoError } {
+    let keepalive_sessions: std.SecureMap<str, KeepaliveRuntime> = std.SecureMap.new()?
+    let mcp_sessions: std.SecureMap<str, McpHttpSession> = std.SecureMap.new()?
+    let deleted_mcp_sessions: std.SecureMap<str, i64> = std.SecureMap.new()?
     let store = Store.open(db_path, false)?
     let st = DaemonState {
         store, cfg: cfg.clone(), home: home.clone(), default_cwd: default_cwd.clone(), started_ms: now_ms(),
         outline_lru: Map.new(), repo_snap_cache: Map.new(), file_text_cache: Map.new(), walk_lru: Map.new(), ws_cache: Map.new(), hot_chunks: [],
         transcript_cursors: Map.new(), safety_cursors: Map.new(), safety_summary: agy_core.SafetySummary {},
-        keepalive_sessions: Map.new(), mcp_sessions: Map.new(), deleted_mcp_sessions: Map.new(),
+        keepalive_sessions, mcp_sessions, deleted_mcp_sessions,
         cached_safety_logs: [], req_latencies_ms: [], metrics: DaemonMetrics {},
     }
     load_persisted_keepalive(mut st)
@@ -275,7 +278,7 @@ pub fn DaemonState.gc_expired(mut st: DaemonState, ts: i64) {
         }
     }
     for k in ek {
-        if st.keepalive_sessions.lookup(k) is .Some(kr) {
+        if st.keepalive_sessions.get_cloned(k) is .Some(kr) {
             kr.schedule_suppress_until_ms = 0i64
             st.keepalive_sessions.insert(k.clone(), kr)
         }
