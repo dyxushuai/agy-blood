@@ -74,7 +74,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.blood
-          key: blood-0.0.25-${{ runner.os }}-${{ runner.arch }}
+          key: blood-0.0.26-${{ runner.os }}-${{ runner.arch }}
 
       - name: Cache Blood packages
         uses: actions/cache@v4
@@ -82,11 +82,11 @@ jobs:
           path: ~/.cache/blood/pkgs
           key: blood-pkgs-${{ runner.os }}-${{ hashFiles('package.lock') }}
 
-      - name: Install pinned Blood 0.0.25
+      - name: Install pinned Blood 0.0.26
         run: |
           if [ ! -x "$HOME/.blood/bin/blood" ]; then
-            curl -fsSLO https://github.com/anomalyco/blood/raw/v0.0.25/tools/install/install.sh
-            sh install.sh --version 0.0.25
+            curl -fsSLO https://github.com/anomalyco/blood/raw/v0.0.26/tools/install/install.sh
+            sh install.sh --version 0.0.26
             rm -f install.sh
           fi
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"

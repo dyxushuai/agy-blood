@@ -4,7 +4,7 @@ Follow these steps to set up a development checkout, verify changes, and submit 
 
 ## Prerequisites
 
-- Blood `0.0.25` installed under `$HOME/.blood/bin/blood`.
+- Blood `0.0.26` installed under `$HOME/.blood/bin/blood`.
 - `clang`, `ld.lld`, and `ripgrep` (`rg`).
 - Python `3.12` or newer for verification scripts and LLMEO checks.
 - Node.js `22` or newer with `everystate` `0.4.13` for TLA+ model checking (optional for doc-only changes).

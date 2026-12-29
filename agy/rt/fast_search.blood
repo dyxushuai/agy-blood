@@ -84,9 +84,9 @@ pub fn collect_workspace_files(ws: Workspace, start_dir: str, glob_filter: str, 
 }
 
 pub fn make_walk_options(roots: Vec<str>, sorted: bool, max_depth: u64) -> walk.Options {
-    let opts = walk.Options.new(roots)
+    let opts = walk.Options.from_strs(roots)
     opts.sorted = sorted
-    opts.max_depth = max_depth
+    opts.max_depth = if max_depth == 0u64 { .None } else { .Some(max_depth) }
     let ign_dirs: [str; 24] = [".git",".hg",".svn","node_modules","dist","build","out","target",".next",".nuxt",".svelte-kit",".cache",".turbo","coverage","__pycache__",".venv","venv",".tox",".pytest_cache",".mypy_cache",".ruff_cache",".gradle",".idea","vendor"]
     for i in 0..ign_dirs.len() { opts.excludes.push(walk.Glob.parse("${ign_dirs[i]}/")) }
     opts
@@ -106,24 +106,25 @@ pub fn file_passes_filters(ws: Workspace, abs: str, rel: str, name: str, glob_fi
 
 pub fn collect_workspace_files_tracked(ws: Workspace, start_dir: str, glob_filter: str, file_type: str, max_files: u64, sort_by: str) -> (Vec<(str, str)>, bool, Vec<(str, i64)>) needs { std.sys.Fs } {
     let opts = make_walk_options([start_dir.clone()], sort_by != "mtime", 0u64)
-    let w = walk.Walk.new(opts); let out: Vec<(str, str)> = []; let truncated = false
+    let w = walk.Walk.new(move opts); let out: Vec<(str, str)> = []; let truncated = false
     let dirs: Vec<(str, i64)> = []; let too_many_dirs = false
     if (try { std.sys.Fs.stat(start_dir)? }) is .Ok(st) { dirs.push((start_dir.clone(), st.modified.ns)) }
     while w.next() is .Some(entry) {
-        let rel = relative_to_root(entry.path, ws.root)
+        let ep = entry.path.to_str_lossy()
+        let rel = relative_to_root(ep, ws.root)
         let skip = for seg in rel.split("/") { if agy_core.is_default_ignored_dir(seg) { break true } } else { false }
         if skip { continue }
         if entry.kind == std.sys.FileKind.Dir {
-            if !too_many_dirs && entry.path != start_dir {
+            if !too_many_dirs && ep != start_dir {
                 if dirs.len() >= MAX_TRACKED_DIRS { too_many_dirs = true; dirs.clear() }
-                else if (try { std.sys.Fs.stat(entry.path)? }) is .Ok(ds) { dirs.push((entry.path, ds.modified.ns)) }
+                else if (try { std.sys.Fs.stat(ep)? }) is .Ok(ds) { dirs.push((ep, ds.modified.ns)) }
             }
             continue
         }
         if entry.kind != std.sys.FileKind.File { continue }
-        if !file_passes_filters(ws, entry.path, rel, entry.name, glob_filter, file_type) { continue }
+        if !file_passes_filters(ws, ep, rel, entry.name.to_str_lossy(), glob_filter, file_type) { continue }
         if out.len() >= max_files { truncated = true; break }
-        out.push((entry.path, rel))
+        out.push((ep, rel))
     }
     (out, truncated, if too_many_dirs { [] } else { dirs })
 }

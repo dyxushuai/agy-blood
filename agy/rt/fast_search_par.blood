@@ -206,21 +206,22 @@ priv fn collect_workspace_files_parallel(ws: Workspace, start_dir: str, glob_fil
     let w_seed = walk.Walk.new(make_walk_options([start_dir.clone()], false, 2u64))
     let ws_root_v: view str = ws.root
     while w_seed.next() is .Some(entry) {
-        let rel = relative_to_root(entry.path, ws_root_v)
+        let ep = entry.path.to_str_lossy()
+        let rel = relative_to_root(ep, ws_root_v)
         let skip = for seg in rel.split("/") { if agy_core.is_default_ignored_dir(seg) { break true } } else { false }
         if skip { continue }
         if entry.kind == std.sys.FileKind.Dir {
             if entry.depth == 2u64 {
-                subtrees.push(entry.path)
-            } else if !too_many_dirs && entry.path != start_dir {
+                subtrees.push(ep)
+            } else if !too_many_dirs && ep != start_dir {
                 if root_dirs.len() >= MAX_TRACKED_DIRS { too_many_dirs = true; root_dirs.clear() }
-                else if (try { std.sys.Fs.stat(entry.path)? }) is .Ok(ds) { root_dirs.push((entry.path, ds.modified.ns)) }
+                else if (try { std.sys.Fs.stat(ep)? }) is .Ok(ds) { root_dirs.push((ep, ds.modified.ns)) }
             }
             continue
         }
         if entry.kind != std.sys.FileKind.File { continue }
-        if !file_passes_filters(ws, entry.path, rel, entry.name, glob_filter, file_type) { continue }
-        seed_files.push((entry.path, rel))
+        if !file_passes_filters(ws, ep, rel, entry.name.to_str_lossy(), glob_filter, file_type) { continue }
+        seed_files.push((ep, rel))
     }
     let merged_files: Vec<(str, str)> = seed_files
     if !subtrees.is_empty() {
@@ -241,19 +242,20 @@ priv fn collect_workspace_files_parallel(ws: Workspace, start_dir: str, glob_fil
                 }
                 let ww = walk.Walk.new(make_walk_options([sub.clone()], false, 0u64))
                 while ww.next() is .Some(e) {
-                    let r = relative_to_root(e.path, ws_root_v)
+                    let ep = e.path.to_str_lossy()
+                    let r = relative_to_root(ep, ws_root_v)
                     let sk = for seg in r.split("/") { if agy_core.is_default_ignored_dir(seg) { break true } } else { false }
                     if sk { continue }
                     if e.kind == std.sys.FileKind.Dir {
                         if !ltoo {
                             if ldirs.len() >= MAX_TRACKED_DIRS { ltoo = true; ldirs.clear() }
-                            else if (try { std.sys.Fs.stat(e.path)? }) is .Ok(ds) { ldirs.push((e.path, ds.modified.ns)) }
+                            else if (try { std.sys.Fs.stat(ep)? }) is .Ok(ds) { ldirs.push((ep, ds.modified.ns)) }
                         }
                         continue
                     }
                     if e.kind != std.sys.FileKind.File { continue }
-                    if !file_passes_filters(ws, e.path, r, e.name, glob_filter, file_type) { continue }
-                    lfiles.push((e.path, r))
+                    if !file_passes_filters(ws, ep, r, e.name.to_str_lossy(), glob_filter, file_type) { continue }
+                    lfiles.push((ep, r))
                     if lfiles.len() > MAX_SEARCH_FILES { break }
                 }
             }

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-BLOOD_VER="0.0.25"
+BLOOD_VER="0.0.26"
 BLOOD_DIR="$HOME/.blood/toolchains/v${BLOOD_VER}"
 if [ ! -x "${BLOOD_DIR}/blood" ]; then
   mkdir -p "${BLOOD_DIR}"

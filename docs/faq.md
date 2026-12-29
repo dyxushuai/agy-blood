@@ -4,7 +4,7 @@ These concise answers explain what `agy-blood` provides, where it keeps state, a
 
 ## What is agy-blood?
 
-`agy-blood` is a self-contained native Blood (`0.0.25`) C/S MCP daemon, lifecycle-hook runtime, and audit CLI for Google Antigravity, Claude Code, Codex CLI, and Pi. It compiles to one multicall binary providing `12` Streamable HTTP MCP tools (`4` fast on `/mcp/fast` and `8` context on `/mcp/context`), `5` lifecycle hooks forwarded via `POST /rpc` plus `cli-filter`, shared LRU and `hot_chunks` caches, opt-in KV-cache TTL keepalive, SQLite WAL storage (schema `blood-2`) with FTS5 and CJK substring search, and Antigravity `1.6.4` cache and safety audits.
+`agy-blood` is a self-contained native Blood (`0.0.26`) C/S MCP daemon, lifecycle-hook runtime, and audit CLI for Google Antigravity, Claude Code, Codex CLI, and Pi. It compiles to one multicall binary providing `12` Streamable HTTP MCP tools (`4` fast on `/mcp/fast` and `8` context on `/mcp/context`), `5` lifecycle hooks forwarded via `POST /rpc` plus `cli-filter`, shared LRU and `hot_chunks` caches, opt-in KV-cache TTL keepalive, SQLite WAL storage (schema `blood-2`) with FTS5 and CJK substring search, and Antigravity `1.6.4` cache and safety audits.
 
 ## Does agy-blood require Node.js or custom C FFI?
 

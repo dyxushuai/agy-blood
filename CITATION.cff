@@ -8,7 +8,7 @@ license: MIT
 repository-code: "https://github.com/dyxushuai/agy-blood"
 url: "https://dyxushuai.github.io/agy-blood/"
 abstract: >-
-  agy-blood is a self-contained native Blood 0.0.25 C/S MCP daemon,
+  agy-blood is a self-contained native Blood 0.0.26 C/S MCP daemon,
   lifecycle-hook runtime, and audit CLI for Google Antigravity, Claude Code,
   Codex CLI, and Pi. Compiled to a single multicall binary with zero Node.js
   dependency and zero custom C FFI, it provides 12 Streamable HTTP MCP tools

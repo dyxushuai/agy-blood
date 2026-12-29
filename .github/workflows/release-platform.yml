@@ -18,7 +18,7 @@ jobs:
     runs-on: ${{ inputs.platform == 'macos-arm64' && 'macos-latest' || 'ubuntu-latest' }}
     env:
       PLATFORM: ${{ inputs.platform }}
-      BLOOD_SHA: ${{ inputs.platform == 'macos-arm64' && 'd480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566' || '0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84' }}
+      BLOOD_SHA: ${{ inputs.platform == 'macos-arm64' && 'd057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028' || '48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6' }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -44,8 +44,8 @@ jobs:
       - name: Cache Blood toolchain
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
-          path: ~/.blood/toolchains/v0.0.25
-          key: blood-0.0.25-${{ env.PLATFORM }}-${{ env.BLOOD_SHA }}
+          path: ~/.blood/toolchains/v0.0.26
+          key: blood-0.0.26-${{ env.PLATFORM }}-${{ env.BLOOD_SHA }}
 
       - name: Cache Blood package store
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
@@ -55,7 +55,7 @@ jobs:
           restore-keys: |
             blood-cache-${{ env.PLATFORM }}-
 
-      - name: Install Blood 0.0.25
+      - name: Install Blood 0.0.26
         run: bash scripts/install-release-blood.sh
 
       - name: Fetch Blood dependencies
