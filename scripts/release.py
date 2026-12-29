@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bump and verify agy-blood release versions, dates, and generated artifacts."""
+"""Bump and verify agy-blood release versions, toolchain SSOT, live counts, and artifacts."""
 
 from __future__ import annotations
 
@@ -46,12 +46,48 @@ DATE_RULES: tuple[tuple[str, str, str], ...] = (
     ("site/sitemap.xml", r"(<lastmod>)\d{4}-\d{2}-\d{2}(</lastmod>)", r"\g<1>{date}\g<2>"),
 )
 
+BLOOD_DOC_FILES: tuple[str, ...] = (
+    "scripts/install.sh",
+    "README.md",
+    "CONTRIBUTING.md",
+    "CITATION.cff",
+    "codemeta.json",
+    "docs/comparison.md",
+    "docs/faq.md",
+    "llms.txt",
+    "site/index.html",
+)
+
+COUNT_WORDS: dict[int, str] = {
+    1: "one",
+    2: "two",
+    3: "three",
+    4: "four",
+    5: "five",
+    6: "six",
+    7: "seven",
+    8: "eight",
+    9: "nine",
+    10: "ten",
+}
+
 
 def _read_canonical_version(root: Path) -> str:
     text = (root / "agy/core/util.blood").read_text(encoding="utf-8")
     m = re.search(r'pub const VERSION: str = "([^"]+)"', text)
     if not m:
         raise RuntimeError("could not find pub const VERSION in agy/core/util.blood")
+    return m.group(1)
+
+
+def _read_blood_toolchain(root: Path) -> str:
+    env_path = root / "scripts/blood-toolchain.env"
+    if not env_path.is_file():
+        raise RuntimeError("missing scripts/blood-toolchain.env")
+    text = env_path.read_text(encoding="utf-8")
+    m = re.search(r"^BLOOD_VERSION=(\S+)$", text, flags=re.MULTILINE)
+    if not m:
+        raise RuntimeError("missing BLOOD_VERSION in scripts/blood-toolchain.env")
     return m.group(1)
 
 
@@ -79,6 +115,73 @@ def bump_version(root: Path, ver: str, rel_date: str) -> None:
     build_llms_txt.write_artifacts(root)
 
 
+def _check_blood_toolchain(root: Path, errors: list[str]) -> None:
+    try:
+        bver = _read_blood_toolchain(root)
+    except RuntimeError as exc:
+        errors.append(f"[toolchain] {exc}")
+        return
+
+    ws_text = (root / "workspace.blood").read_text(encoding="utf-8")
+    wm = re.search(r'toolchain:\s*"([^"]+)"', ws_text)
+    if not wm or wm.group(1) != bver:
+        errors.append(f"[toolchain] workspace.blood toolchain ({wm.group(1) if wm else 'missing'}) != {bver}")
+
+    lock_text = (root / "package.lock").read_text(encoding="utf-8")
+    refs = re.findall(r'ref:\s*"refs/tags/v([^"]+)"', lock_text)
+    bad_refs = sorted({r for r in refs if r != bver})
+    if bad_refs:
+        errors.append(f"[toolchain] package.lock has mismatched refs {bad_refs} (expected {bver})")
+
+    for rel in BLOOD_DOC_FILES:
+        fp = root / rel
+        if not fp.is_file():
+            errors.append(f"[missing] {rel}")
+            continue
+        text = fp.read_text(encoding="utf-8")
+        found = sorted(set(re.findall(r"(?<!\.)\b0\.0\.\d+\b", text)))
+        bad = [v for v in found if v != bver]
+        if bad or not found:
+            errors.append(f"[toolchain] {rel}: Blood versions {found} != [{bver}]")
+
+
+def _check_live_counts(root: Path, errors: list[str]) -> None:
+    spec_count = len(list((root / "formal").glob("*.tla")))
+    mutant_count = len(list((root / "formal/mutants").glob("*.tla")))
+    seeded_count = 0
+    for base in ("agy", "app"):
+        for fp in (root / base).rglob("*.blood"):
+            seeded_count += len(re.findall(r'^test "seeded ', fp.read_text(encoding="utf-8"), flags=re.MULTILINE))
+
+    spec_word = COUNT_WORDS.get(spec_count, str(spec_count))
+    mutant_word = COUNT_WORDS.get(mutant_count, str(mutant_count))
+    seeded_str = str(seeded_count)
+
+    checks: tuple[tuple[str, str, str], ...] = (
+        ("CITATION.cff", rf"\b{seeded_count}\s+seeded property test", f"{seeded_count} seeded"),
+        ("CITATION.cff", rf"\b{spec_count}\s+TLA\+", f"{spec_count} TLA+"),
+        ("codemeta.json", rf"(?i)\b({spec_count}|{spec_word})\s+TLA\+", f"{spec_count}/{spec_word} TLA+"),
+        ("codemeta.json", rf"(?i)\b({mutant_count}|{mutant_word})\s+negative-control mutants", f"{mutant_count}/{mutant_word} mutants"),
+        ("docs/architecture.md", rf"`{spec_count}`\s+TLA\+", f"`{spec_count}` TLA+"),
+        ("docs/architecture.md", rf"`{mutant_count}`\s+negative-control mutants", f"`{mutant_count}` mutants"),
+        ("docs/architecture.md", rf"`{seeded_count}`\s+seeded property suites", f"`{seeded_count}` seeded"),
+        ("docs/comparison.md", rf"`{spec_count}`\s+TLA\+", f"`{spec_count}` TLA+"),
+        ("docs/comparison.md", rf"`{mutant_count}`\s+mutants", f"`{mutant_count}` mutants"),
+        ("docs/comparison.md", rf"`{seeded_count}`\s+suites", f"`{seeded_count}` suites"),
+        ("docs/faq.md", rf"\b{spec_count}\s+TLA\+", f"{spec_count} TLA+"),
+        ("docs/faq.md", rf"\b{mutant_count}\s+negative-control mutants", f"{mutant_count} mutants"),
+        ("llms.txt", rf"`{seeded_count}`\s+seeded property suites", f"`{seeded_count}` seeded"),
+        ("llms.txt", rf"`{spec_count}`\s+TLA\+", f"`{spec_count}` TLA+"),
+        ("llms.txt", rf"`{mutant_count}`\s+negative-control mutants", f"`{mutant_count}` mutants"),
+        ("site/index.html", rf"(?i)\b({spec_count}|{spec_word})\s+TLA\+", f"{spec_count}/{spec_word} TLA+"),
+        ("site/index.html", rf"\b{seeded_str}\s+seeded property", f"{seeded_str} seeded"),
+    )
+    for rel, pattern, desc in checks:
+        text = (root / rel).read_text(encoding="utf-8")
+        if not re.search(pattern, text):
+            errors.append(f"[counts] {rel}: expected live count '{desc}' (pattern: {pattern})")
+
+
 def check_release(root: Path, tag: str | None = None) -> list[str]:
     errors: list[str] = []
     ver = _read_canonical_version(root)
@@ -101,9 +204,12 @@ def check_release(root: Path, tag: str | None = None) -> list[str]:
         if not matches:
             errors.append(f"[pattern] {rel}: did not match {pattern}")
             continue
-        expected_re = pattern.replace(r"[^`]+", re.escape(ver)).replace(r'[^"]+', re.escape(ver)).replace(
-            r"[^`\s]+", re.escape(ver)
-        ).replace(r"\S+", re.escape(ver))
+        expected_re = (
+            pattern.replace(r"[^`]+", re.escape(ver))
+            .replace(r'[^"]+', re.escape(ver))
+            .replace(r"[^`\s]+", re.escape(ver))
+            .replace(r"\S+", re.escape(ver))
+        )
         if not re.search(expected_re, text, flags=re.MULTILINE):
             errors.append(f"[version] {rel}: does not match canonical version {ver} for {pattern}")
 
@@ -126,6 +232,9 @@ def check_release(root: Path, tag: str | None = None) -> list[str]:
     if re.search(r'health",\s*\{\}\)\.get\("version"\)\s*==\s*"\d+\.\d+\.\d+"', e2e_text):
         errors.append("[hardcode] scripts/dogfood-e2e.py must not hardcode version in health assertions")
 
+    _check_blood_toolchain(root, errors)
+    _check_live_counts(root, errors)
+
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import build_llms_txt
 
@@ -134,11 +243,11 @@ def check_release(root: Path, tag: str | None = None) -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Bump or verify agy-blood release version consistency.")
+    ap = argparse.ArgumentParser(description="Bump or verify agy-blood release version and repo drift.")
     ap.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--bump", metavar="X.Y.Z", help="Update all version/date references and regenerate llms files")
-    mode.add_argument("--check", action="store_true", help="Verify all version/date references and llms files")
+    mode.add_argument("--check", action="store_true", help="Verify versions, toolchain SSOT, live counts, and llms files")
     ap.add_argument("--date", metavar="YYYY-MM-DD", default=dt.date.today().isoformat())
     ap.add_argument("--tag", metavar="vX.Y.Z", default=None)
     args = ap.parse_args(argv)

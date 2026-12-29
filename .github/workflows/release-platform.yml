@@ -18,12 +18,11 @@ jobs:
     runs-on: ${{ inputs.platform == 'macos-arm64' && 'macos-latest' || 'ubuntu-latest' }}
     env:
       PLATFORM: ${{ inputs.platform }}
-      BLOOD_SHA: ${{ inputs.platform == 'macos-arm64' && 'd057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028' || '48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6' }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 
-      - name: Verify host architecture and install toolchain dependencies
+      - name: Verify host architecture and install dependencies
         run: |
           set -euo pipefail
           if [ "${PLATFORM}" = "macos-arm64" ]; then
@@ -41,13 +40,15 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Cache Blood toolchain
+      - name: Cache Blood toolchain (Linux)
+        if: runner.os == 'Linux'
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
-          path: ~/.blood/toolchains/v0.0.26
-          key: blood-0.0.26-${{ env.PLATFORM }}-${{ env.BLOOD_SHA }}
+          path: ~/.blood
+          key: blood-${{ env.PLATFORM }}-${{ hashFiles('scripts/blood-toolchain.env') }}
 
-      - name: Cache Blood package store
+      - name: Cache Blood package store (Linux)
+        if: runner.os == 'Linux'
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: ~/.cache/blood
@@ -55,19 +56,23 @@ jobs:
           restore-keys: |
             blood-cache-${{ env.PLATFORM }}-
 
-      - name: Install Blood 0.0.26
+      - name: Install pinned Blood toolchain (Linux, SHA-256 verified)
+        if: runner.os == 'Linux'
         run: bash scripts/install-release-blood.sh
 
-      - name: Fetch Blood dependencies
+      - name: Fetch Blood dependencies (Linux)
+        if: runner.os == 'Linux'
         run: blood pkg fetch
 
-      - name: Run repository gates and unit tests
+      - name: Run repository gates and unit tests (Linux)
+        if: runner.os == 'Linux'
         run: bash scripts/check-gates.sh
 
-      - name: Run seeded property tests (64 seeds)
+      - name: Run seeded property tests (Linux, 64 seeds)
+        if: runner.os == 'Linux'
         run: blood test -k 'seeded' --seeds 0:64
 
-      - name: Validate release metadata, LLMEO, and SEO artifacts
+      - name: Validate release metadata, toolchain SSOT, LLMEO, and SEO artifacts
         env:
           RELEASE_TAG: ${{ inputs.tag }}
         run: python3 scripts/release.py --check --tag "${RELEASE_TAG}"

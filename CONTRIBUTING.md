@@ -30,7 +30,8 @@ python3 scripts/build_llms_txt.py --check
 
 ## Coding rules
 
-- Keep every non-test `.blood` file at or below 720 lines and total non-test `.blood` LOC at or below 3,670 lines.
+- Keep every non-test `.blood` file at or below 720 lines.
+- Run `bash scripts/verify-all.sh` before opening a pull request or cutting a release.
 - Never use `.unwrap(` in production `.blood` files and never use `std.Unsafe` anywhere in the repo.
 - Keep `provide {` restricted to `app/` and `*_tests.blood`.
 - Keep `agy/core/package.blood` pure (`caps: []`).

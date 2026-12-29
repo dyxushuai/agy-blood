@@ -35,12 +35,12 @@ jobs:
               - 'package.lock'
               - 'plugin-assets/**'
               - 'scripts/**'
-              - '.github/workflows/ci.yml'
+              - '.github/workflows/**'
             formal:
               - 'formal/**'
               - 'agy/**'
               - 'app/**'
-              - '.github/workflows/ci.yml'
+              - '.github/workflows/**'
             python:
               - 'scripts/**'
               - 'plugin-assets/**/*.py'
@@ -54,7 +54,10 @@ jobs:
               - 'docs/**'
               - 'site/**'
               - 'assets/**'
-              - '.github/workflows/ci.yml'
+              - 'workspace.blood'
+              - 'package.lock'
+              - 'formal/**'
+              - '.github/workflows/**'
 
   blood-gates:
     needs: changes
@@ -74,22 +77,18 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.blood
-          key: blood-0.0.26-${{ runner.os }}-${{ runner.arch }}
+          key: blood-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/blood-toolchain.env') }}
 
       - name: Cache Blood packages
         uses: actions/cache@v4
         with:
-          path: ~/.cache/blood/pkgs
-          key: blood-pkgs-${{ runner.os }}-${{ hashFiles('package.lock') }}
+          path: ~/.cache/blood
+          key: blood-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('workspace.blood', 'package.lock') }}
+          restore-keys: |
+            blood-cache-${{ runner.os }}-${{ runner.arch }}-
 
-      - name: Install pinned Blood 0.0.26
-        run: |
-          if [ ! -x "$HOME/.blood/bin/blood" ]; then
-            curl -fsSLO https://github.com/anomalyco/blood/raw/v0.0.26/tools/install/install.sh
-            sh install.sh --version 0.0.26
-            rm -f install.sh
-          fi
-          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Install pinned Blood toolchain (SHA-256 verified)
+        run: bash scripts/install-release-blood.sh
 
       - name: Fetch Blood dependencies
         run: |
@@ -117,65 +116,20 @@ jobs:
           ./target/agy-blood install --target "$TMP_ROOT/plugin" --repo-root "$PWD"
           python3 scripts/dogfood-e2e.py --plugin-dir "$TMP_ROOT/plugin" --suite c && python3 scripts/dogfood-e2e.py --plugin-dir "$TMP_ROOT/plugin" --suite e
 
-  formal-everystate:
+  verify-common:
     needs: changes
-    if: needs.changes.outputs.formal == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Install everystate 0.4.13
-        run: |
-          npm install -g everystate@0.4.13
-          everystate --version
-
-      - name: Verify TLA+ specifications and negative-control mutants
-        run: |
-          set -euo pipefail
-          for f in formal/*.tla; do
-            everystate -deadlock -config "${f%.tla}.cfg" "$f"
-            echo "SPEC $f EXIT=0"
-          done
-          for f in formal/mutants/*.tla; do
-            set +e
-            everystate -deadlock -config "${f%.tla}.cfg" "$f"
-            rc=$?
-            set -e
-            echo "MUTANT $f EXIT=$rc"
-            if [ "$rc" -ne 12 ]; then
-              echo "FAIL: expected EXIT=12 for mutant $f, got $rc"
-              exit 1
-            fi
-          done
-
-  python-scripts:
-    needs: changes
-    if: needs.changes.outputs.python == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - uses: astral-sh/setup-uv@v5
-
-      - name: Syntax-check, lint Python scripts, and validate LLMEO artifacts
-        run: |
-          python3 -B -c "import ast, pathlib, sys; [ast.parse(pathlib.Path(p).read_text(encoding='utf-8'), filename=p) for p in sys.argv[1:]]" scripts/*.py plugin-assets/skills/agy-blood/examples/ctx_trace_summary.py
-          uvx ruff check --select E9,F,B scripts plugin-assets/skills/agy-blood/examples/ctx_trace_summary.py
-          python3 scripts/release.py --check
-          python3 scripts/build_llms_txt.py --check
-          python3 scripts/test_verify_content.py
+    if: needs.changes.outputs.python == 'true' || needs.changes.outputs.formal == 'true'
+    uses: ./.github/workflows/_verify-common.yml
+    with:
+      run_python: ${{ needs.changes.outputs.python == 'true' }}
+      run_formal: ${{ needs.changes.outputs.formal == 'true' }}
 
   ci-pass:
     if: always()
-    needs: [changes, blood-gates, formal-everystate, python-scripts]
+    needs: [changes, blood-gates, verify-common]
     runs-on: ubuntu-latest
     steps:
       - uses: re-actors/alls-green@release/v1
         with:
-          allowed-skips: blood-gates, formal-everystate, python-scripts
+          allowed-skips: blood-gates, verify-common
           jobs: ${{ toJSON(needs) }}
