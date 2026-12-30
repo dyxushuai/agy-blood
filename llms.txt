@@ -1,6 +1,6 @@
 # agy-blood
 
-> Self-contained native Blood (`0.0.26`) C/S MCP daemon, lifecycle-hook runtime, and audit CLI for Google Antigravity, Claude Code, Codex CLI, and Pi. Compiles to one multicall binary with `12` Streamable HTTP MCP tools (`4` fast on `/mcp/fast` and `8` context on `/mcp/context`), `5` lifecycle hooks over JSON-RPC `/rpc` plus `cli-filter`, shared LRU and `hot_chunks` caches, opt-in KV-cache TTL keepalive, SQLite WAL storage (schema `blood-2`) with FTS5 and CJK substring search, zero Node.js runtime dependency, and zero custom C FFI.
+> Self-contained native Blood (`0.0.27`) C/S MCP daemon, lifecycle-hook runtime, and audit CLI for Google Antigravity, Claude Code, Codex CLI, and Pi. Compiles to one multicall binary with `12` Streamable HTTP MCP tools (`4` fast on `/mcp/fast` and `8` context on `/mcp/context`), `5` lifecycle hooks over JSON-RPC `/rpc` plus `cli-filter`, shared LRU and `hot_chunks` caches, opt-in KV-cache TTL keepalive, SQLite WAL storage (schema `blood-2`) with FTS5 and CJK substring search, zero Node.js runtime dependency, and zero custom C FFI.
 
 Base URL: https://raw.githubusercontent.com/dyxushuai/agy-blood/main/
 

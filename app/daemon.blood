@@ -193,7 +193,7 @@ priv fn cmd_daemon(args: [str], home: str, cfg: agy_core.Config, json_mode: bool
     if args.len() > 2u64 { std.sys.Stdio.eprintln("daemon: unexpected argument '${args[2]}'"); return 2u8 }
     let sub = if args.len() >= 2u64 { args[1] } else { "status" }
     let fetch_cfg = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
-    provide { http.DnsLookup, http.ClientFetch(fetch_cfg) } {
+    provide { tls.Disabled, http.DnsLookup, http.ClientFetch(fetch_cfg) } {
         if sub == "start" { return do_daemon_start(home, cfg, json_mode) }
         if sub == "stop" { return do_daemon_stop(cfg, if json_mode { .Json } else { .Text }) }
         if sub == "restart" {
@@ -244,7 +244,7 @@ priv fn cmd_keepalive(args: [str], cfg: agy_core.Config, json_mode: bool, want_h
     let cid = if args.len() >= 3u64 { args[2] } else { "" }
     if cid.starts_with("-") { std.sys.Stdio.eprintln("keepalive: unknown flag '$cid'"); return 2u8 }
     let fetch_cfg = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
-    provide { http.DnsLookup, http.ClientFetch(fetch_cfg) } {
+    provide { tls.Disabled, http.DnsLookup, http.ClientFetch(fetch_cfg) } {
         let ls_addr = (std.sys.Env.var("ANTIGRAVITY_LS_ADDRESS") ?? "").trim()
         let csrf_tok = (std.sys.Env.var("ANTIGRAVITY_CSRF_TOKEN") ?? "").trim()
         let env_conv = (std.sys.Env.var("ANTIGRAVITY_CONVERSATION_ID") ?? "").trim()

@@ -1,7 +1,7 @@
 namespace agy_cli
 
 test "daemon 3-endpoint HTTP (/health, /rpc, /mcp), auth, origin, and old REST removed" {
-    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+    provide { std.sys.Host, tls.Disabled, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         let td = std.r#test.TempDir.with_prefix("agy-daemon-rpc")?
         defer std.r#test.TempDir.close_quiet(move td)
         let root = td.path()

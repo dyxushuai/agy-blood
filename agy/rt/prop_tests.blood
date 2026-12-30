@@ -268,7 +268,7 @@ test "dogfood regressions: sliding tail, checkpoint classifier, repo_cache, wal,
 
 // 21. RPC auth, Origin rejection, and JSON-RPC 2.0 error code precedence
 test "seeded rpc auth origin and jsonrpc error code precedence" (seed: u64) {
-    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+    provide { std.sys.Host, tls.Disabled, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         let t = std.tape.fresh(seed)
         let td = std.r#test.TempDir.with_prefix("agy-prop-rpc")?
         defer std.r#test.TempDir.close_quiet(move td)
@@ -297,7 +297,7 @@ test "seeded rpc auth origin and jsonrpc error code precedence" (seed: u64) {
 
 // 22. MCP session auto-rehydrate succeeds for unknown ID, DELETE tombstone enforces 404
 test "seeded mcp rehydrate works and delete tombstone enforces 404" (seed: u64) {
-    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+    provide { std.sys.Host, tls.Disabled, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         let t = std.tape.fresh(seed)
         let td = std.r#test.TempDir.with_prefix("agy-prop-mcp-tomb")?
         defer std.r#test.TempDir.close_quiet(move td)
@@ -317,7 +317,7 @@ test "seeded mcp rehydrate works and delete tombstone enforces 404" (seed: u64) 
 
 // 24. Store purge and stats reset leave zero orphan chunk_bodies and coherent hot_chunks
 test "seeded store purge and stats reset leave zero orphan chunks" (seed: u64) {
-    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+    provide { std.sys.Host, tls.Disabled, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         let t = std.tape.fresh(seed)
         let td = std.r#test.TempDir.with_prefix("agy-prop-purge")?
         defer std.r#test.TempDir.close_quiet(move td)
@@ -366,7 +366,7 @@ test "seeded keepalive overrides persist across daemon reopen" (seed: u64) {
 
 // 27. Differential oracle: in-memory hot_chunks search matches SQLite Store.search across index, purge, and reset
 test "seeded hot chunk search matches sqlite store across index purge and reset" (seed: u64) {
-    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+    provide { std.sys.Host, tls.Disabled, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         let t = std.tape.fresh(seed)
         let td = std.r#test.TempDir.with_prefix("agy-prop-hot")?
         defer std.r#test.TempDir.close_quiet(move td)

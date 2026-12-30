@@ -1,7 +1,7 @@
 namespace agy_rt
 
 test "daemon immediate CJK search, default-session worktree fallback, outline LRU, and read_dedup" {
-    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+    provide { std.sys.Host, tls.Disabled, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         let td = std.r#test.TempDir.with_prefix("agy-daemon-state")?
         defer std.r#test.TempDir.close_quiet(move td)
         let root = td.path()
@@ -129,7 +129,7 @@ test "latency p95/max, per-session LS isolation, and slow worker execute/finaliz
 }
 
 test "run_checks compresses overflow, indexes to FTS5, records event, and honors full mode" {
-    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+    provide { std.sys.Host, tls.Disabled, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         let td = std.r#test.TempDir.with_prefix("agy-daemon-rc-ovf")?
         defer std.r#test.TempDir.close_quiet(move td)
         let root = td.path()
@@ -269,7 +269,7 @@ test "send_keepalive_ping rejects missing credentials and non-loopback addresses
 }
 
 test "keepalive skips missing creds without error and captures creds from RPC without leaking token" {
-    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+    provide { std.sys.Host, tls.Disabled, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         let td = std.r#test.TempDir.with_prefix("agy-daemon-ka-creds")?
         defer std.r#test.TempDir.close_quiet(move td)
         let root = td.path()
@@ -351,7 +351,7 @@ test "pre_invocation keeps synthetic keepalive turns silent and resets pings_use
 }
 
 test "keepalive.register RPC and one-shot PreToolUse credential bootstrap" {
-    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+    provide { std.sys.Host, tls.Disabled, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         let td = std.r#test.TempDir.with_prefix("agy-daemon-ka-reg")?
         defer std.r#test.TempDir.close_quiet(move td)
         let root = td.path()
@@ -385,7 +385,7 @@ test "keepalive.register RPC and one-shot PreToolUse credential bootstrap" {
 }
 
 test "first-principles transcript resolution avoids cross-session fallback and hydrates tokens without hooks" {
-    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+    provide { std.sys.Host, tls.Disabled, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         let td = std.r#test.TempDir.with_prefix("agy-daemon-ka-fp")?
         defer std.r#test.TempDir.close_quiet(move td)
         let root = td.path()
@@ -406,7 +406,7 @@ test "first-principles transcript resolution avoids cross-session fallback and h
 }
 
 test "hook paths canonicalize symlinks to match MCP outline_lru and read_dedup" {
-    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+    provide { std.sys.Host, tls.Disabled, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         let td = std.r#test.TempDir.with_prefix("agy-daemon-symlink")?
         defer std.r#test.TempDir.close_quiet(move td)
         let root = std.sys.Fs.resolve(td.path())?
@@ -465,7 +465,7 @@ test "hook paths canonicalize symlinks to match MCP outline_lru and read_dedup" 
 }
 
 test "gc_expired evicts stale transient keepalive and transcript cursors while keeping overrides and cron" {
-    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+    provide { std.sys.Host, tls.Disabled, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         let td = std.r#test.TempDir.with_prefix("agy-daemon-gc")?
         defer std.r#test.TempDir.close_quiet(move td)
         let root = td.path()

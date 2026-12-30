@@ -132,7 +132,7 @@ pub fn cmd_doctor(home: str, cfg: agy_core.Config, target: str) -> u8 needs { st
         }
     } else { "not yet created" }
     let loopback_cfg = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
-    let daemon_stat = provide { http.DnsLookup, http.ClientFetch(loopback_cfg) } {
+    let daemon_stat = provide { tls.Disabled, http.DnsLookup, http.ClientFetch(loopback_cfg) } {
         match agy_rt.daemon_health_get(cfg) {
             .Ok(body) => "ok ($body)",
             .Err(_) => "offline",

@@ -16,7 +16,7 @@ pub fn main() -> u8 fails { std.sys.IoError } {
             let rest: Vec<str> = []
             for i in 1..raw_args.len() { rest.push(raw_args[i].clone()) }
             let loopback_cfg = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
-            let (out, err_out, code) = provide { http.DnsLookup, http.ClientFetch(loopback_cfg) } {
+            let (out, err_out, code) = provide { tls.Disabled, http.DnsLookup, http.ClientFetch(loopback_cfg) } {
                 agy_rt.run_cli_filter(rest, base_cfg)
             }
             std.sys.Stdio.write_out(out)?
@@ -51,7 +51,7 @@ pub fn main() -> u8 fails { std.sys.IoError } {
                 write_daemon_meta(home, cfg.daemon_host, port, agy_rt.now_ms())
                 defer remove_daemon_meta(home)
                 let fetch_cfg = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
-                let run_opt: Option<()> = provide { std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(fetch_cfg) } {
+                let run_opt: Option<()> = provide { std.tasks.PoolTasks, tls.Unaudited, http.DnsLookup, http.ClientFetch(fetch_cfg) } {
                     try { agy_rt.serve_daemon_loop(mut st, listener, signals)? }
                 }
                 return if run_opt is .Some(_) { 0u8 } else { 1u8 }
@@ -83,7 +83,7 @@ pub fn main() -> u8 fails { std.sys.IoError } {
             let env_ls = std.sys.Env.var("ANTIGRAVITY_LS_ADDRESS") ?? ""
             let env_csrf = std.sys.Env.var("ANTIGRAVITY_CSRF_TOKEN") ?? ""
             let loopback_cfg = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
-            let fwd = provide { http.DnsLookup, http.ClientFetch(loopback_cfg) } {
+            let fwd = provide { tls.Disabled, http.DnsLookup, http.ClientFetch(loopback_cfg) } {
                 agy_rt.forward_hook_to_daemon(cfg, ev, raw, env_root, env_parent, env_conv, env_ws, env_proto, self_bin, env_ls, env_csrf)
             }
             let out = match fwd {

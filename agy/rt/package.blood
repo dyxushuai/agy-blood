@@ -7,7 +7,7 @@ Package {
     test_caps: [.Stdio, .Env, .Fs, .Clock, .Net, .Process, .Random, .Scheduler]
     deps: [
         Dep { name: "agy.core", source: .Path { path: "../core" }, caps: [] }
-        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
         Dep { name: "walk", source: .Blood, caps: [.Env, .Fs], allow_ffi: true }
         Dep { name: "git", source: .Blood, caps: [.Env, .Fs], allow_ffi: true }
         Dep { name: "regex", source: .Blood }
@@ -16,5 +16,8 @@ Package {
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "mcp", source: .Blood, caps: [] }
         Dep { name: "jsonrpc", source: .Blood, caps: [] }
+    ]
+    test_deps: [
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
     ]
 }
