@@ -488,3 +488,41 @@ test "gc_expired evicts stale transient keepalive and transcript cursors while k
         assert st.transcript_cursors.get_view("tc-fresh") is .Some(_)
     }
 }
+
+test "try_prepare_slow_tool canonicalizes symlink cwd and runs apply_edits.verify once" {
+    provide { std.sys.Host, std.tasks.PoolTasks, tls.Disabled, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        let td = std.r#test.TempDir.with_prefix("agy-daemon-slow-w1")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = std.sys.Fs.resolve(td.path())?
+        let real_dir = std.path.join(root, "real")
+        let link_dir = std.path.join(root, "link")
+        std.sys.Fs.make_dir_all(real_dir)?
+        let ln_cmd = std.sys.command("ln")
+        std.sys.arg(mut ln_cmd, "-s"); std.sys.arg(mut ln_cmd, real_dir); std.sys.arg(mut ln_cmd, link_dir)
+        let ln_res = std.sys.Process.run_status(ln_cmd)?
+        assert (match ln_res.status { .Code { code } => code == 0u8, _ => false })
+
+        let target_file = std.path.join(real_dir, "hello.txt")
+        std.sys.write_text(target_file, "before\n")?
+
+        let st = DaemonState.open(agy_core.Config.default(), std.path.join(real_dir, "w1.db"), real_dir, real_dir)?
+        defer DaemonState.close(move st)
+
+        // 1. ctx_execute and ctx_batch canonicalize symlinked cwd
+        let ex_opt = try_prepare_slow_tool(mut st, 1u64, ToolRequest { name: "ctx_execute", args_raw: "{\"language\":\"shell\",\"code\":\"echo ok\",\"cwd\":\"$link_dir\"}", req_cwd: link_dir.clone(), req_sid: "s1" })
+        assert (match ex_opt { .Some(.Ok(.CtxExecute { req, .. })) => req.cwd == real_dir, _ => false })
+        let bt_opt = try_prepare_slow_tool(mut st, 2u64, ToolRequest { name: "ctx_batch", args_raw: "{\"commands\":[\"echo ok\"],\"cwd\":\"$link_dir\"}", req_cwd: link_dir.clone(), req_sid: "s1" })
+        assert (match bt_opt { .Some(.Ok(.CtxBatch { cwd, .. })) => cwd == real_dir, _ => false })
+
+        // 2. apply_edits with verify applies edits once; fallback executes prepared item cleanly
+        let edit_args = "{\"cwd\":\"$link_dir\",\"edits\":[{\"path\":\"hello.txt\",\"hunks\":[{\"target\":\"before\",\"replacement\":\"after\"}]}],\"verify\":\"grep -qx after hello.txt\"}"
+        let av_opt = try_prepare_slow_tool(mut st, 3u64, ToolRequest { name: "apply_edits", args_raw: edit_args, req_cwd: link_dir.clone(), req_sid: "s1" })
+        let reqs_before = st.metrics.reqs_total
+        let .Some(.Ok(item)) = move av_opt else { assert false; return }
+        let (done_id, tr) = finalize_slow_result(mut st, execute_slow_item(move item))
+        assert done_id == 3u64
+        assert st.metrics.reqs_total == reqs_before + 1u64
+        assert !std.text.show(tr).contains("error")
+        assert read_text_opt(target_file) is .Some("after\n")
+    }
+}
