@@ -3,7 +3,7 @@
   "@type": "SoftwareSourceCode",
   "name": "agy-blood",
   "description": "Self-contained native Blood 0.0.28 C/S MCP daemon and lifecycle-hook plugin for coding agents: single multicall binary with 12 Streamable HTTP MCP tools, 5 lifecycle hooks over /rpc, opt-in KV-cache TTL keepalive, SQLite WAL FTS5 and CJK search, zero Node.js, zero custom C FFI, seeded property tests, and TLA+ proofs.",
-  "version": "0.4.4",
+  "version": "0.4.5",
   "dateModified": "2026-12-30",
   "license": "https://spdx.org/licenses/MIT.html",
   "codeRepository": "https://github.com/dyxushuai/agy-blood",

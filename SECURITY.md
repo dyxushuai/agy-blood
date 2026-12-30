@@ -27,7 +27,7 @@ This document describes how `agy-blood` isolates local workspaces, prevents cred
 
 ## Supported versions
 
-Security fixes land on `main` and ship as SHA-256-verified prebuilt archives for Linux `x86_64` and macOS `arm64` in [GitHub Releases](https://github.com/dyxushuai/agy-blood/releases) (latest: `v0.4.4`). Verify downloads via `scripts/install.sh` or `SHA256SUMS.txt`.
+Security fixes land on `main` and ship as SHA-256-verified prebuilt archives for Linux `x86_64` and macOS `arm64` in [GitHub Releases](https://github.com/dyxushuai/agy-blood/releases) (latest: `v0.4.5`). Verify downloads via `scripts/install.sh` or `SHA256SUMS.txt`.
 
 ## Reporting a vulnerability
 

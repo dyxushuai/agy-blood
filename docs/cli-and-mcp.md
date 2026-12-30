@@ -1,6 +1,6 @@
 # CLI, MCP, and configuration reference
 
-This reference lists every Streamable HTTP MCP endpoint, daemon RPC method, hook subcommand, CLI command, and environment variable implemented by `agy-blood` `0.4.4`.
+This reference lists every Streamable HTTP MCP endpoint, daemon RPC method, hook subcommand, CLI command, and environment variable implemented by `agy-blood` `0.4.5`.
 
 ## Daemon HTTP surface
 
@@ -9,7 +9,7 @@ This reference lists every Streamable HTTP MCP endpoint, daemon RPC method, hook
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
 | `GET` | `/health` | none | Liveness probe returning `ok`, `version`, `uptimeSec`, `dbPath`, and `mcpSessions`. |
-| `POST`, `DELETE` | `/mcp/fast`, `/mcp/context` | bearer token when set | Streamable HTTP MCP endpoints (`MCP-Session-Id` lifecycle). |
+| `POST`, `GET`, `DELETE` | `/mcp/fast`, `/mcp/context`, `/mcp/unified` | bearer token when set | Dual-era Streamable HTTP MCP endpoints (`2025-*` sessions + `GET` SSE listen, `2026-07-28` stateless `POST`/`server/discover`, `io.modelcontextprotocol/tasks`, and live `POST` SSE progress). |
 | `POST` | `/rpc` | bearer token when set | Internal JSON-RPC 2.0 control plane (`hook.dispatch`, `cli_filter.record`, `daemon.stats`, `daemon.shutdown`, `keepalive.status`, `keepalive.set`, `keepalive.warm`, `keepalive.register`). |
 
 Non-loopback binds (`--host` outside loopback) fail closed unless `--token` / `AGY_BLOOD_DAEMON_TOKEN` is configured. Unauthenticated loopback mode rejects non-localhost `Origin` headers.
