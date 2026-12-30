@@ -17,6 +17,11 @@ pub enum SlowWorkResult {
     BatchDone { job_id: u64, queries: Vec<str>, cwd: str, session_id: str, raw: BatchRawOutcome },
 }
 
+pub enum SlowWorkerMsg {
+    Progress { job_id: u64, progress: f64, total: Option<f64>, message: str },
+    Done { res: SlowWorkResult },
+}
+
 pub struct ToolRequest {
     pub name: str,
     pub args_raw: str,
@@ -33,6 +38,8 @@ pub linear struct PendingSlowConn {
     pub t0: i64,
     pub keep_alive: bool,
     pub next_rx: std.bytes.Bytes,
+    pub sse_started: bool,
+    pub last_ping_ms: i64,
 }
 
 pub fn try_prepare_slow_tool(
@@ -131,12 +138,27 @@ pub fn finalize_slow_result(mut st: DaemonState, move res: SlowWorkResult) -> (u
     }
 }
 
-pub fn slow_worker_loop(work_ch: std.sync.Channel<SlowWorkItem>, done_ch: std.sync.Channel<SlowWorkResult>, waker: std.sys.Waker) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+priv fn slow_item_meta(item: SlowWorkItem) -> (u64, str) {
+    match item {
+        .RunChecks { job_id, .. } => (job_id, "run_checks"),
+        .BatchSearch { job_id, .. } => (job_id, "batch_search"),
+        .CtxExecute { job_id, .. } => (job_id, "ctx_execute"),
+        .CtxBatch { job_id, .. } => (job_id, "ctx_batch"),
+        .ApplyVerify { job_id, .. } => (job_id, "apply_edits.verify"),
+    }
+}
+
+pub fn slow_worker_loop(work_ch: std.sync.Channel<SlowWorkItem>, done_ch: std.sync.Channel<SlowWorkerMsg>, waker: std.sys.Waker) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     loop {
         match try { std.sync.Channel.recv(work_ch)? } {
             .Ok(item) => {
+                let (job_id, label) = slow_item_meta(item)
+                let _ = std.sync.Channel.try_send(done_ch, .Progress { job_id, progress: 0.1, total: .Some(1.0), message: "executing $label" })
+                std.sys.Waker.wake(waker)
                 let r = execute_slow_item(move item)
-                let _ = std.sync.Channel.send(done_ch, move r)
+                let _ = std.sync.Channel.try_send(done_ch, .Progress { job_id, progress: 0.9, total: .Some(1.0), message: "finalizing $label" })
+                std.sys.Waker.wake(waker)
+                let _ = std.sync.Channel.send(done_ch, .Done { res: move r })
                 std.sys.Waker.wake(waker)
             }
             .Err(_) => break,

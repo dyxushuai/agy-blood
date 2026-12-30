@@ -1016,6 +1016,73 @@ def suite_e(plugin_dir):
             assert rehyd_after == rehyd_before, f"concurrent same-session calls triggered spurious rehydrate: {rehyd_before} -> {rehyd_after}"
             assert _http_json(f"{p1_base}/mcp/fast", method="DELETE", headers={"Mcp-Session-Id": conc_sid})[0] == 204
 
+            # Phase 2 SSE: (1) live POST notifications/progress streaming, (2) legacy GET SSE listen + DELETE teardown
+            import http.client as _http_client
+            s_ic, s_ih, _ = _http_json(
+                f"{p1_base}/mcp/fast",
+                method="POST",
+                body=mcp_init_reqs()[0],
+                headers={"Accept": "application/json, text/event-stream"},
+            )
+            assert s_ic == 200
+            sse_sid = next(v.strip() for k, v in s_ih.items() if k.lower() == "mcp-session-id")
+            sse_hdrs = {"Accept": "application/json, text/event-stream", "Mcp-Session-Id": sse_sid}
+            assert _http_json(f"{p1_base}/mcp/fast", method="POST", body=mcp_init_reqs()[1], headers=sse_hdrs)[0] == 202
+
+            # (1) POST with progressToken returns chunked SSE with progress notifications + final JSON-RPC reply
+            pc = _http_client.HTTPConnection("127.0.0.1", p1_port, timeout=10)
+            pc.request(
+                "POST",
+                "/mcp/fast",
+                body=json.dumps({
+                    "jsonrpc": "2.0",
+                    "id": 400,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "run_checks",
+                        "arguments": {"cwd": repo_dir, "commands": [{"name": "s", "command": "sleep 1 && echo SSE_PROG_OK"}]},
+                        "_meta": {"progressToken": "tok-e2e-1"},
+                    },
+                }),
+                headers={"Content-Type": "application/json", **sse_hdrs},
+            )
+            pr = pc.getresponse()
+            assert pr.status == 200 and "text/event-stream" in (pr.getheader("Content-Type") or ""), f"expected SSE response: {pr.status} {pr.getheaders()}"
+            sse_body = pr.read().decode("utf-8")
+            pc.close()
+            events = []
+            for block in sse_body.split("\n\n"):
+                for ln in block.splitlines():
+                    if ln.startswith("data: "):
+                        events.append(json.loads(ln[6:]))
+            prog_msgs = [e.get("params", {}).get("message", "") for e in events if e.get("method") == "notifications/progress" and e.get("params", {}).get("progressToken") == "tok-e2e-1"]
+            assert len(prog_msgs) >= 2 and any("started" in m for m in prog_msgs) and any("executing" in m for m in prog_msgs), f"missing SSE progress events: {events}"
+            final_replies = [e for e in events if e.get("id") == 400]
+            assert len(final_replies) == 1 and "SSE_PROG_OK" in json.dumps(final_replies[0]), f"missing final SSE reply: {events}"
+
+            # (2) GET /mcp/fast opens chunked SSE listen stream and DELETE closes it cleanly with EOF
+            sse_get_state = {}
+            def _open_get_sse():
+                gc = _http_client.HTTPConnection("127.0.0.1", p1_port, timeout=5)
+                gc.request("GET", "/mcp/fast", headers={"Accept": "text/event-stream", "Mcp-Session-Id": sse_sid})
+                gr = gc.getresponse()
+                sse_get_state["status"] = gr.status
+                sse_get_state["ct"] = gr.getheader("Content-Type") or ""
+                sse_get_state["first_line"] = gr.readline().decode("utf-8")
+                sse_get_state["rest"] = gr.read().decode("utf-8")
+                sse_get_state["eof"] = True
+                gc.close()
+            tg = threading.Thread(target=_open_get_sse)
+            tg.start()
+            deadline = time.monotonic() + 2.0
+            while "first_line" not in sse_get_state and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert sse_get_state.get("status") == 200 and "text/event-stream" in sse_get_state.get("ct", ""), f"GET SSE failed: {sse_get_state}"
+            assert ": keepalive" in sse_get_state.get("first_line", ""), f"expected initial keepalive comment: {sse_get_state}"
+            assert _http_json(f"{p1_base}/mcp/fast", method="DELETE", headers={"Mcp-Session-Id": sse_sid})[0] == 204
+            tg.join(timeout=3.0)
+            assert not tg.is_alive() and sse_get_state.get("eof") is True, f"GET SSE did not close on DELETE: {sse_get_state}"
+
     print("[PASS] Suite E: CLI guards, daemon lifecycle, Bearer/Origin/JSON-RPC, /mcp/unified(12), P1 LRU/locks/trigrams, doom-loop, slow worker pool")
 
 

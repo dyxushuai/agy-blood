@@ -378,6 +378,22 @@ pub fn McpSessionTable.disconnect(mut m: McpSessionTable, surface: McpSurface, s
     }
 }
 
+pub fn McpSessionTable.notify_progress(mut m: McpSessionTable, surface: McpSurface, stream_id: u64, progress: mcp.Progress) -> bool {
+    match surface {
+        .Fast => m.fast.notify_progress(stream_id, progress),
+        .Context => m.context.notify_progress(stream_id, progress),
+        .Unified => m.unified.notify_progress(stream_id, progress),
+    }
+}
+
+pub fn McpSessionTable.take_stream_frames(mut m: McpSessionTable, surface: McpSurface, stream_id: u64) -> mcp.http.StreamFrames {
+    match surface {
+        .Fast => m.fast.take_stream_frames(stream_id),
+        .Context => m.context.take_stream_frames(stream_id),
+        .Unified => m.unified.take_stream_frames(stream_id),
+    }
+}
+
 pub fn McpSessionTable.gc_expired(mut m: McpSessionTable, ts: i64, now_ns: u64) {
     let _ = m.fast.evict_expired(now_ns)
     let _ = m.context.evict_expired(now_ns)

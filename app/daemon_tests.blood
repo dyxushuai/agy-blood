@@ -45,7 +45,8 @@ test "daemon 3-endpoint HTTP (/health, /rpc, /mcp), auth, origin, and old REST r
         assert st.shutdown_requested
         // /mcp Streamable HTTP full lifecycle
         let mcp_hdr = "${auth}Content-Type: application/json\r\nAccept: application/json, text/event-stream\r\n"
-        assert agy_rt.call_daemon_http(mut st, "GET", "/mcp", auth, "").status == 405u16
+        assert agy_rt.call_daemon_http(mut st, "GET", "/mcp", auth, "").status == 406u16
+        assert agy_rt.call_daemon_http(mut st, "GET", "/mcp", "${auth}Accept: text/event-stream\r\n", "").status == 405u16
         assert agy_rt.call_daemon_http(mut st, "POST", "/mcp/fast", "${auth}Content-Type: application/json\r\n", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}").status == 406u16
         assert agy_rt.call_daemon_http(mut st, "POST", "/mcp/fast", "${auth}Accept: application/json, text/event-stream\r\nContent-Type: text/plain\r\n", "{}").status == 415u16
         assert agy_rt.call_daemon_http(mut st, "POST", "/mcp", mcp_hdr, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}").status == 400u16
@@ -55,6 +56,8 @@ test "daemon 3-endpoint HTTP (/health, /rpc, /mcp), auth, origin, and old REST r
         let .Some(sid) = r_init.header("Mcp-Session-Id") else { assert false; return }
         let shdr = "${mcp_hdr}Mcp-Session-Id: $sid\r\n"
         assert agy_rt.call_daemon_http(mut st, "POST", "/mcp", shdr, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}").status == 202u16
+        let r_get = agy_rt.call_daemon_http(mut st, "GET", "/mcp", "${auth}Accept: text/event-stream\r\nMcp-Session-Id: $sid\r\n", "")
+        assert r_get.status == 200u16 && (r_get.header("Content-Type") ?? "").contains("text/event-stream")
         assert agy_rt.call_daemon_http(mut st, "POST", "/mcp", shdr, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}").status == 200u16
         assert agy_rt.call_daemon_http(mut st, "POST", "/mcp", shdr, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"ctx_index\",\"arguments\":{\"content\":\"纯CS缓存保活文档\",\"label\":\"cs-doc\"}}}").status == 200u16
         assert agy_rt.call_daemon_http(mut st, "POST", "/mcp", shdr, "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"ctx_search\",\"arguments\":{\"queries\":[\"缓存保活\"]}}}").status == 200u16
