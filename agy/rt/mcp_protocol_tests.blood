@@ -1,0 +1,195 @@
+/// In-memory duplex protocol tests using `mcp.testing.Pair`, `mcp.client`, and `mcp.tasks`.
+namespace agy_rt
+
+priv fn make_test_pair(surface: McpSurface, modern: bool, with_tasks_cap: bool) -> mcp.testing.Pair fails { mcp.Error, mcp.client.Error } {
+    let caps: Option<mcp.JsonObject> = if with_tasks_cap {
+        match try { mcp.tasks.client_capability()? } { .Ok(c) => .Some(move c), .Err(_) => .None }
+    } else {
+        .None
+    }
+    let mode: mcp.client.ProtocolMode = if modern { .Modern } else { .Legacy }
+    let ccfg = mcp.client.Client.Config {
+        client: mcp.Implementation { name: "agy-blood-test", version: "0.1.0" },
+        mode,
+        capabilities: caps,
+    }
+    let client = mcp.client.Client.new(move ccfg)?
+    let _ = client.start()?
+    let server = match build_mcp_session_for_surface(surface) {
+        .Ok(s) => move s,
+        .Err(m) => fail mcp.Error { kind: .InvalidConfig, message: m },
+    }
+    mcp.testing.Pair.new(move client, move server)
+}
+
+test "mcp.testing legacy Pair handshake and tools/list for fast and context surfaces" {
+    let p_fast = make_test_pair(.Fast, false, false)?
+    let _ = p_fast.pump()
+    let cid = match try { p_fast.client.list_tools_page()? } { .Ok(id) => id, .Err(_) => { assert false; return } }
+    let res = p_fast.pump()
+    assert res.client_events.len() == 1u64
+    match res.client_events[0] {
+        .Response { call, response: .Tools { page } } => {
+            assert call == cid
+            let names: Vec<str> = []
+            for t in page.tools { names.push(t.name.clone()) }
+            assert names.contains("batch_search") && names.contains("read_slices")
+        },
+        _ => assert false,
+    }
+
+    let p_ctx = make_test_pair(.Context, false, false)?
+    let _ = p_ctx.pump()
+    let cid2 = match try { p_ctx.client.list_tools_page()? } { .Ok(id) => id, .Err(_) => { assert false; return } }
+    let res2 = p_ctx.pump()
+    assert res2.client_events.len() == 1u64
+    match res2.client_events[0] {
+        .Response { call, response: .Tools { page } } => {
+            assert call == cid2
+            let names2: Vec<str> = []
+            for t in page.tools { names2.push(t.name.clone()) }
+            assert names2.contains("ctx_index") && names2.contains("ctx_search")
+        },
+        _ => assert false,
+    }
+}
+
+test "mcp.testing modern Pair advertises io.modelcontextprotocol/tasks and enforces -32021" {
+    let pair = make_test_pair(.Fast, true, true)?
+    let did = match try { pair.client.discover()? } { .Ok(id) => id, .Err(_) => { assert false; return } }
+    let res = pair.pump()
+    assert res.client_events.len() == 1u64
+    match res.client_events[0] {
+        .Response { call, response: .Discover { result } } => {
+            assert call == did && mcp.tasks.server_supports(result.capabilities)
+        },
+        _ => assert false,
+    }
+
+    // Client without tasks capability gets -32021 from mcp.tasks.parse_request
+    let uncap = make_test_pair(.Fast, true, false)?
+    let _ = mcp.tasks.get(mut uncap.client, "t-uncap")?
+    let se = uncap.pump_client_to_server()
+    assert se.len() == 1u64
+    if se[0] is .Request { request } {
+        let .Err(err) = try { mcp.tasks.parse_request(request)? } else { assert false; return }
+        assert err.code == -32021i32
+    } else {
+        assert false
+    }
+}
+
+test "mcp.testing modern tasks lifecycle: create, get, complete, cancel, and no-overwrite" {
+    let pair = make_test_pair(.Fast, true, true)?
+    let store = match try { mcp.tasks.Store.new(mcp.tasks.Store.Config { max_tasks: 16u64, max_task_id_bytes: 1024u64 })? } {
+        .Ok(s) => move s,
+        .Err(_) => { assert false; return },
+    }
+    let iso = agy_core.format_utc_iso8601(1767225600000i64)
+    let t1 = mcp.tasks.DetailedTask {
+        task_id: "task-1",
+        state: .Working,
+        status_message: .Some("running"),
+        created_at: iso.clone(),
+        last_updated_at: iso.clone(),
+        ttl_ms: .Some(60000u64),
+        poll_interval_ms: .Some(500u64),
+    }
+    assert (try { store.insert(t1.clone(), 1000u64)? }) is .Ok(_)
+
+    // 1. Server replies CreateTaskResult for tools/call and client decodes Working Task
+    let call_id = match try { pair.client.call_tool("run_checks", .None)? } { .Ok(id) => id, .Err(_) => { assert false; return } }
+    let se_call = pair.pump_client_to_server()
+    assert se_call.len() == 1u64
+    if se_call[0] is .CallTool { call } {
+        let (obj, rtype) = match try { mcp.tasks.encode_task_created(t1.to_task())? } { .Ok(v) => move v, .Err(_) => { assert false; return } }
+        assert pair.server.reply_raw(call.id, move obj, rtype) == .Queued
+    } else {
+        assert false
+    }
+    let ce_call = pair.pump_server_to_client()
+    assert ce_call.len() == 1u64
+    if ce_call[0] is .Response { call, response: .CallTool { outcome } } {
+        assert call == call_id
+        let decoded = match try { mcp.tasks.decode_call_outcome(outcome)? } { .Ok(.Some(t)) => t, _ => { assert false; return } }
+        assert decoded.task_id == "task-1" && decoded.status == .Working
+    } else {
+        assert false
+    }
+
+    // 2. Complete task-1 and verify tasks/get returns Completed with tool text
+    let done_obj = match try { tool_result_to_json_obj(mcp.Tool.Result.text("TASK_OK"))? } { .Ok(o) => move o, .Err(_) => { assert false; return } }
+    let done_t = mcp.tasks.DetailedTask {
+        task_id: "task-1",
+        state: .Completed { result: move done_obj },
+        status_message: .None,
+        created_at: iso.clone(),
+        last_updated_at: iso.clone(),
+        ttl_ms: .Some(60000u64),
+        poll_interval_ms: .Some(500u64),
+    }
+    assert (try { store.transition(move done_t, 2000u64)? }) is .Ok(_)
+    let _ = mcp.tasks.get(mut pair.client, "task-1")?
+    let se_g = pair.pump_client_to_server()
+    if se_g[0] is .Request { request } {
+        let .Ok(.Some(.Get { id, task_id })) = try { mcp.tasks.parse_request(request)? } else { assert false; return }
+        let .Some(snap) = store.get(task_id, 2000u64) else { assert false; return }
+        assert (try { mcp.tasks.reply_task(mut pair.server, id, snap)? }) is .Ok(.Queued)
+    } else {
+        assert false
+    }
+    let ce_g = pair.pump_server_to_client()
+    if ce_g[0] is .Response { response: .Raw { value }, .. } {
+        let dt = match try { mcp.tasks.decode_get(value)? } { .Ok(d) => d, .Err(_) => { assert false; return } }
+        assert dt.status() == .Completed
+        match dt.state {
+            .Completed { result } => assert result.as_str().contains("TASK_OK"),
+            _ => assert false,
+        }
+    } else {
+        assert false
+    }
+
+    // 3. Cancel task-2 and verify terminal state rejects late transition
+    let t2 = mcp.tasks.DetailedTask {
+        task_id: "task-2",
+        state: .Working,
+        status_message: .Some("running"),
+        created_at: iso.clone(),
+        last_updated_at: iso.clone(),
+        ttl_ms: .Some(60000u64),
+        poll_interval_ms: .Some(500u64),
+    }
+    assert (try { store.insert(t2, 3000u64)? }) is .Ok(_)
+    let _ = mcp.tasks.cancel(mut pair.client, "task-2")?
+    let se_c = pair.pump_client_to_server()
+    if se_c[0] is .Request { request } {
+        let .Ok(.Some(.Cancel { id, task_id })) = try { mcp.tasks.parse_request(request)? } else { assert false; return }
+        let c_next = mcp.tasks.DetailedTask {
+            task_id,
+            state: .Cancelled,
+            status_message: .Some("cancelled"),
+            created_at: iso.clone(),
+            last_updated_at: iso.clone(),
+            ttl_ms: .Some(60000u64),
+            poll_interval_ms: .Some(500u64),
+        }
+        assert (try { store.transition(move c_next, 3500u64)? }) is .Ok(_)
+        assert (try { mcp.tasks.reply_ack(mut pair.server, id)? }) is .Ok(.Queued)
+    } else {
+        assert false
+    }
+    let _ = pair.pump_server_to_client()
+    let late_obj = match try { tool_result_to_json_obj(mcp.Tool.Result.text("LATE"))? } { .Ok(o) => move o, .Err(_) => { assert false; return } }
+    let late = mcp.tasks.DetailedTask {
+        task_id: "task-2",
+        state: .Completed { result: move late_obj },
+        status_message: .None,
+        created_at: iso.clone(),
+        last_updated_at: iso,
+        ttl_ms: .Some(60000u64),
+        poll_interval_ms: .Some(500u64),
+    }
+    assert (try { store.transition(move late, 4000u64)? }) is .Err(_)
+    assert store.get("task-2", 4000u64) is .Some(after) && after.status() == .Cancelled
+}

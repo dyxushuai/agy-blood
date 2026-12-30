@@ -306,11 +306,12 @@ test "seeded mcp rehydrate works and delete tombstone enforces 404" (seed: u64) 
         defer DaemonState.close(move st)
         let sid = "sess-${t.uint_span(1u64, 99999u64)}"
         let list_body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}"
-        let r1 = call_daemon_http(mut st, "POST", "/mcp/fast", "Mcp-Session-Id: $sid\r\n", list_body)
+        let hdrs = "Content-Type: application/json\r\nAccept: application/json, text/event-stream\r\nMcp-Session-Id: $sid\r\n"
+        let r1 = call_daemon_http(mut st, "POST", "/mcp/fast", hdrs, list_body)
         assert r1.status == 200u16 && st.metrics.session_rehydrates == 1u64
         let rd = call_daemon_http(mut st, "DELETE", "/mcp/fast", "Mcp-Session-Id: $sid\r\n", "")
         assert rd.status == 204u16
-        let r2 = call_daemon_http(mut st, "POST", "/mcp/fast", "Mcp-Session-Id: $sid\r\n", list_body)
+        let r2 = call_daemon_http(mut st, "POST", "/mcp/fast", hdrs, list_body)
         assert r2.status == 404u16
     }
 }

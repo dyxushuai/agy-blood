@@ -1,5 +1,13 @@
 namespace agy_cli
 
+priv fn resp_body_text(resp: http.Response) -> str fails { std.Malformed } {
+    match resp.body {
+        .Bytes(bs) => std.text.from_utf8_slice(bs.view_of())?,
+        .Text(s) => s.clone(),
+        _ => "",
+    }
+}
+
 test "daemon 3-endpoint HTTP (/health, /rpc, /mcp), auth, origin, and old REST removed" {
     provide { std.sys.Host, tls.Disabled, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         let td = std.r#test.TempDir.with_prefix("agy-daemon-rpc")?
@@ -36,13 +44,16 @@ test "daemon 3-endpoint HTTP (/health, /rpc, /mcp), auth, origin, and old REST r
         assert agy_rt.call_daemon_http(mut st, "POST", "/rpc", auth, "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"daemon.shutdown\"}").status == 200u16
         assert st.shutdown_requested
         // /mcp Streamable HTTP full lifecycle
+        let mcp_hdr = "${auth}Content-Type: application/json\r\nAccept: application/json, text/event-stream\r\n"
         assert agy_rt.call_daemon_http(mut st, "GET", "/mcp", auth, "").status == 405u16
-        assert agy_rt.call_daemon_http(mut st, "POST", "/mcp", auth, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}").status == 400u16
+        assert agy_rt.call_daemon_http(mut st, "POST", "/mcp/fast", "${auth}Content-Type: application/json\r\n", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}").status == 406u16
+        assert agy_rt.call_daemon_http(mut st, "POST", "/mcp/fast", "${auth}Accept: application/json, text/event-stream\r\nContent-Type: text/plain\r\n", "{}").status == 415u16
+        assert agy_rt.call_daemon_http(mut st, "POST", "/mcp", mcp_hdr, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}").status == 400u16
         let init_body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"test\",\"version\":\"1.0\"}}}"
-        let r_init = agy_rt.call_daemon_http(mut st, "POST", "/mcp", auth, init_body)
+        let r_init = agy_rt.call_daemon_http(mut st, "POST", "/mcp", mcp_hdr, init_body)
         assert r_init.status == 200u16
         let .Some(sid) = r_init.header("Mcp-Session-Id") else { assert false; return }
-        let shdr = "${auth}Mcp-Session-Id: $sid\r\n"
+        let shdr = "${mcp_hdr}Mcp-Session-Id: $sid\r\n"
         assert agy_rt.call_daemon_http(mut st, "POST", "/mcp", shdr, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}").status == 202u16
         assert agy_rt.call_daemon_http(mut st, "POST", "/mcp", shdr, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}").status == 200u16
         assert agy_rt.call_daemon_http(mut st, "POST", "/mcp", shdr, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"ctx_index\",\"arguments\":{\"content\":\"纯CS缓存保活文档\",\"label\":\"cs-doc\"}}}").status == 200u16
@@ -50,9 +61,33 @@ test "daemon 3-endpoint HTTP (/health, /rpc, /mcp), auth, origin, and old REST r
         assert agy_rt.call_daemon_http(mut st, "DELETE", "/mcp", shdr, "").status == 204u16
         assert agy_rt.call_daemon_http(mut st, "POST", "/mcp", shdr, "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/list\"}").status == 404u16
         // Unknown non-deleted session ID (post-restart client) auto-rehydrates seamlessly
-        let rh_hdr = "${auth}Mcp-Session-Id: mcp_stale_from_prev_proc\r\n"
+        let rh_hdr = "${mcp_hdr}Mcp-Session-Id: mcp_stale_from_prev_proc\r\n"
         assert agy_rt.call_daemon_http(mut st, "POST", "/mcp/fast", rh_hdr, "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/list\"}").status == 200u16
         assert st.metrics.session_rehydrates == 1u64
+        // Legacy MCP-Protocol-Version: 2025-11-25 rehydrates with matching version
+        let rh_25_hdr = "${mcp_hdr}Mcp-Session-Id: mcp_stale_2025_11_25\r\nMCP-Protocol-Version: 2025-11-25\r\n"
+        assert agy_rt.call_daemon_http(mut st, "POST", "/mcp/fast", rh_25_hdr, "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/list\"}").status == 200u16
+        assert st.metrics.session_rehydrates == 2u64
+        // Modern 2026-07-28 stateless POST: server/discover & tools/call without Mcp-Session-Id
+        let mod_hdr = "${mcp_hdr}MCP-Protocol-Version: 2026-07-28\r\n"
+        let mod_meta = "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}"
+        let mod_task_meta = "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{\"extensions\":{\"io.modelcontextprotocol/tasks\":{}}}}"
+        let r_disc = agy_rt.call_daemon_http(mut st, "POST", "/mcp/fast", mod_hdr, "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"server/discover\",\"params\":{$mod_meta}}")
+        assert r_disc.status == 200u16 && r_disc.header("Mcp-Session-Id") is .None
+        assert resp_body_text(r_disc)?.contains("io.modelcontextprotocol/tasks")
+        let r_mcall = agy_rt.call_daemon_http(mut st, "POST", "/mcp/fast", mod_hdr, "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"batch_search\",\"arguments\":{\"cwd\":\"$root\",\"queries\":[{\"type\":\"glob\",\"pattern\":\"*.nonexistent\"}]},$mod_meta}}")
+        assert r_mcall.status == 200u16 && r_mcall.header("Mcp-Session-Id") is .None
+        // Unknown modern method returns 404 and does NOT trigger legacy session rehydration
+        let mod_bogus_hdr = "${mod_hdr}Mcp-Session-Id: mcp_should_not_rehydrate\r\n"
+        let r_munk = agy_rt.call_daemon_http(mut st, "POST", "/mcp/fast", mod_bogus_hdr, "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"no/such\",\"params\":{$mod_meta}}")
+        assert r_munk.status == 404u16 && st.metrics.session_rehydrates == 2u64
+        // tasks/get capability gate (-32021 -> 400), unknown task (-32602), and legacy rejection (-32601)
+        let r_tgate = agy_rt.call_daemon_http(mut st, "POST", "/mcp/fast", mod_hdr, "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tasks/get\",\"params\":{\"taskId\":\"missing-1\",$mod_meta}}")
+        assert r_tgate.status == 400u16 && resp_body_text(r_tgate)?.contains("-32021")
+        let r_tmiss = agy_rt.call_daemon_http(mut st, "POST", "/mcp/fast", mod_hdr, "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"tasks/get\",\"params\":{\"taskId\":\"missing-1\",$mod_task_meta}}")
+        assert resp_body_text(r_tmiss)?.contains("-32602") && resp_body_text(r_tmiss)?.contains("Task not found")
+        let r_tleg = agy_rt.call_daemon_http(mut st, "POST", "/mcp/fast", rh_25_hdr, "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"tasks/get\",\"params\":{\"taskId\":\"missing-1\"}}")
+        assert resp_body_text(r_tleg)?.contains("-32601")
     }
 }
 

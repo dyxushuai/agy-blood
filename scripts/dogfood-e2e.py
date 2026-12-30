@@ -122,7 +122,7 @@ def mcp_http_roundtrip(base_url, surface, requests, *, cwd=None, headers=None, t
     sid = None
     replies = {}
     for req_obj in requests:
-        hdrs = dict(headers or {})
+        hdrs = {"Accept": "application/json, text/event-stream", **(headers or {})}
         if sid:
             hdrs["Mcp-Session-Id"] = sid
         if cwd:
@@ -638,7 +638,7 @@ def suite_e(plugin_dir):
                 f"http://127.0.0.1:{lc_port}/mcp/fast",
                 method="POST",
                 body={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
-                headers={"Mcp-Session-Id": "mcp_pre_restart_stale_e2e"},
+                headers={"Accept": "application/json, text/event-stream", "Mcp-Session-Id": "mcp_pre_restart_stale_e2e"},
             )
             assert rh_code == 200 and "batch_search" in rh_raw, f"MCP session auto-rehydrate failed: HTTP {rh_code}: {rh_raw}"
             rh_stats = _rpc_result(f"http://127.0.0.1:{lc_port}", "daemon.stats")
@@ -895,6 +895,126 @@ def suite_e(plugin_dir):
             stats_sw = _rpc_result(p1_base, "daemon.stats")
             assert stats_sw.get("slowJobsOffloaded", 0) >= 1 and stats_sw.get("slowJobsInFlight", -1) == 0, f"unexpected slow job stats: {stats_sw}"
             assert stats_sw.get("maxMs", 0) >= 1500, f"expected maxMs >= 1500 after 2s slow job: {stats_sw}"
+
+            # Modern 2026-07-28 stateless POST (server/discover & tools/list without Mcp-Session-Id)
+            mod_hdrs = {"Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2026-07-28"}
+            mc1, mh1, mr1 = _http_json(
+                f"{p1_base}/mcp/fast",
+                method="POST",
+                body={"jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}}},
+                headers=mod_hdrs,
+            )
+            assert mc1 == 200 and not any(k.lower() == "mcp-session-id" for k in mh1), f"2026-07-28 server/discover failed: HTTP {mc1} {mh1} {mr1}"
+            assert "io.modelcontextprotocol/tasks" in mr1, f"server/discover missing tasks extension: {mr1}"
+
+            # Modern 2026-07-28 mcp.tasks async offload: create -> poll -> completed, and create -> cancel -> cancelled
+            task_meta = {
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {"extensions": {"io.modelcontextprotocol/tasks": {}}},
+            }
+            t_start = time.monotonic()
+            tc1, _, tr1 = _http_json(
+                f"{p1_base}/mcp/fast",
+                method="POST",
+                body={
+                    "jsonrpc": "2.0",
+                    "id": 300,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "run_checks",
+                        "arguments": {"cwd": repo_dir, "commands": [{"name": "t1", "command": "sleep 1 && echo TASK_ASYNC_OK"}]},
+                        "_meta": task_meta,
+                    },
+                },
+                headers=mod_hdrs,
+                timeout=5,
+            )
+            t_create_ms = (time.monotonic() - t_start) * 1000.0
+            t1_obj = json.loads(tr1).get("result", {})
+            assert tc1 == 200 and t_create_ms < 500.0 and t1_obj.get("resultType") == "task" and t1_obj.get("status") == "working", (
+                f"expected immediate working task: HTTP {tc1} {t_create_ms:.1f}ms {tr1}"
+            )
+            tid1 = t1_obj["taskId"]
+            t1_done = None
+            for _ in range(30):
+                gc, _, gr = _http_json(
+                    f"{p1_base}/mcp/fast",
+                    method="POST",
+                    body={"jsonrpc": "2.0", "id": 301, "method": "tasks/get", "params": {"taskId": tid1, "_meta": task_meta}},
+                    headers={**mod_hdrs, "Mcp-Name": tid1},
+                )
+                assert gc == 200, f"tasks/get failed: HTTP {gc} {gr}"
+                g_res = json.loads(gr).get("result", {})
+                if g_res.get("status") == "completed":
+                    t1_done = g_res
+                    break
+                time.sleep(0.15)
+            assert t1_done is not None and "TASK_ASYNC_OK" in json.dumps(t1_done), f"task-1 did not complete with TASK_ASYNC_OK: {t1_done}"
+
+            tc2, _, tr2 = _http_json(
+                f"{p1_base}/mcp/fast",
+                method="POST",
+                body={
+                    "jsonrpc": "2.0",
+                    "id": 302,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "run_checks",
+                        "arguments": {"cwd": repo_dir, "commands": [{"name": "t2", "command": "sleep 2 && echo SHOULD_NOT_WIN"}]},
+                        "_meta": task_meta,
+                    },
+                },
+                headers=mod_hdrs,
+                timeout=5,
+            )
+            tid2 = json.loads(tr2).get("result", {})["taskId"]
+            cc, _, cr = _http_json(
+                f"{p1_base}/mcp/fast",
+                method="POST",
+                body={"jsonrpc": "2.0", "id": 303, "method": "tasks/cancel", "params": {"taskId": tid2, "_meta": task_meta}},
+                headers={**mod_hdrs, "Mcp-Name": tid2},
+            )
+            assert cc == 200, f"tasks/cancel failed: HTTP {cc} {cr}"
+            gc2, _, gr2 = _http_json(
+                f"{p1_base}/mcp/fast",
+                method="POST",
+                body={"jsonrpc": "2.0", "id": 304, "method": "tasks/get", "params": {"taskId": tid2, "_meta": task_meta}},
+                headers={**mod_hdrs, "Mcp-Name": tid2},
+            )
+            assert gc2 == 200 and json.loads(gr2).get("result", {}).get("status") == "cancelled", f"expected cancelled task-2: {gr2}"
+            # Concurrent same-session slow tool + fast tools/list must NOT trigger spurious sessionRehydrates
+            init_c, init_h, _ = _http_json(
+                f"{p1_base}/mcp/fast",
+                method="POST",
+                body=mcp_init_reqs()[0],
+                headers={"Accept": "application/json, text/event-stream"},
+            )
+            assert init_c == 200
+            conc_sid = next(v.strip() for k, v in init_h.items() if k.lower() == "mcp-session-id")
+            conc_hdrs = {"Accept": "application/json, text/event-stream", "Mcp-Session-Id": conc_sid}
+            assert _http_json(f"{p1_base}/mcp/fast", method="POST", body=mcp_init_reqs()[1], headers=conc_hdrs)[0] == 202
+            rehyd_before = _rpc_result(p1_base, "daemon.stats").get("sessionRehydrates", 0)
+            conc_slow = {}
+            def _run_conc_slow():
+                sc, _, sr = _http_json(
+                    f"{p1_base}/mcp/fast",
+                    method="POST",
+                    body={"jsonrpc": "2.0", "id": 200, "method": "tools/call", "params": {"name": "run_checks", "arguments": {"cwd": repo_dir, "commands": [{"name": "c", "command": "sleep 1 && echo CONC_OK"}]}}},
+                    headers=conc_hdrs,
+                    timeout=10,
+                )
+                conc_slow["code"] = sc
+                conc_slow["raw"] = sr
+            tc = threading.Thread(target=_run_conc_slow)
+            tc.start()
+            time.sleep(0.15)
+            fc, _, fr = _http_json(f"{p1_base}/mcp/fast", method="POST", body={"jsonrpc": "2.0", "id": 201, "method": "tools/list", "params": {}}, headers=conc_hdrs, timeout=2)
+            assert fc == 200 and "batch_search" in fr, f"concurrent same-session tools/list failed: HTTP {fc} {fr}"
+            tc.join(timeout=10)
+            assert conc_slow.get("code") == 200 and "CONC_OK" in conc_slow.get("raw", ""), f"concurrent slow call failed: {conc_slow}"
+            rehyd_after = _rpc_result(p1_base, "daemon.stats").get("sessionRehydrates", 0)
+            assert rehyd_after == rehyd_before, f"concurrent same-session calls triggered spurious rehydrate: {rehyd_before} -> {rehyd_after}"
+            assert _http_json(f"{p1_base}/mcp/fast", method="DELETE", headers={"Mcp-Session-Id": conc_sid})[0] == 204
 
     print("[PASS] Suite E: CLI guards, daemon lifecycle, Bearer/Origin/JSON-RPC, /mcp/unified(12), P1 LRU/locks/trigrams, doom-loop, slow worker pool")
 

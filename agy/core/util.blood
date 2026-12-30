@@ -349,3 +349,42 @@ priv fn decode_html_entity(s: str, pos: u64) -> (str, u64) {
     if starts_at(s, pos, "&nbsp;") { return (" ", 6u64) }
     ("", 0u64)
 }
+
+priv fn push_pad2(mut out: std.bytes.Bytes, v: i64) {
+    if v < 10i64 { out.push_byte('0') }
+    out.push_i64(v)
+}
+
+priv fn push_pad4(mut out: std.bytes.Bytes, v: i64) {
+    if v < 1000i64 { out.push_byte('0') }
+    if v < 100i64 { out.push_byte('0') }
+    if v < 10i64 { out.push_byte('0') }
+    out.push_i64(v)
+}
+
+pub fn format_utc_iso8601(ms: i64) -> str {
+    let total_secs = if ms > 0i64 { ms / 1000i64 } else { 0i64 }
+    let days = total_secs / 86400i64
+    let sod = total_secs % 86400i64
+    let hour = sod / 3600i64
+    let min = (sod % 3600i64) / 60i64
+    let sec = sod % 60i64
+    let z = days + 719468i64
+    let era = (if z >= 0i64 { z } else { z - 146096i64 }) / 146097i64
+    let doe = z - era * 146097i64
+    let yoe = (doe - doe / 1460i64 + doe / 36524i64 - doe / 146096i64) / 365i64
+    let y0 = yoe + era * 400i64
+    let doy = doe - (365i64 * yoe + yoe / 4i64 - yoe / 100i64)
+    let mp = (5i64 * doy + 2i64) / 153i64
+    let day = doy - (153i64 * mp + 2i64) / 5i64 + 1i64
+    let month = mp + (if mp < 10i64 { 3i64 } else { -9i64 })
+    let year = y0 + (if month <= 2i64 { 1i64 } else { 0i64 })
+    let out = std.bytes.Bytes.with_capacity(20u64)
+    push_pad4(mut out, year); out.push_byte('-')
+    push_pad2(mut out, month); out.push_byte('-')
+    push_pad2(mut out, day); out.push_byte('T')
+    push_pad2(mut out, hour); out.push_byte(':')
+    push_pad2(mut out, min); out.push_byte(':')
+    push_pad2(mut out, sec); out.push_byte('Z')
+    out.into_str_lossy()
+}

@@ -39,10 +39,6 @@ pub struct KeepaliveRuntime {
     pub has_active_cron: bool = false, pub schedule_suppress_until_ms: i64 = 0i64,
 }
 
-pub struct McpHttpSession {
-    pub surface: str, pub session: mcp.Session, pub default_cwd: str, pub session_id: str, pub created_ms: i64, pub last_seen_ms: i64,
-}
-
 pub linear struct DaemonState {
     pub cfg: agy_core.Config,
     pub home: str,
@@ -137,7 +133,7 @@ pub fn DaemonState.set_keepalive_override(mut st: DaemonState, conv_id: str, ena
 
 pub fn DaemonState.open(cfg: agy_core.Config, db_path: str, home: str, default_cwd: str) -> DaemonState needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { bsqlite.Error, std.sys.IoError } {
     // Construct fallible SecureMaps BEFORE opening linear ContextIndex/Store.
-    let mcp = McpSessionTable.new()?
+    let mcp = McpSessionTable.new(cfg.daemon_host)?
     let telemetry = TelemetryKeepalive.new()?
     let index = ContextIndex.open(db_path)?
     let st = DaemonState {
@@ -227,8 +223,8 @@ pub fn DaemonState.invalidate_path_globally(mut st: DaemonState, abs_path: str) 
     if (try { st.index.store.invalidate_file_reads_all_sessions(abs_path)? }) is .Err(_) { st.metrics.db_write_errors += 1u64 }
 }
 
-pub fn DaemonState.gc_expired(mut st: DaemonState, ts: i64) {
-    st.mcp.gc_expired(ts)
+pub fn DaemonState.gc_expired(mut st: DaemonState, ts: i64) needs { std.sys.Clock } {
+    st.mcp.gc_expired(ts, std.sys.Clock.now())
     st.telemetry.gc_expired(ts)
 }
 
@@ -344,7 +340,7 @@ pub fn DaemonState.render_health_json(st: DaemonState, ts: i64) -> str {
     let out = std.bytes.Bytes.new()
     out.push_str("{\"ok\":true,\"version\":"); std.json.push_str(mut out, agy_core.VERSION)
     out.push_str(",\"uptimeSec\":$up,\"dbPath\":"); std.json.push_str(mut out, st.index.store.path)
-    out.push_str(",\"mcpSessions\":${st.mcp.sessions.len()}}")
+    out.push_str(",\"mcpSessions\":${st.mcp.session_count()}}")
     out.into_str_lossy()
 }
 

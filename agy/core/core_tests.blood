@@ -158,3 +158,10 @@ test "html_strip cleans scripts, styles, tags, and entities; redact covers all c
     assert !r.text.contains("supersecret") && !r.text.contains("AKIAIOSFODNN7EXAMPLE")
     assert !r.text.contains("sk-ant-1234567890") && !r.text.contains("AIzaSyDaGmWKa4JsXZ")
 }
+
+test "format_utc_iso8601 formats epoch and 2026 timestamps" {
+    assert format_utc_iso8601(0i64) == "1970-01-01T00:00:00Z"
+    assert format_utc_iso8601(-5000i64) == "1970-01-01T00:00:00Z"
+    assert format_utc_iso8601(1767225600000i64) == "2026-01-01T00:00:00Z"
+    assert format_utc_iso8601(1767229325000i64) == "2026-01-01T01:02:05Z"
+}

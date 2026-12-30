@@ -27,9 +27,9 @@ pub struct ToolRequest {
 pub linear struct PendingSlowConn {
     pub job_id: u64,
     pub cfd: std.os.Fd,
-    pub sid: str,
-    pub ms: McpHttpSession,
-    pub call_id: mcp.CallId,
+    pub surface: McpSurface,
+    pub stream_id: u64,
+    pub pending_resp: mcp.http.Response,
     pub t0: i64,
     pub keep_alive: bool,
     pub next_rx: std.bytes.Bytes,

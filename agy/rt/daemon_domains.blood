@@ -135,23 +135,152 @@ pub fn WorkspaceCache.open_workspace(mut c: WorkspaceCache, raw_cwd: str) -> Res
     .Ok(ws)
 }
 
+@derive(Copy, Eq)
+pub enum McpSurface {
+    Fast,
+    Context,
+    Unified,
+}
+
+pub struct McpSessionCtx {
+    pub default_cwd: str,
+    pub session_id: str,
+    pub last_seen_ms: i64,
+}
+
+priv fn build_surface_catalog_and_cfg(surface: McpSurface) -> Result<(mcp.Catalog, mcp.Session.Config), str> {
+    let tools = match (match surface {
+        .Fast => try { register_fast_tools()? },
+        .Context => try { register_context_tools()? },
+        .Unified => try {
+            let ts = register_context_tools()?
+            for ft in move register_fast_tools()? { ts.push(move ft) }
+            ts
+        },
+    }) {
+        .Ok(ts) => ts,
+        .Err(_) => return .Err("failed to register MCP tool schemas"),
+    }
+    let catalog = match try { mcp.Catalog.new(mcp.Catalog.Spec { tools })? } {
+        .Ok(c) => move c,
+        .Err(_) => return .Err("failed to build MCP catalog"),
+    }
+    let sname = match surface {
+        .Fast => "agy-blood_fast",
+        .Context => "agy-blood_context",
+        .Unified => "agy-blood_unified",
+    }
+    let session_cfg = mcp.Session.Config.new(sname, agy_core.VERSION.clone())
+    session_cfg.unhandled_requests = .Forward
+    session_cfg.extensions = match try { mcp.tasks.server_capability()? } {
+        .Ok(ext) => .Some(move ext),
+        .Err(_) => .None,
+    }
+    .Ok((move catalog, move session_cfg))
+}
+
+pub fn build_mcp_session_for_surface(surface: McpSurface) -> Result<mcp.Session, str> {
+    let (catalog, session_cfg) = build_surface_catalog_and_cfg(surface)?
+    match try { mcp.Session.new(move session_cfg, move catalog)? } {
+        .Ok(s) => .Ok(move s),
+        .Err(e) => .Err("failed to build MCP session: ${e.message}"),
+    }
+}
+
+priv fn build_mcp_server(surface: McpSurface, bind_host: str) -> Result<mcp.http.Server, str> {
+    let (catalog, session_cfg) = build_surface_catalog_and_cfg(surface)?
+    let low = agy_core.ascii_lower(bind_host.trim())
+    let loopback = low.is_empty() || low == "127.0.0.1" || low == "localhost" || low == "::1" || low == "[::1]"
+    let origin_policy: mcp.http.OriginPolicy = if loopback { .LoopbackOnly } else { .AllowAny }
+    let extra_mappings: Vec<mcp.http.NameMapping> = []
+    for (method, param_key) in mcp.tasks.name_header_mappings() {
+        extra_mappings.push(mcp.http.NameMapping { method: method.clone(), param_key: param_key.clone() })
+    }
+    let cfg = mcp.http.Server.Config {
+        session: move session_cfg,
+        origin: origin_policy,
+        allowed_hosts: [],
+        require_standard_headers: .IfPresent,
+        era: .Dual,
+        extra_name_mappings: extra_mappings,
+        max_message_bytes: 4194304u64,
+        session_ttl_ns: 7200000000000u64,
+    }
+    match try { mcp.http.Server.new(move cfg, move catalog)? } {
+        .Ok(s) => .Ok(move s),
+        .Err(e) => .Err("failed to build MCP HTTP server: ${e.message}"),
+    }
+}
+
+pub fn tool_result_to_json_obj(res: mcp.Tool.Result) -> mcp.JsonObject fails { mcp.Error } {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"content\":[")
+    for i in 0..res.content.len() {
+        if i > 0u64 { out.push_byte(',') }
+        match res.content[i] {
+            .Text { text } => {
+                out.push_str("{\"type\":\"text\",\"text\":")
+                std.json.push_str(mut out, text)
+                out.push_byte('}')
+            },
+            .Image { data_base64, mime_type } => {
+                out.push_str("{\"type\":\"image\",\"data\":")
+                std.json.push_str(mut out, data_base64)
+                out.push_str(",\"mimeType\":")
+                std.json.push_str(mut out, mime_type)
+                out.push_byte('}')
+            },
+            .Audio { data_base64, mime_type } => {
+                out.push_str("{\"type\":\"audio\",\"data\":")
+                std.json.push_str(mut out, data_base64)
+                out.push_str(",\"mimeType\":")
+                std.json.push_str(mut out, mime_type)
+                out.push_byte('}')
+            },
+            _ => { out.push_str("{\"type\":\"text\",\"text\":\"\"}") },
+        }
+    }
+    out.push_byte(']')
+    if res.is_error() { out.push_str(",\"isError\":true") }
+    out.push_byte('}')
+    mcp.JsonObject.parse(out.into_str_lossy())?
+}
+
 pub struct McpSessionTable {
-    pub sessions: std.SecureMap<str, McpHttpSession>,
+    pub fast: mcp.http.Server,
+    pub context: mcp.http.Server,
+    pub unified: mcp.http.Server,
+    pub session_ctx: std.SecureMap<str, McpSessionCtx>,
     pub deleted: std.SecureMap<str, i64>,
-    pub next_seq: u64 = 1u64,
+    pub tasks: mcp.tasks.Store,
+    pub job_tasks: Map<u64, str>,
     pub next_job_id: u64 = 1u64,
 }
 
-pub fn McpSessionTable.new() -> McpSessionTable needs { std.sys.Random } fails { std.sys.IoError } {
-    let sessions: std.SecureMap<str, McpHttpSession> = std.SecureMap.new()?
+pub fn McpSessionTable.new(bind_host: str) -> McpSessionTable needs { std.sys.Random } fails { std.sys.IoError } {
+    let fast = match build_mcp_server(.Fast, bind_host) {
+        .Ok(s) => move s,
+        .Err(_) => fail std.sys.IoError { kind: .Other { code: 0i32 }, path: "" },
+    }
+    let context = match build_mcp_server(.Context, bind_host) {
+        .Ok(s) => move s,
+        .Err(_) => fail std.sys.IoError { kind: .Other { code: 0i32 }, path: "" },
+    }
+    let unified = match build_mcp_server(.Unified, bind_host) {
+        .Ok(s) => move s,
+        .Err(_) => fail std.sys.IoError { kind: .Other { code: 0i32 }, path: "" },
+    }
+    let session_ctx: std.SecureMap<str, McpSessionCtx> = std.SecureMap.new()?
     let deleted: std.SecureMap<str, i64> = std.SecureMap.new()?
-    McpSessionTable { sessions, deleted }
+    let tasks = match try { mcp.tasks.Store.new(mcp.tasks.Store.Config { max_tasks: 1024u64, max_task_id_bytes: 1024u64 })? } {
+        .Ok(s) => move s,
+        .Err(_) => fail std.sys.IoError { kind: .Other { code: 0i32 }, path: "" },
+    }
+    McpSessionTable { fast, context, unified, session_ctx, deleted, tasks, job_tasks: Map.new() }
 }
 
-pub fn McpSessionTable.alloc_session_id(mut m: McpSessionTable, ts: i64) -> str {
-    let sid = "mcp_${m.next_seq}_$ts"
-    m.next_seq += 1u64
-    sid
+pub fn McpSessionTable.session_count(m: McpSessionTable) -> u64 {
+    m.fast.session_count() + m.context.session_count() + m.unified.session_count()
 }
 
 pub fn McpSessionTable.alloc_job_id(mut m: McpSessionTable) -> u64 {
@@ -160,25 +289,105 @@ pub fn McpSessionTable.alloc_job_id(mut m: McpSessionTable) -> u64 {
     jid
 }
 
-pub fn McpSessionTable.store_if_alive(mut m: McpSessionTable, sid: str, move ms: McpHttpSession) {
-    if !m.deleted.contains(sid) && m.sessions.get_view(sid) is .None {
-        m.sessions.insert(sid.clone(), move ms)
-    }
-}
-
 pub fn McpSessionTable.mark_deleted(mut m: McpSessionTable, sid: str, ts: i64) {
     if !sid.is_empty() {
-        let _ = m.sessions.remove(sid)
+        let _ = m.session_ctx.remove(sid)
         m.deleted.insert(sid.clone(), ts)
     }
 }
 
-pub fn McpSessionTable.gc_expired(mut m: McpSessionTable, ts: i64) {
-    let sk: Vec<str> = []
-    for k in m.sessions.keys_view() {
-        if m.sessions.get_view(k) is .Some(v) && (ts - v.last_seen_ms) >= MCP_SESSION_TTL_MS { sk.push(k.clone()) }
+pub fn McpSessionTable.handle_http(mut m: McpSessionTable, surface: McpSurface, req: http.Request) -> Result<mcp.http.Outcome, str> needs { std.sys.Clock, std.sys.Random } {
+    let o = match surface {
+        .Fast => m.fast.handle_http(req) catch {
+            mcp.http.Error { message, .. } => return .Err(message),
+            std.os.Errno { code } => return .Err("os error $code"),
+        },
+        .Context => m.context.handle_http(req) catch {
+            mcp.http.Error { message, .. } => return .Err(message),
+            std.os.Errno { code } => return .Err("os error $code"),
+        },
+        .Unified => m.unified.handle_http(req) catch {
+            mcp.http.Error { message, .. } => return .Err(message),
+            std.os.Errno { code } => return .Err("os error $code"),
+        },
     }
-    for k in sk { let _ = m.sessions.remove(k) }
+    .Ok(o)
+}
+
+pub fn McpSessionTable.handle_raw(mut m: McpSessionTable, surface: McpSurface, req: mcp.http.Request, now_ns: u64, new_session_id: Option<str>) -> Result<mcp.http.Outcome, mcp.http.Error> {
+    match surface {
+        .Fast => try { m.fast.handle(req, now_ns, new_session_id)? },
+        .Context => try { m.context.handle(req, now_ns, new_session_id)? },
+        .Unified => try { m.unified.handle(req, now_ns, new_session_id)? },
+    }
+}
+
+pub fn McpSessionTable.reply_tool(mut m: McpSessionTable, surface: McpSurface, stream_id: u64, move res: mcp.Tool.Result) -> mcp.ReplyStatus {
+    match surface {
+        .Fast => m.fast.reply_tool(stream_id, move res),
+        .Context => m.context.reply_tool(stream_id, move res),
+        .Unified => m.unified.reply_tool(stream_id, move res),
+    }
+}
+
+pub fn McpSessionTable.reply_raw(mut m: McpSessionTable, surface: McpSurface, stream_id: u64, move result: mcp.JsonObject, result_type: str) -> mcp.ReplyStatus {
+    match surface {
+        .Fast => m.fast.reply_raw(stream_id, move result, result_type),
+        .Context => m.context.reply_raw(stream_id, move result, result_type),
+        .Unified => m.unified.reply_raw(stream_id, move result, result_type),
+    }
+}
+
+pub fn McpSessionTable.reply_error(mut m: McpSessionTable, surface: McpSurface, stream_id: u64, move error: jsonrpc.RpcError) -> mcp.ReplyStatus {
+    match surface {
+        .Fast => m.fast.reply_error(stream_id, move error),
+        .Context => m.context.reply_error(stream_id, move error),
+        .Unified => m.unified.reply_error(stream_id, move error),
+    }
+}
+
+pub fn McpSessionTable.complete_task(mut m: McpSessionTable, task_id: str, res: mcp.Tool.Result, ts: i64, now_ns: u64) {
+    let .Some(cur) = m.tasks.get(task_id, now_ns) else { return }
+    if cur.status().is_terminal() { return }
+    let result_obj = tool_result_to_json_obj(res) catch { mcp.Error { .. } => return }
+    let next = mcp.tasks.DetailedTask {
+        task_id: cur.task_id,
+        state: .Completed { result: result_obj },
+        status_message: .None,
+        created_at: cur.created_at,
+        last_updated_at: agy_core.format_utc_iso8601(ts),
+        ttl_ms: cur.ttl_ms,
+        poll_interval_ms: cur.poll_interval_ms,
+    }
+    let _ = m.tasks.transition(move next, now_ns) catch { mcp.tasks.Error { .. } => return }
+}
+
+pub fn McpSessionTable.finish_http_response(mut m: McpSessionTable, surface: McpSurface, move resp: mcp.http.Response) -> http.Response {
+    match surface {
+        .Fast => m.fast.finish_http_response(move resp),
+        .Context => m.context.finish_http_response(move resp),
+        .Unified => m.unified.finish_http_response(move resp),
+    }
+}
+
+pub fn McpSessionTable.disconnect(mut m: McpSessionTable, surface: McpSurface, stream_id: u64) {
+    match surface {
+        .Fast => { let _ = m.fast.disconnect(stream_id) },
+        .Context => { let _ = m.context.disconnect(stream_id) },
+        .Unified => { let _ = m.unified.disconnect(stream_id) },
+    }
+}
+
+pub fn McpSessionTable.gc_expired(mut m: McpSessionTable, ts: i64, now_ns: u64) {
+    let _ = m.fast.evict_expired(now_ns)
+    let _ = m.context.evict_expired(now_ns)
+    let _ = m.unified.evict_expired(now_ns)
+    let _ = m.tasks.evict_expired(now_ns)
+    let ck: Vec<str> = []
+    for k in m.session_ctx.keys_view() {
+        if m.session_ctx.get_view(k) is .Some(v) && (ts - v.last_seen_ms) >= MCP_SESSION_TTL_MS { ck.push(k.clone()) }
+    }
+    for k in ck { let _ = m.session_ctx.remove(k) }
     let dk: Vec<str> = []
     for k in m.deleted.keys_view() {
         if m.deleted.get_view(k) is .Some(dt) && (ts - dt) >= MCP_SESSION_TTL_MS { dk.push(k.clone()) }
