@@ -37,7 +37,7 @@ cleanup() {
 print_source_guidance() {
     cat >&2 <<EOF
 Prebuilt binaries are published for Linux x86_64 and macOS arm64 (Apple Silicon).
-To build from source with Blood 0.0.27:
+To build from source with Blood 0.0.28:
   git clone https://github.com/${REPO}.git && cd agy-blood
   export PATH="\$HOME/.blood/bin:\$PATH"
   blood pkg fetch

@@ -52,5 +52,5 @@ Do not choose `agy-blood` if you depend on any of these items:
 
 - **Desktop UI features**: Sidecar web dashboard GUI or macOS and Windows Dynamic Island popouts.
 - **Session distillation or watchdog**: Stall Watchdog or automated Memory Bank distillation (for persistent cross-agent Markdown memory, pair with [kura](https://github.com/dyxushuai/kura)).
-- **No Blood `0.0.27` build environment outside prebuilt targets**: Prebuilt binaries cover Linux `x86_64` and macOS `arm64` (Apple Silicon); other platforms require building from source with Blood `0.0.27`.
+- **No Blood `0.0.28` build environment outside prebuilt targets**: Prebuilt binaries cover Linux `x86_64` and macOS `arm64` (Apple Silicon); other platforms require building from source with Blood `0.0.28`.
 - **Faster large-document SQLite indexing than C `node:sqlite`**: `ctx_index` on ~89 KiB unique documents runs in `11.88 ms` vs `6.22 ms` in Node.

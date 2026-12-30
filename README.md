@@ -3,16 +3,16 @@
 [![CI](https://github.com/dyxushuai/agy-blood/actions/workflows/ci.yml/badge.svg)](https://github.com/dyxushuai/agy-blood/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![MCP: 12 tools + 5 hooks](https://img.shields.io/badge/MCP-12%20tools%20%2B%205%20hooks-0ea5e9.svg)](docs/cli-and-mcp.md)
-[![Blood: 0.0.27](https://img.shields.io/badge/Blood-0.0.27-334155.svg)](https://github.com/anomalyco/blood)
+[![Blood: 0.0.28](https://img.shields.io/badge/Blood-0.0.28-334155.svg)](https://github.com/anomalyco/blood)
 
-`agy-blood` is a self-contained native [Blood](https://github.com/anomalyco/blood) (`0.0.27`) MCP server, lifecycle-hook runtime, and audit CLI for Google Antigravity, Claude Code, Codex CLI, and Pi. It compiles to one `9.7 MiB` multicall binary with zero Node.js runtime dependency, zero custom C FFI, and `caps: []` in `agy.core`.
+`agy-blood` is a self-contained native [Blood](https://github.com/anomalyco/blood) (`0.0.28`) MCP server, lifecycle-hook runtime, and audit CLI for Google Antigravity, Claude Code, Codex CLI, and Pi. It compiles to one `9.7 MiB` multicall binary with zero Node.js runtime dependency, zero custom C FFI, and `caps: []` in `agy.core`.
 
 All runtime state, configuration, and backups stay self-contained under `~/.agy-blood/` (`context.db`, `config.json`, and `backups/`). `agy-blood` `0.4.3` runs as a pure C/S single-process daemon exposing Streamable HTTP MCP endpoints (`/mcp/fast` and `/mcp/context`), `GET /health`, internal JSON-RPC 2.0 `POST /rpc`, `5` lifecycle hooks, `cli-filter`, opt-in KV-cache TTL keepalive, Antigravity `1.6.4` cache and safety audits, and staged plugin installation (`install` auto-discovers `plugin-assets/` next to the binary or repo root).
 
 ```mermaid
 flowchart LR
     A["Google Antigravity (1.6.4)"] --> B["Streamable HTTP /mcp/* + 5 Hooks (/rpc) + CLI"]
-    B --> C["agy-blood daemon (Blood 0.0.27, single writer)"]
+    B --> C["agy-blood daemon (Blood 0.0.28, single writer)"]
     C --> D["agy.core (caps: [], pure logic + keepalive)"]
     C --> E["agy.rt (LRU + hot_chunks + WAL FTS5/BM25)"]
     C --> F["app (daemon/keepalive/install/doctor CLI)"]
@@ -38,7 +38,7 @@ In five steps you will build `agy-blood`, install it with a backup, validate the
 curl -fsSL https://raw.githubusercontent.com/dyxushuai/agy-blood/main/scripts/install.sh | sh
 ```
 
-	Pass `--version v0.4.3`, `--prefix DIR`, `--target DIR`, `--tool-loading lazy`, `--port PORT`, `--no-service`, `--binary-only`, or `--dry-run` via `sh -s -- ...`. To build from source with Blood `0.0.27`, `clang`, `ld.lld` (Linux), and `ripgrep` instead:
+	Pass `--version v0.4.3`, `--prefix DIR`, `--target DIR`, `--tool-loading lazy`, `--port PORT`, `--no-service`, `--binary-only`, or `--dry-run` via `sh -s -- ...`. To build from source with Blood `0.0.28`, `clang`, `ld.lld` (Linux), and `ripgrep` instead:
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
