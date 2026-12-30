@@ -57,7 +57,7 @@ pub fn try_prepare_slow_tool(
                 match ws.resolve_contained(q.path, false) { .Ok((a, _)) => a, .Err(_) => continue }
             } else { ws_root_v.to_owned() }
             let ck = "$start\u{0}${q.glob_filter}\u{0}${q.file_type}\u{0}${q.sort_by}"
-            if st.walk_lru.get_view(ck) is .Some(cw) {
+            if st.cache.walk_lru.get_view(ck) is .Some(cw) {
                 seed_walks.insert(ck, CachedWalk { dir_mtimes: cw.dir_mtimes.clone(), files: cw.files.clone(), truncated: cw.truncated, last_used_ms: cw.last_used_ms })
             }
         }
@@ -108,23 +108,23 @@ pub fn finalize_slow_result(mut st: DaemonState, move res: SlowWorkResult) -> (u
         .Direct { job_id, text, ok } => (job_id, tool_res(text, ok)),
         .SearchDone { job_id, outcome } => {
             for (ck, cw) in outcome.walk_deltas {
-                if st.walk_lru.len() >= WALK_CACHE_CAP { st.walk_lru.clear() }
-                st.walk_lru.insert(ck.clone(), cw.clone())
+                if st.cache.walk_lru.len() >= WALK_CACHE_CAP { st.cache.walk_lru.clear() }
+                st.cache.walk_lru.insert(ck.clone(), cw.clone())
             }
             (job_id, mcp.Tool.Result.text(outcome.text))
         }
         .ChecksDone { job_id, cwd, session_id, outcome } => {
-            let (t, ok, indexed) = finalize_checks_in_store(mut st.store, cwd, session_id, outcome)
+            let (t, ok, indexed) = finalize_checks_in_store(mut st.index.store, cwd, session_id, outcome)
             if indexed { st.invalidate_hot_chunks() }
             (job_id, tool_res(t, ok))
         }
         .ExecDone { job_id, req, raw } => {
-            let (t, ok) = finalize_exec_in_store(mut st.store, req, raw)
+            let (t, ok) = finalize_exec_in_store(mut st.index.store, req, raw)
             st.invalidate_hot_chunks()
             (job_id, tool_res(t, ok))
         }
         .BatchDone { job_id, queries, cwd, session_id, raw } => {
-            let (t, ok) = finalize_batch_in_store(mut st.store, queries, cwd, session_id, raw)
+            let (t, ok) = finalize_batch_in_store(mut st.index.store, queries, cwd, session_id, raw)
             st.invalidate_hot_chunks()
             (job_id, tool_res(t, ok))
         }

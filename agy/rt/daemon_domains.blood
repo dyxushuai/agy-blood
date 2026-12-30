@@ -1,0 +1,294 @@
+/// Single-owner state domains composed by `DaemonState`:
+/// `ContextIndex` (SQLite + hot_chunks), `WorkspaceCache`, `McpSessionTable`, `TelemetryKeepalive`, and `DaemonMetrics`.
+namespace agy_rt
+
+pub linear struct ContextIndex {
+    pub store: Store,
+    pub hot_chunks: Vec<HotChunk>,
+    pub hot_loaded: bool = false,
+    pub hot_complete: bool = false,
+}
+
+pub fn ContextIndex.open(db_path: str) -> ContextIndex needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error, std.sys.IoError } {
+    let store = Store.open(db_path, false)?
+    ContextIndex { store, hot_chunks: [] }
+}
+
+pub fn ContextIndex.close(move idx: ContextIndex) needs { std.sys.Fs } {
+    let ContextIndex { store, .. } = move idx
+    Store.close(move store)
+}
+
+pub fn ContextIndex.invalidate_hot_chunks(mut idx: ContextIndex) {
+    idx.hot_chunks.clear(); idx.hot_loaded = false; idx.hot_complete = false
+}
+
+pub fn ContextIndex.index_content(mut idx: ContextIndex, req: IndexRequest) -> IndexResult needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    let res = idx.store.index_content(req)?
+    idx.invalidate_hot_chunks()
+    res
+}
+
+pub fn ContextIndex.ensure_hot_chunks(mut idx: ContextIndex) -> bool needs { std.sys.Fs } {
+    if !idx.hot_loaded {
+        let (hc, comp) = idx.store.load_hot_chunks(2048u64)
+        idx.hot_chunks = hc; idx.hot_loaded = true; idx.hot_complete = comp
+    }
+    idx.hot_complete
+}
+
+pub fn ContextIndex.finalize_checks(mut idx: ContextIndex, cwd: str, sid: str, outcome: ChecksOutcome) -> (str, bool) needs { std.sys.Fs, std.sys.Clock } {
+    let (txt, ok, indexed) = finalize_checks_in_store(mut idx.store, cwd, sid, outcome)
+    if indexed { idx.invalidate_hot_chunks() }
+    (txt, ok)
+}
+
+pub fn ContextIndex.finalize_exec(mut idx: ContextIndex, req: ExecRequest, raw: ExecRawOutcome) -> (str, bool) needs { std.sys.Fs, std.sys.Clock } {
+    let res = finalize_exec_in_store(mut idx.store, req, raw)
+    idx.invalidate_hot_chunks()
+    res
+}
+
+pub fn ContextIndex.finalize_batch(mut idx: ContextIndex, queries: [str], cwd: str, sid: str, raw: BatchRawOutcome) -> (str, bool) needs { std.sys.Fs, std.sys.Clock } {
+    let res = finalize_batch_in_store(mut idx.store, queries, cwd, sid, raw)
+    idx.invalidate_hot_chunks()
+    res
+}
+
+pub fn ContextIndex.run_index(mut idx: ContextIndex, args: IndexArgs) -> (str, bool) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, http.Client } {
+    let res = run_ctx_index(mut idx.store, args)
+    idx.invalidate_hot_chunks()
+    res
+}
+
+pub fn ContextIndex.dispatch_tool(
+    mut idx: ContextIndex, name: str, args_raw: str, cfg: agy_core.Config, cwd: str, sid: str, reset_hot: bool,
+) -> mcp.Tool.Result needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, http.Client } {
+    if reset_hot { idx.invalidate_hot_chunks() }
+    dispatch_context_tool(mut idx.store, name, args_raw, cfg, cwd, sid)
+}
+
+pub struct WorkspaceCache {
+    pub outline_lru: Map<str, CachedOutline>,
+    pub repo_snap_cache: Map<str, CachedRepoSnap>,
+    pub file_text_cache: Map<str, CachedFileText>,
+    pub walk_lru: Map<str, CachedWalk>,
+    pub ws_cache: Map<str, CachedWs>,
+}
+
+pub fn WorkspaceCache.new() -> WorkspaceCache {
+    WorkspaceCache { outline_lru: Map.new(), repo_snap_cache: Map.new(), file_text_cache: Map.new(), walk_lru: Map.new(), ws_cache: Map.new() }
+}
+
+pub fn WorkspaceCache.invalidate_path(mut c: WorkspaceCache, abs_path: str) {
+    let _ = c.outline_lru.remove(abs_path)
+    let _ = c.file_text_cache.remove(abs_path)
+    c.walk_lru.clear()
+}
+
+priv fn evict_oldest_outline(mut cache: Map<str, CachedOutline>) {
+    if cache.len() < OUTLINE_LRU_CAP { return }
+    let victim = ""; let oldest = 9223372036854775807i64
+    let keys = cache.keys_view()
+    for i in 0..keys.len() {
+        let k = keys[i]
+        if cache.get_view(k) is .Some(v) && v.last_used_ms < oldest { oldest = v.last_used_ms; victim = k.clone() }
+    }
+    if !victim.is_empty() { let _ = cache.remove(victim) }
+}
+
+priv fn evict_oldest_repo(mut cache: Map<str, CachedRepoSnap>) {
+    if cache.len() < REPO_CACHE_CAP { return }
+    let victim = ""; let oldest = 9223372036854775807i64
+    let keys = cache.keys_view()
+    for i in 0..keys.len() {
+        let k = keys[i]
+        if cache.get_view(k) is .Some(v) && v.last_used_ms < oldest { oldest = v.last_used_ms; victim = k.clone() }
+    }
+    if !victim.is_empty() { let _ = cache.remove(victim) }
+}
+
+pub fn WorkspaceCache.put_outline(mut c: WorkspaceCache, abs: str, mtime_ns: i64, file_size: i64, rendered: str, ts: i64) {
+    evict_oldest_outline(mut c.outline_lru)
+    c.outline_lru.insert(abs.clone(), CachedOutline { mtime_ns, file_size, rendered: rendered.clone(), last_used_ms: ts })
+}
+
+pub fn WorkspaceCache.put_repo_snap(mut c: WorkspaceCache, ckey: str, payload: str, ts: i64) {
+    evict_oldest_repo(mut c.repo_snap_cache)
+    c.repo_snap_cache.insert(ckey.clone(), CachedRepoSnap { payload: payload.clone(), last_used_ms: ts })
+}
+
+pub fn WorkspaceCache.open_workspace(mut c: WorkspaceCache, raw_cwd: str) -> Result<Workspace, str> needs { std.sys.Fs, std.sys.Env } {
+    let key = canonical_worktree(raw_cwd)
+    if !key.is_empty() && c.ws_cache.get_view(key) is .Some(cw) {
+        let ig_path = std.path.join(cw.root, ".antigravityignore")
+        let cur_mt: i64 = match try { std.sys.Fs.stat(ig_path)? } { .Ok(s) => s.modified.ns, .Err(_) => -1i64 }
+        if cur_mt == cw.ignore_mtime_ns { return .Ok(Workspace { root: cw.root.clone(), ignore: cw.ignore.clone() }) }
+    }
+    let ws = match try { Workspace.open(raw_cwd)? } { .Ok(w) => w, .Err(_) => return .Err("failed to resolve workspace: $raw_cwd") }
+    if !key.is_empty() {
+        let ig_path = std.path.join(ws.root, ".antigravityignore")
+        let mt: i64 = match try { std.sys.Fs.stat(ig_path)? } { .Ok(s) => s.modified.ns, .Err(_) => -1i64 }
+        if c.ws_cache.len() >= 32u64 { c.ws_cache.clear() }
+        c.ws_cache.insert(key, CachedWs { root: ws.root.clone(), ignore_mtime_ns: mt, ignore: ws.ignore.clone() })
+    }
+    .Ok(ws)
+}
+
+pub struct McpSessionTable {
+    pub sessions: std.SecureMap<str, McpHttpSession>,
+    pub deleted: std.SecureMap<str, i64>,
+    pub next_seq: u64 = 1u64,
+    pub next_job_id: u64 = 1u64,
+}
+
+pub fn McpSessionTable.new() -> McpSessionTable needs { std.sys.Random } fails { std.sys.IoError } {
+    let sessions: std.SecureMap<str, McpHttpSession> = std.SecureMap.new()?
+    let deleted: std.SecureMap<str, i64> = std.SecureMap.new()?
+    McpSessionTable { sessions, deleted }
+}
+
+pub fn McpSessionTable.alloc_session_id(mut m: McpSessionTable, ts: i64) -> str {
+    let sid = "mcp_${m.next_seq}_$ts"
+    m.next_seq += 1u64
+    sid
+}
+
+pub fn McpSessionTable.alloc_job_id(mut m: McpSessionTable) -> u64 {
+    let jid = m.next_job_id
+    m.next_job_id += 1u64
+    jid
+}
+
+pub fn McpSessionTable.store_if_alive(mut m: McpSessionTable, sid: str, move ms: McpHttpSession) {
+    if !m.deleted.contains(sid) && m.sessions.get_view(sid) is .None {
+        m.sessions.insert(sid.clone(), move ms)
+    }
+}
+
+pub fn McpSessionTable.mark_deleted(mut m: McpSessionTable, sid: str, ts: i64) {
+    if !sid.is_empty() {
+        let _ = m.sessions.remove(sid)
+        m.deleted.insert(sid.clone(), ts)
+    }
+}
+
+pub fn McpSessionTable.gc_expired(mut m: McpSessionTable, ts: i64) {
+    let sk: Vec<str> = []
+    for k in m.sessions.keys_view() {
+        if m.sessions.get_view(k) is .Some(v) && (ts - v.last_seen_ms) >= MCP_SESSION_TTL_MS { sk.push(k.clone()) }
+    }
+    for k in sk { let _ = m.sessions.remove(k) }
+    let dk: Vec<str> = []
+    for k in m.deleted.keys_view() {
+        if m.deleted.get_view(k) is .Some(dt) && (ts - dt) >= MCP_SESSION_TTL_MS { dk.push(k.clone()) }
+    }
+    for k in dk { let _ = m.deleted.remove(k) }
+}
+
+pub struct TelemetryKeepalive {
+    pub transcript_cursors: std.SecureMap<str, TranscriptCursor>,
+    pub safety_cursors: Map<str, SafetyFileCursor>,
+    pub safety_summary: agy_core.SafetySummary,
+    pub keepalive_sessions: std.SecureMap<str, KeepaliveRuntime>,
+    pub global_override: Option<bool> = .None,
+    pub last_telemetry_ms: i64 = 0i64,
+    pub last_dir_scan_ms: i64 = 0i64,
+    pub cached_log_dir_mtime_ns: i64 = 0i64,
+    pub cached_safety_logs: Vec<str>,
+    pub last_keepalive_sweep_ms: i64 = 0i64,
+}
+
+pub fn TelemetryKeepalive.new() -> TelemetryKeepalive needs { std.sys.Random } fails { std.sys.IoError } {
+    let keepalive_sessions: std.SecureMap<str, KeepaliveRuntime> = std.SecureMap.new()?
+    let transcript_cursors: std.SecureMap<str, TranscriptCursor> = std.SecureMap.new()?
+    TelemetryKeepalive {
+        transcript_cursors, safety_cursors: Map.new(), safety_summary: agy_core.SafetySummary {},
+        keepalive_sessions, cached_safety_logs: [],
+    }
+}
+
+pub fn TelemetryKeepalive.ensure_ka(tk: TelemetryKeepalive, conv_id: str) -> KeepaliveRuntime {
+    match tk.keepalive_sessions.get_cloned(conv_id) {
+        .Some(kr) => kr,
+        .None => KeepaliveRuntime { conv_id: conv_id.clone() },
+    }
+}
+
+pub fn TelemetryKeepalive.effective_enabled(tk: TelemetryKeepalive, conv_id: str, default_enabled: bool) -> bool {
+    if tk.keepalive_sessions.get_view(conv_id) is .Some(kr) && kr.enabled_override is .Some(b) { return b }
+    if tk.global_override is .Some(b) { return b }
+    default_enabled
+}
+
+pub fn TelemetryKeepalive.gc_expired(mut tk: TelemetryKeepalive, ts: i64) {
+    let ek: Vec<str> = []
+    let ka_evict: Vec<str> = []
+    for k in tk.keepalive_sessions.keys_view() {
+        if tk.keepalive_sessions.get_view(k) is .Some(kr) {
+            if kr.schedule_suppress_until_ms > 0i64 && ts >= kr.schedule_suppress_until_ms { ek.push(k.clone()) }
+            let last_ts = kr.idle_anchor_ms
+            if kr.last_sent_ms > last_ts { last_ts = kr.last_sent_ms }
+            if kr.cred_probe_ts > last_ts { last_ts = kr.cred_probe_ts }
+            if kr.enabled_override is .None && !kr.is_running && !kr.has_active_cron && kr.schedule_suppress_until_ms == 0i64 && last_ts > 0i64 && (ts - last_ts) >= KEEPALIVE_SESSION_TTL_MS {
+                ka_evict.push(k.clone())
+            }
+        }
+    }
+    for k in ek {
+        if tk.keepalive_sessions.get_cloned(k) is .Some(kr) {
+            kr.schedule_suppress_until_ms = 0i64
+            tk.keepalive_sessions.insert(k.clone(), kr)
+        }
+    }
+    for k in ka_evict { let _ = tk.keepalive_sessions.remove(k) }
+    let tc_evict: Vec<str> = []
+    for k in tk.transcript_cursors.keys_view() {
+        if tk.transcript_cursors.get_view(k) is .Some(tc) && tc.last_updated_ms > 0i64 && (ts - tc.last_updated_ms) >= KEEPALIVE_SESSION_TTL_MS {
+            tc_evict.push(k.clone())
+        }
+    }
+    for k in tc_evict { let _ = tk.transcript_cursors.remove(k) }
+    while tk.transcript_cursors.len() > CURSOR_MAP_CAP {
+        let oldest_k = ""; let oldest_ts = ts
+        for k in tk.transcript_cursors.keys_view() {
+            if tk.transcript_cursors.get_view(k) is .Some(tc) && tc.last_updated_ms <= oldest_ts { oldest_ts = tc.last_updated_ms; oldest_k = k.clone() }
+        }
+        if oldest_k.is_empty() { break }
+        let _ = tk.transcript_cursors.remove(oldest_k)
+    }
+    if tk.safety_cursors.len() > SAFETY_CURSOR_CAP { tk.safety_cursors.clear() }
+}
+
+pub struct DaemonMetrics {
+    pub reqs_total: u64 = 0u64, pub outline_hits: u64 = 0u64, pub outline_misses: u64 = 0u64,
+    pub repo_hits: u64 = 0u64, pub repo_misses: u64 = 0u64,
+    pub keepalive_sent: u64 = 0u64, pub keepalive_errors: u64 = 0u64,
+    pub session_rehydrates: u64 = 0u64, pub slow_reqs: u64 = 0u64, pub max_req_ms: u64 = 0u64,
+    pub slow_jobs_offloaded: u64 = 0u64, pub slow_jobs_in_flight: u64 = 0u64,
+    pub req_latencies_ms: Vec<u64> = [], pub lat_cursor: u64 = 0u64,
+    pub cached_p95_ms: u64 = 0u64, pub lat_dirty: bool = false,
+}
+
+pub fn DaemonMetrics.p95_latency_ms(m: DaemonMetrics) -> u64 {
+    let n = m.req_latencies_ms.len()
+    if n == 0u64 { return 0u64 }
+    let s: Vec<u64> = []; for i in 0..n { s.push(m.req_latencies_ms[i]) }
+    for i in 1..n {
+        let key = s[i]; let j = i
+        while j > 0u64 && s[j - 1u64] > key { s[j] = s[j - 1u64]; j -= 1u64 }
+        s[j] = key
+    }
+    s[((n - 1u64) * 95u64) / 100u64]
+}
+
+pub fn DaemonMetrics.record_latency(mut m: DaemonMetrics, ms: u64) {
+    if ms > m.max_req_ms { m.max_req_ms = ms }
+    if ms >= 200u64 { m.slow_reqs += 1u64 }
+    let n = m.req_latencies_ms.len()
+    if n < 128u64 { m.req_latencies_ms.push(ms); n += 1u64 }
+    else { m.req_latencies_ms[m.lat_cursor % 128u64] = ms }
+    m.lat_cursor += 1u64
+    if n <= 16u64 || (m.lat_cursor % 8u64) == 0u64 { m.cached_p95_ms = m.p95_latency_ms(); m.lat_dirty = false }
+    else { m.lat_dirty = true }
+}

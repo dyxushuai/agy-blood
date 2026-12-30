@@ -148,15 +148,15 @@ test "seeded ctx_execute post_tool_use and stop no_db" (seed: u64) {
         let st = DaemonState.open(cfg, db_path, td.path(), td.path())?
         defer DaemonState.close(move st)
         assert handle_stop(mut st, "{\"conversationId\":\"s1\"}", "s1") == STOP_ALLOW_JSON
-        assert st.keepalive_sessions.get_cloned("s1") is .Some(kr) && !kr.is_running && kr.idle_anchor_ms > 0i64
+        assert st.telemetry.keepalive_sessions.get_cloned("s1") is .Some(kr) && !kr.is_running && kr.idle_anchor_ms > 0i64
         let tag = "tok${t.uint_span(1u64, 9999u64)}"
-        let (out_sh, ok_sh) = execute_and_index(mut st.store, ExecRequest { language: "shell", code: "echo $1", args: [tag.clone()], cwd: td.path(), session_id: "s1", redact: false })
+        let (out_sh, ok_sh) = execute_and_index(mut st.index.store, ExecRequest { language: "shell", code: "echo $1", args: [tag.clone()], cwd: td.path(), session_id: "s1", redact: false })
         assert ok_sh && out_sh.contains(tag)
-        let (_, ok_cmd) = execute_and_index(mut st.store, ExecRequest { language: "cmd", code: "echo hi", cwd: td.path(), session_id: "s1" })
+        let (_, ok_cmd) = execute_and_index(mut st.index.store, ExecRequest { language: "cmd", code: "echo hi", cwd: td.path(), session_id: "s1" })
         assert !ok_cmd
         let post_payload = "{\"conversationId\":\"s1\",\"cwd\":\"${td.path()}\",\"toolCall\":{\"name\":\"call_mcp_tool\",\"args\":{\"ToolName\":\"apply_edits\",\"Arguments\":{\"edits\":[{\"path\":\"x.blood\"}],\"verify\":\"cargo test\"}}},\"toolResult\":\"exit=0 PASS\"}"
         assert handle_post_tool_use(mut st, post_payload, "", "", "s1") == "{}"
-        let cp = st.store.get_checkpoint("s1")?
+        let cp = st.index.store.get_checkpoint("s1")?
         assert cp is .Some(c) && c.modified_files_json.contains("x.blood") && c.last_test_json.contains("PASS")
     }
 }
@@ -178,7 +178,7 @@ test "seeded pre_tool_use never three-strikes and pre_invocation fires once" (se
         let read_req = "{\"conversationId\":\"rg1\",\"cwd\":\"${td.path()}\",\"toolCall\":{\"name\":\"read_file\",\"args\":{\"Path\":\"$big\"}}}"
         // Pre-seed read_dedup with bypass_armed=true to prove Fix #1 directly: must ALLOW immediately!
         let info = std.sys.Fs.stat(big)?
-        st.store.upsert_file_read(FileReadRecord { session_id: "rg1", file_path: big.clone(), start_line: 1i64, end_line: 0i64, mtime_ns: info.modified.ns, file_size: info.len.to_i64(), ctime_ns: info.changed.ns, ino: info.inode.to_i64(), byte_est: info.len.to_i64(), read_ts: now_ms(), bypass_armed: true, read_step: 0i64, read_turn_seq: 0i64, read_context_tokens: 0i64 })?
+        st.index.store.upsert_file_read(FileReadRecord { session_id: "rg1", file_path: big.clone(), start_line: 1i64, end_line: 0i64, mtime_ns: info.modified.ns, file_size: info.len.to_i64(), ctime_ns: info.changed.ns, ino: info.inode.to_i64(), byte_est: info.len.to_i64(), read_ts: now_ms(), bypass_armed: true, read_step: 0i64, read_turn_seq: 0i64, read_context_tokens: 0i64 })?
         let first_after_arm = handle_pre_tool_use(mut st, read_req, "", "", "rg1", "", "")
         assert first_after_arm.contains("\"allow\"")
         let consec_denies = 0u64
@@ -242,12 +242,12 @@ test "dogfood regressions: sliding tail, checkpoint classifier, repo_cache, wal,
         // 3. PostToolUse newline stripping + avoiding false positives on echo "CHECK" / ls
         assert handle_post_tool_use(mut st, "{\"conversationId\":\"df1\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"echo hi\\nblood test --trials 1\"}},\"toolResult\":\"ok exit=0\"}", "", "", "df1") == "{}"
         assert handle_post_tool_use(mut st, "{\"conversationId\":\"df1\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"echo === EMBED CHECK === && ls -la\"}},\"toolResult\":\"FAIL\"}", "", "", "df1") == "{}"
-        let cp = st.store.get_checkpoint("df1")?
+        let cp = st.index.store.get_checkpoint("df1")?
         assert cp is .Some(c) && c.last_test_json.contains("PASS:") && !c.last_test_json.contains("\n") && c.last_build_json.is_empty()
 
         // 4. WAL checkpoint + integrity check
-        st.store.checkpoint_wal()
-        let ic = st.store.db.query("PRAGMA integrity_check")?
+        st.index.store.checkpoint_wal()
+        let ic = st.index.store.db.query("PRAGMA integrity_check")?
         assert cell_str(ic, 0u64, 0u64) == "ok"
 
         // 5. SessionStart repo_cache populated even when include_git=true
@@ -255,7 +255,7 @@ test "dogfood regressions: sliding tail, checkpoint classifier, repo_cache, wal,
         std.sys.Fs.make_dir_all(git_dir)?
         std.sys.write_text(std.path.join(git_dir, "HEAD"), "0123456789abcdef0123456789abcdef01234567\n")?
         assert handle_session_start(mut st, "{\"conversationId\":\"df1\",\"cwd\":\"$root\"}", "", "df1", root, "").contains("startup snapshot")
-        assert st.store.get_repo_cache(root, "0123456789ab", "snap_hubs")? is .Some
+        assert st.index.store.get_repo_cache(root, "0123456789ab", "snap_hubs")? is .Some
 
         // 6. Auto-discover cli-*.log tail for audit_safety
         let log_dir = std.path.join(root, ".gemini/antigravity-cli/log")
@@ -329,10 +329,10 @@ test "seeded store purge and stats reset leave zero orphan chunks" (seed: u64) {
         let _ = st.dispatch_tool("ctx_index", "{\"content\":\"alpha路由_${t.uint_span(1u64, 99u64)}\",\"label\":\"a\",\"sessionId\":\"$s1\"}", root, s1)
         let _ = st.dispatch_tool("ctx_index", "{\"content\":\"beta路由_${t.uint_span(1u64, 99u64)}\",\"label\":\"b\",\"sessionId\":\"$s2\"}", root, s2)
         let _ = st.dispatch_tool("ctx_purge", "{\"scope\":\"session\",\"sessionId\":\"$s1\"}", root, s1)
-        let (hc1, c1) = st.store.load_hot_chunks(128u64)
+        let (hc1, c1) = st.index.store.load_hot_chunks(128u64)
         assert c1 && hc1.len() == 1u64
         let _ = st.dispatch_tool("ctx_stats", "{\"reset\":true,\"sessionId\":\"$s2\"}", root, s2)
-        let orphans = st.store.db.query("SELECT COUNT(*) FROM chunk_bodies WHERE source_id NOT IN (SELECT id FROM sources)")?
+        let orphans = st.index.store.db.query("SELECT COUNT(*) FROM chunk_bodies WHERE source_id NOT IN (SELECT id FROM sources)")?
         assert cell_i64(orphans, 0u64, 0u64) == 0i64
     }
 }
@@ -376,19 +376,19 @@ test "seeded hot chunk search matches sqlite store across index purge and reset"
         let tok_en = "kwalpha${t.uint_span(10u64, 99u64)}"
         let _ = st.dispatch_tool("ctx_index", "{\"content\":\"$tok_en 路由规则 keepalive doc one\",\"label\":\"d1\",\"sessionId\":\"s1\"}", root, "s1")
         let _ = st.dispatch_tool("ctx_index", "{\"content\":\"$tok_en beta doc two\",\"label\":\"d2\",\"sessionId\":\"s2\"}", root, "s2")
-        let (hc, comp) = st.store.load_hot_chunks(128u64)
+        let (hc, comp) = st.index.store.load_hot_chunks(128u64)
         assert comp && hc.len() == 2u64
         for q in [tok_en, "路由规则", "eepaliv"] {
-            let db_hits = st.store.search(q, "all", "s1", root, "", 10u64, 0u64)?
+            let db_hits = st.index.store.search(q, "all", "s1", root, "", 10u64, 0u64)?
             let mem_hits = search_hot_chunks(hc, q, "all", "s1", root, "", 10u64, 0u64)
             assert db_hits.len() == mem_hits.len()
         }
         let _ = st.dispatch_tool("ctx_purge", "{\"scope\":\"session\",\"sessionId\":\"s1\"}", root, "s1")
-        let (hc2, comp2) = st.store.load_hot_chunks(128u64)
+        let (hc2, comp2) = st.index.store.load_hot_chunks(128u64)
         assert comp2 && hc2.len() == 1u64
         assert search_hot_chunks(hc2, "路由规则", "all", "s1", root, "", 10u64, 0u64).is_empty()
         let _ = st.dispatch_tool("ctx_stats", "{\"reset\":true,\"sessionId\":\"s2\"}", root, "s2")
-        let (hc3, comp3) = st.store.load_hot_chunks(128u64)
+        let (hc3, comp3) = st.index.store.load_hot_chunks(128u64)
         assert comp3 && hc3.is_empty()
     }
 }

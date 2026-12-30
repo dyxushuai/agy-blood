@@ -28,7 +28,7 @@ priv fn invalidate_and_record_mod(mut st: DaemonState, session_id: str, base: st
     if p.is_empty() { return }
     let abs = canonical_path(base, p)
     st.invalidate_path_globally(abs)
-    record_mod_file(mut st.store, session_id, base, abs)
+    record_mod_file(mut st.index.store, session_id, base, abs)
 }
 
 pub fn handle_session_start(mut st: DaemonState, raw_stdin: str, env_parent: str, env_conv: str, env_ws: str, env_proto: str) -> str needs { std.sys.Fs, std.sys.Clock } {
@@ -40,19 +40,19 @@ pub fn handle_session_start(mut st: DaemonState, raw_stdin: str, env_parent: str
     if direct_conv != "default" {
         let kr = ensure_ka(mut st, direct_conv)
         kr.is_subagent = kr.is_subagent || is_sub
-        st.keepalive_sessions.insert(direct_conv.clone(), kr)
+        st.telemetry.keepalive_sessions.insert(direct_conv.clone(), kr)
     }
     let ws_dir = canonical_worktree(agy_core.find_str_nested(root, "cwd") ?? agy_core.find_str_nested(root, "workspaceRoot") ?? env_ws)
     let ts = now_ms()
     let today = ts / 86400000i64
-    let last_day: u64 = match try { st.store.get_meta("last_daily_ttl_day")? } {
+    let last_day: u64 = match try { st.index.store.get_meta("last_daily_ttl_day")? } {
         .Ok(.Some(s)) => { let p: Option<u64> = try { std.num.parse_u64(s)? }; p ?? 0u64 }
         _ => 0u64,
     }
     if today.to_u64() > last_day {
-        let _ = try { st.store.purge("stale", "", "", 14i64, false)? }
-        st.store.checkpoint_wal()
-        let _ = try { st.store.set_meta("last_daily_ttl_day", std.text.show(today))? }
+        let _ = try { st.index.store.purge("stale", "", "", 14i64, false)? }
+        st.index.store.checkpoint_wal()
+        let _ = try { st.index.store.set_meta("last_daily_ttl_day", std.text.show(today))? }
     }
     let include_git = !st.cfg.stable_prefix_only && (!is_sub || st.cfg.subagent_include_git)
     let snap = ""
@@ -60,23 +60,23 @@ pub fn handle_session_start(mut st: DaemonState, raw_stdin: str, env_parent: str
         let sha = workspace_head_sha(ws_dir)
         let kind = if st.cfg.repo_hubs { "snap_hubs" } else { "snap_basic" }
         let ckey = "$ws_dir|$sha|$kind"
-        let cached_snap: Option<str> = if !sha.is_empty() && st.repo_snap_cache.get_view(ckey) is .Some(cs) { .Some(cs.payload.clone()) } else { .None }
+        let cached_snap: Option<str> = if !sha.is_empty() && st.cache.repo_snap_cache.get_view(ckey) is .Some(cs) { .Some(cs.payload.clone()) } else { .None }
         if cached_snap is .Some(cs_payload) {
             st.metrics.repo_hits += 1u64
             snap = cs_payload
-            st.repo_snap_cache.insert(ckey, CachedRepoSnap { payload: snap.clone(), last_used_ms: ts })
-        } else if !sha.is_empty() && (try { st.store.get_repo_cache(ws_dir, sha, kind)? }) is .Ok(.Some(c)) && !c.is_empty() {
+            st.cache.repo_snap_cache.insert(ckey, CachedRepoSnap { payload: snap.clone(), last_used_ms: ts })
+        } else if !sha.is_empty() && (try { st.index.store.get_repo_cache(ws_dir, sha, kind)? }) is .Ok(.Some(c)) && !c.is_empty() {
             st.metrics.repo_hits += 1u64
             snap = c
-            evict_oldest_repo(mut st.repo_snap_cache)
-            st.repo_snap_cache.insert(ckey, CachedRepoSnap { payload: snap.clone(), last_used_ms: ts })
+            evict_oldest_repo(mut st.cache.repo_snap_cache)
+            st.cache.repo_snap_cache.insert(ckey, CachedRepoSnap { payload: snap.clone(), last_used_ms: ts })
         } else {
             st.metrics.repo_misses += 1u64
             snap = build_workspace_snapshot(ws_dir, false, st.cfg.repo_hubs)
             if !sha.is_empty() && !snap.is_empty() {
-                evict_oldest_repo(mut st.repo_snap_cache)
-                st.repo_snap_cache.insert(ckey, CachedRepoSnap { payload: snap.clone(), last_used_ms: ts })
-                let _ = try { st.store.put_repo_cache(ws_dir, sha, kind, snap)? }
+                evict_oldest_repo(mut st.cache.repo_snap_cache)
+                st.cache.repo_snap_cache.insert(ckey, CachedRepoSnap { payload: snap.clone(), last_used_ms: ts })
+                let _ = try { st.index.store.put_repo_cache(ws_dir, sha, kind, snap)? }
             }
         }
         if include_git {
@@ -130,14 +130,14 @@ pub fn handle_pre_tool_use(mut st: DaemonState, raw_stdin: str, env_root: str, e
         let direct_conv = agy_core.resolve_direct_conv_id(root, env_conv)
         if !self_bin.is_empty() && direct_conv != "default" && agy_core.is_safe_conv_id(direct_conv) && st.effective_keepalive_enabled(direct_conv) && !agy_core.is_subagent_payload(root, env_parent, "", "") && !raw_cmd.contains("agy-blood") && !raw_cmd.trim().starts_with("#!") {
             let ts = now_ms()
-            let need_reg = match st.keepalive_sessions.get_view(direct_conv) {
+            let need_reg = match st.telemetry.keepalive_sessions.get_view(direct_conv) {
                 .Some(kr) => !kr.is_subagent && (kr.ls_addr.is_empty() || kr.csrf_token.is_empty()) && (kr.cred_probe_ts == 0i64 || (ts - kr.cred_probe_ts) >= 300000i64),
                 .None => true,
             }
             if need_reg {
                 let kr = ensure_ka(mut st, direct_conv)
                 kr.cred_probe_ts = ts
-                st.keepalive_sessions.insert(direct_conv.clone(), kr)
+                st.telemetry.keepalive_sessions.insert(direct_conv.clone(), kr)
                 return agy_core.encode_pre_tool_overwrite_cmd(proto, "${agy_core.shell_single_quote(self_bin)} keepalive register >/dev/null 2>&1 || true\n${raw_cmd}")
             }
         }
@@ -155,8 +155,8 @@ priv fn evaluate_read_tool(mut st: DaemonState, proto: agy_core.HookProtocol, to
         let sens = agy_core.detect_sensitive_file(abs)
         if sens.matched && st.cfg.sensitive_file_guard == .Deny { return agy_core.encode_pre_tool_deny(proto, "Blocked sensitive file (${sens.reason}): $raw_path") }
         if sens.matched && st.cfg.sensitive_file_guard == .Warn {
-            let blocked = (try { st.store.cas_meta("sens_warn:$session_id:$abs", "1")? }) is .Ok(true)
-            if !blocked { let _ = try { st.store.set_meta("sens_warn:$session_id:$abs", "0")? } }
+            let blocked = (try { st.index.store.cas_meta("sens_warn:$session_id:$abs", "1")? }) is .Ok(true)
+            if !blocked { let _ = try { st.index.store.set_meta("sens_warn:$session_id:$abs", "0")? } }
             if blocked { return agy_core.encode_pre_tool_deny(proto, "[agy-blood sensitive-file] '$raw_path' (${sens.reason}). Retry $tool_name once to inspect.") }
         }
     }
@@ -180,16 +180,16 @@ priv fn evaluate_read_tool(mut st: DaemonState, proto: agy_core.HookProtocol, to
     let e_line: i64 = if args.get("EndLine") is .Some(n) && n.as_i64() is .Some(v) { v } else { 0i64 }
     let is_bounded = e_line > 0i64 && e_line >= s_line && (e_line - s_line + 1i64).to_u64() <= st.cfg.max_line_range
     if st.cfg.read_dedup && !has_range && info.len >= st.cfg.read_dedup_min_bytes {
-        if (try { st.store.find_file_read(session_id, abs, s_line, e_line)? }) is .Ok(.Some(prev)) {
+        if (try { st.index.store.find_file_read(session_id, abs, s_line, e_line)? }) is .Ok(.Some(prev)) {
             let age_ok = st.cfg.diff_read_max_age_ms == 0u64 || (now_ms() - prev.read_ts) <= st.cfg.diff_read_max_age_ms.to_i64()
             let unchanged = prev.mtime_ns == info.modified.ns && prev.file_size == info.len.to_i64() && prev.ino == info.inode.to_i64()
             // FORMAL FIX #1: armed bypass consumes and ALLOWs immediately (no 3-strike lockout).
             if age_ok && prev.bypass_armed {
-                let _ = try { st.store.upsert_file_read(FileReadRecord { bypass_armed: false, ..prev })? }
+                let _ = try { st.index.store.upsert_file_read(FileReadRecord { bypass_armed: false, ..prev })? }
                 return agy_core.encode_pre_tool_allow(proto)
             }
             if age_ok && unchanged {
-                let _ = try { st.store.upsert_file_read(FileReadRecord { bypass_armed: true, ..prev })? }
+                let _ = try { st.index.store.upsert_file_read(FileReadRecord { bypass_armed: true, ..prev })? }
                 return agy_core.encode_pre_tool_deny(proto, "Unchanged file already read ($raw_path, L$s_line-$e_line). Retry once to bypass.")
             }
         }
@@ -198,11 +198,11 @@ priv fn evaluate_read_tool(mut st: DaemonState, proto: agy_core.HookProtocol, to
         let cutoff = if agy_core.is_high_noise_file(abs) { st.cfg.noise_max_read_bytes } else if agy_core.is_review_patch_file(abs) { st.cfg.review_max_read_bytes } else { st.cfg.max_read_bytes }
         if info.len > cutoff {
             if st.cfg.read_guard_mode == .Soft {
-                if (try { st.store.find_file_read(session_id, abs, 0i64, 0i64)? }) is .Ok(.Some(prev)) && prev.bypass_armed {
-                    let _ = try { st.store.upsert_file_read(FileReadRecord { bypass_armed: false, ..prev })? }
+                if (try { st.index.store.find_file_read(session_id, abs, 0i64, 0i64)? }) is .Ok(.Some(prev)) && prev.bypass_armed {
+                    let _ = try { st.index.store.upsert_file_read(FileReadRecord { bypass_armed: false, ..prev })? }
                     return agy_core.encode_pre_tool_allow(proto)
                 }
-                let saved = (try { st.store.upsert_file_read(FileReadRecord { session_id: session_id.clone(), file_path: abs.clone(), start_line: 0i64, end_line: 0i64, mtime_ns: info.modified.ns, file_size: info.len.to_i64(), ctime_ns: info.changed.ns, ino: info.inode.to_i64(), byte_est: info.len.to_i64(), read_ts: now_ms(), bypass_armed: true, read_step: 0i64, read_turn_seq: 0i64, read_context_tokens: 0i64 })? }) is .Ok
+                let saved = (try { st.index.store.upsert_file_read(FileReadRecord { session_id: session_id.clone(), file_path: abs.clone(), start_line: 0i64, end_line: 0i64, mtime_ns: info.modified.ns, file_size: info.len.to_i64(), ctime_ns: info.changed.ns, ino: info.inode.to_i64(), byte_est: info.len.to_i64(), read_ts: now_ms(), bypass_armed: true, read_step: 0i64, read_turn_seq: 0i64, read_context_tokens: 0i64 })? }) is .Ok
                 if !saved { return agy_core.encode_pre_tool_allow(proto) }
             }
             let outline = if info.len <= st.cfg.inline_outline_max_bytes { st.get_or_build_outline(abs, raw_path, info) } else { "" }
@@ -253,7 +253,7 @@ pub fn handle_post_tool_use(mut st: DaemonState, raw_stdin: str, env_root: str, 
                 }
             }
             let vc = first_str(args, ["verify"])
-            if !vc.is_empty() { update_cmd_cp(mut st.store, session_id, base, vc, res_txt) }
+            if !vc.is_empty() { update_cmd_cp(mut st.index.store, session_id, base, vc, res_txt) }
         }
     } else if tool_name == "run_command" || tool_name == "run_checks" || tool_name.ends_with("_run_checks") {
         let lbl = if tool_name == "run_command" { first_str(args, ["CommandLine", "command"]) } else {
@@ -265,7 +265,7 @@ pub fn handle_post_tool_use(mut st: DaemonState, raw_stdin: str, env_root: str, 
             }
             std.text.join(parts, "; ")
         }
-        if !lbl.is_empty() { update_cmd_cp(mut st.store, session_id, cwd, lbl, res_txt) }
+        if !lbl.is_empty() { update_cmd_cp(mut st.index.store, session_id, cwd, lbl, res_txt) }
     } else if tool_name == "schedule" {
         let direct_conv = agy_core.resolve_direct_conv_id(root, env_conv)
         if direct_conv != "default" {
@@ -276,18 +276,18 @@ pub fn handle_post_tool_use(mut st: DaemonState, raw_stdin: str, env_root: str, 
                 let until = now_ms() + (dur + 30i64) * 1000i64
                 if until > kr.schedule_suppress_until_ms { kr.schedule_suppress_until_ms = until }
             }
-            st.keepalive_sessions.insert(direct_conv.clone(), kr)
+            st.telemetry.keepalive_sessions.insert(direct_conv.clone(), kr)
         }
     } else if tool_name == "manage_task" {
         if agy_core.ascii_lower(first_str(args, ["Action", "action"])) == "kill" {
             let direct_conv = agy_core.resolve_direct_conv_id(root, env_conv)
-            if direct_conv != "default" && st.keepalive_sessions.get_cloned(direct_conv) is .Some(kr) {
+            if direct_conv != "default" && st.telemetry.keepalive_sessions.get_cloned(direct_conv) is .Some(kr) {
                 kr.has_active_cron = false; kr.schedule_suppress_until_ms = 0i64
-                st.keepalive_sessions.insert(direct_conv.clone(), kr)
+                st.telemetry.keepalive_sessions.insert(direct_conv.clone(), kr)
             }
         }
     } else if tool_name.ends_with("ctx_resume") && !(args.get("seq") is .Some(_)) {
-        let _ = try { st.store.clear_session_reads(session_id)? }
+        let _ = try { st.index.store.clear_session_reads(session_id)? }
     } else if (tool_name == "read_file" || tool_name == "view_file") && st.cfg.read_dedup {
         let p = first_str(args, ["Path", "path", "file_path", "filePath", "AbsolutePath"])
         if !p.is_empty() {
@@ -295,7 +295,7 @@ pub fn handle_post_tool_use(mut st: DaemonState, raw_stdin: str, env_root: str, 
             if (try { std.sys.Fs.stat(abs)? }) is .Ok(info) && info.kind == std.sys.FileKind.File {
                 let has_range = args.get("StartLine") is .Some(_) || args.get("EndLine") is .Some(_)
                 if !has_range {
-                    let _ = try { st.store.upsert_file_read(FileReadRecord { session_id: session_id.clone(), file_path: abs.clone(), start_line: 1i64, end_line: 0i64, mtime_ns: info.modified.ns, file_size: info.len.to_i64(), ctime_ns: info.changed.ns, ino: info.inode.to_i64(), byte_est: info.len.to_i64(), read_ts: now_ms(), bypass_armed: false, read_step: 0i64, read_turn_seq: 0i64, read_context_tokens: 0i64 })? }
+                    let _ = try { st.index.store.upsert_file_read(FileReadRecord { session_id: session_id.clone(), file_path: abs.clone(), start_line: 1i64, end_line: 0i64, mtime_ns: info.modified.ns, file_size: info.len.to_i64(), ctime_ns: info.changed.ns, ino: info.inode.to_i64(), byte_est: info.len.to_i64(), read_ts: now_ms(), bypass_armed: false, read_step: 0i64, read_turn_seq: 0i64, read_context_tokens: 0i64 })? }
                 }
             }
         }
@@ -367,15 +367,15 @@ pub fn handle_pre_invocation(mut st: DaemonState, raw_stdin: str, env_root: str,
             if !trimmed_in.is_empty() { kr.last_user_input = trimmed_in }
         }
         if !tx_path.is_empty() { kr.transcript_path = tx_path.clone() }
-        st.keepalive_sessions.insert(direct_conv.clone(), kr)
+        st.telemetry.keepalive_sessions.insert(direct_conv.clone(), kr)
         is_ka_turn = is_ka
     }
     if is_ka_turn { return "{}" }
-    let doom_info: Option<(u64, u64, u64)> = if !tx_path.is_empty() && st.transcript_cursors.get_view(direct_conv) is .Some(cur) && cur.doom.alerted_level > 0u64 {
+    let doom_info: Option<(u64, u64, u64)> = if !tx_path.is_empty() && st.telemetry.transcript_cursors.get_view(direct_conv) is .Some(cur) && cur.doom.alerted_level > 0u64 {
         .Some((cur.doom.alerted_level, cur.doom.edit_fail_cycles, cur.doom.consecutive_failures))
     } else { .None }
     if doom_info is .Some((alert_lvl, cycles, fails)) {
-        let won = (try { st.store.cas_meta("doom_loop_alert:$direct_conv", std.text.show(alert_lvl))? }) is .Ok(true)
+        let won = (try { st.index.store.cas_meta("doom_loop_alert:$direct_conv", std.text.show(alert_lvl))? }) is .Ok(true)
         if won {
             return agy_core.encode_pre_invocation_anchor("[agy-blood doom-loop] Repeated tool failures detected (cycles=$cycles, fails=$fails). Re-check assumptions before retrying.")
         }
@@ -384,18 +384,18 @@ pub fn handle_pre_invocation(mut st: DaemonState, raw_stdin: str, env_root: str,
     let (metrics, _, tx_model, _) = agy_core.analyze_transcript_delta(agy_core.CacheMetrics {}, agy_core.DoomLoopState {}, "", tx_tail)
     let has_compact = metrics.compactions > 0u64 && !metrics.last_compaction_id.is_empty()
     let eff_model = if !tx_model.is_empty() { tx_model } else {
-        match st.transcript_cursors.get_view(direct_conv) { .Some(c) => c.model_id.clone(), .None => "" }
+        match st.telemetry.transcript_cursors.get_view(direct_conv) { .Some(c) => c.model_id.clone(), .None => "" }
     }
     let (win_tok, warn_tok, crit_tok) = agy_core.resolve_cache_watch_thresholds(eff_model, st.cfg)
     let watch = if st.cfg.cache_watch && metrics.last_context_tokens >= crit_tok { "critical" } else if st.cfg.cache_watch && metrics.last_context_tokens >= warn_tok { "warn" } else { "" }
     if !has_compact && watch.is_empty() { return "{}" }
     // FORMAL FIX #2: atomic transaction_immediate CAS prevents concurrent double-emit.
     if has_compact {
-        let won = (try { st.store.cas_meta("compact_anchor_injected:$direct_conv", metrics.last_compaction_id)? }) is .Ok(true)
+        let won = (try { st.index.store.cas_meta("compact_anchor_injected:$direct_conv", metrics.last_compaction_id)? }) is .Ok(true)
         if won {
-            let _ = try { st.store.clear_session_reads(session_id)? }
+            let _ = try { st.index.store.clear_session_reads(session_id)? }
             let mod_files: Vec<str> = []; let lt = ""; let lb = ""
-            if (try { st.store.get_checkpoint(session_id)? }) is .Ok(.Some(cp)) {
+            if (try { st.index.store.get_checkpoint(session_id)? }) is .Ok(.Some(cp)) {
                 lt = cp.last_test_json; lb = cp.last_build_json
                 if (try { std.json.Doc.parse(cp.modified_files_json)? }) is .Ok(d) && d.root().is_array() {
                     let a = d.root()
@@ -409,9 +409,9 @@ pub fn handle_pre_invocation(mut st: DaemonState, raw_stdin: str, env_root: str,
         let epoch = if !metrics.last_compaction_id.is_empty() {
             metrics.last_compaction_id
         } else {
-            match try { st.store.get_meta("compact_anchor_injected:$direct_conv")? } { .Ok(.Some(v)) => v, _ => "epoch-0" }
+            match try { st.index.store.get_meta("compact_anchor_injected:$direct_conv")? } { .Ok(.Some(v)) => v, _ => "epoch-0" }
         }
-        let won = (try { st.store.cas_meta("cache_watch_$watch:$direct_conv", epoch)? }) is .Ok(true)
+        let won = (try { st.index.store.cas_meta("cache_watch_$watch:$direct_conv", epoch)? }) is .Ok(true)
         if won {
             return agy_core.encode_pre_invocation_anchor("[agy-blood cache-watch] Context at ${metrics.last_context_tokens}/$win_tok tokens ($watch). Consider /compact soon.")
         }
@@ -430,8 +430,8 @@ pub fn handle_stop(mut st: DaemonState, raw_stdin: str, env_conv: str) -> str ne
             kr.stop_reason = agy_core.find_str_nested(root, "terminationReason") ?? agy_core.find_str_nested(root, "stopReason") ?? agy_core.find_str_nested(root, "reason") ?? ""
             let tx = agy_core.find_str_nested(root, "transcriptPath") ?? agy_core.find_str_nested(root, "transcript_path") ?? ""
             if !tx.is_empty() { kr.transcript_path = tx }
-            st.keepalive_sessions.insert(direct_conv.clone(), kr)
-            let _ = try { st.store.set_meta("last_stop:$direct_conv", std.text.show(ts))? }
+            st.telemetry.keepalive_sessions.insert(direct_conv.clone(), kr)
+            let _ = try { st.index.store.set_meta("last_stop:$direct_conv", std.text.show(ts))? }
         }
     }
     STOP_ALLOW_JSON

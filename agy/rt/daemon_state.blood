@@ -43,29 +43,17 @@ pub struct McpHttpSession {
     pub surface: str, pub session: mcp.Session, pub default_cwd: str, pub session_id: str, pub created_ms: i64, pub last_seen_ms: i64,
 }
 
-pub struct DaemonMetrics {
-    pub reqs_total: u64 = 0u64, pub outline_hits: u64 = 0u64, pub outline_misses: u64 = 0u64,
-    pub repo_hits: u64 = 0u64, pub repo_misses: u64 = 0u64,
-    pub keepalive_sent: u64 = 0u64, pub keepalive_errors: u64 = 0u64,
-    pub session_rehydrates: u64 = 0u64, pub slow_reqs: u64 = 0u64, pub max_req_ms: u64 = 0u64,
-    pub slow_jobs_offloaded: u64 = 0u64, pub slow_jobs_in_flight: u64 = 0u64,
-}
-
 pub linear struct DaemonState {
-    pub store: Store, pub cfg: agy_core.Config, pub home: str, pub default_cwd: str, pub started_ms: i64,
-    pub shutdown_requested: bool = false, pub keepalive_global_override: Option<bool> = .None,
-    pub outline_lru: Map<str, CachedOutline>, pub repo_snap_cache: Map<str, CachedRepoSnap>,
-    pub file_text_cache: Map<str, CachedFileText>, pub walk_lru: Map<str, CachedWalk>, pub ws_cache: Map<str, CachedWs>,
-    pub hot_chunks: Vec<HotChunk>, pub hot_loaded: bool = false, pub hot_complete: bool = false,
-    pub transcript_cursors: std.SecureMap<str, TranscriptCursor>, pub safety_cursors: Map<str, SafetyFileCursor>,
-    pub safety_summary: agy_core.SafetySummary, pub keepalive_sessions: std.SecureMap<str, KeepaliveRuntime>,
-    pub mcp_sessions: std.SecureMap<str, McpHttpSession>, pub deleted_mcp_sessions: std.SecureMap<str, i64>,
-    pub metrics: DaemonMetrics, pub last_telemetry_ms: i64 = 0i64, pub last_dir_scan_ms: i64 = 0i64,
-    pub cached_log_dir_mtime_ns: i64 = 0i64,
-    pub cached_safety_logs: Vec<str>,
-    pub last_keepalive_sweep_ms: i64 = 0i64, pub next_session_seq: u64 = 1u64, pub next_job_id: u64 = 1u64,
-    pub req_latencies_ms: Vec<u64>, pub lat_cursor: u64 = 0u64,
-    pub cached_p95_ms: u64 = 0u64, pub lat_dirty: bool = false,
+    pub cfg: agy_core.Config,
+    pub home: str,
+    pub default_cwd: str,
+    pub started_ms: i64,
+    pub shutdown_requested: bool = false,
+    pub index: ContextIndex,
+    pub cache: WorkspaceCache,
+    pub mcp: McpSessionTable,
+    pub telemetry: TelemetryKeepalive,
+    pub metrics: DaemonMetrics,
 }
 
 pub fn jstr(o: std.json.DocNode, k: str) -> str { if o.get(k) is .Some(n) && n.as_str() is .Some(s) { s } else { "" } }
@@ -114,20 +102,20 @@ pub fn parse_edits_json(r: std.json.DocNode, ws: Workspace) -> (Vec<FileEdit>, V
 }
 
 priv fn ensure_ka(mut st: DaemonState, conv_id: str) -> KeepaliveRuntime {
-    match st.keepalive_sessions.get_cloned(conv_id) { .Some(kr) => kr, .None => KeepaliveRuntime { conv_id: conv_id.clone() } }
+    st.telemetry.ensure_ka(conv_id)
 }
 
 priv fn load_persisted_keepalive(mut st: DaemonState) needs { std.sys.Fs } {
-    let Ok(rows) = (try { st.store.list_meta_prefix("keepalive:")? }) else { return }
+    let Ok(rows) = (try { st.index.store.list_meta_prefix("keepalive:")? }) else { return }
     for (k, v) in rows {
         let b_opt: Option<bool> = if v == "1" || v == "true" { .Some(true) } else if v == "0" || v == "false" { .Some(false) } else { .None }
         let .Some(enabled) = b_opt else { continue }
-        if k == "keepalive:global" { st.keepalive_global_override = .Some(enabled) }
+        if k == "keepalive:global" { st.telemetry.global_override = .Some(enabled) }
         else if k.starts_with("keepalive:session:") && k.len() > 18u64 {
             let cv: view str = k[18..k.len()]; let cid = cv.to_owned()
             if agy_core.is_safe_conv_id(cid) {
                 let kr = ensure_ka(mut st, cid); kr.enabled_override = .Some(enabled)
-                st.keepalive_sessions.insert(cid, kr)
+                st.telemetry.keepalive_sessions.insert(cid, kr)
             }
         }
     }
@@ -136,81 +124,52 @@ priv fn load_persisted_keepalive(mut st: DaemonState) needs { std.sys.Fs } {
 pub fn DaemonState.set_keepalive_override(mut st: DaemonState, conv_id: str, enabled: bool) -> Result<(), str> needs { std.sys.Fs } {
     let val = if enabled { "1" } else { "0" }
     if conv_id.is_empty() {
-        st.keepalive_global_override = .Some(enabled)
-        let _ = try { st.store.set_meta("keepalive:global", val)? }
+        st.telemetry.global_override = .Some(enabled)
+        let _ = try { st.index.store.set_meta("keepalive:global", val)? }
         return .Ok(())
     }
     if !agy_core.is_safe_conv_id(conv_id) { return .Err("invalid conversationId") }
     let kr = ensure_ka(mut st, conv_id); kr.enabled_override = .Some(enabled)
-    st.keepalive_sessions.insert(conv_id.clone(), kr)
-    let _ = try { st.store.set_meta("keepalive:session:$conv_id", val)? }
+    st.telemetry.keepalive_sessions.insert(conv_id.clone(), kr)
+    let _ = try { st.index.store.set_meta("keepalive:session:$conv_id", val)? }
     .Ok(())
 }
 
 pub fn DaemonState.open(cfg: agy_core.Config, db_path: str, home: str, default_cwd: str) -> DaemonState needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { bsqlite.Error, std.sys.IoError } {
-    let keepalive_sessions: std.SecureMap<str, KeepaliveRuntime> = std.SecureMap.new()?
-    let mcp_sessions: std.SecureMap<str, McpHttpSession> = std.SecureMap.new()?
-    let deleted_mcp_sessions: std.SecureMap<str, i64> = std.SecureMap.new()?
-    let transcript_cursors: std.SecureMap<str, TranscriptCursor> = std.SecureMap.new()?
-    let store = Store.open(db_path, false)?
+    // Construct fallible SecureMaps BEFORE opening linear ContextIndex/Store.
+    let mcp = McpSessionTable.new()?
+    let telemetry = TelemetryKeepalive.new()?
+    let index = ContextIndex.open(db_path)?
     let st = DaemonState {
-        store, cfg: cfg.clone(), home: home.clone(), default_cwd: default_cwd.clone(), started_ms: now_ms(),
-        outline_lru: Map.new(), repo_snap_cache: Map.new(), file_text_cache: Map.new(), walk_lru: Map.new(), ws_cache: Map.new(), hot_chunks: [],
-        transcript_cursors, safety_cursors: Map.new(), safety_summary: agy_core.SafetySummary {},
-        keepalive_sessions, mcp_sessions, deleted_mcp_sessions,
-        cached_safety_logs: [], req_latencies_ms: [], metrics: DaemonMetrics {},
+        cfg: cfg.clone(), home: home.clone(), default_cwd: default_cwd.clone(), started_ms: now_ms(),
+        index, cache: WorkspaceCache.new(), mcp, telemetry, metrics: DaemonMetrics {},
     }
     load_persisted_keepalive(mut st)
     st
 }
 
 pub fn DaemonState.close(move st: DaemonState) needs { std.sys.Fs } {
-    let DaemonState { store, .. } = move st
-    Store.close(move store)
+    let DaemonState { index, .. } = move st
+    ContextIndex.close(move index)
 }
 
 pub fn DaemonState.effective_keepalive_enabled(st: DaemonState, conv_id: str) -> bool {
-    if st.keepalive_sessions.get_view(conv_id) is .Some(kr) && kr.enabled_override is .Some(b) { return b }
-    if st.keepalive_global_override is .Some(b) { return b }
-    st.cfg.keepalive_enabled
-}
-
-priv fn evict_oldest_outline(mut cache: Map<str, CachedOutline>) {
-    if cache.len() < OUTLINE_LRU_CAP { return }
-    let victim = ""; let oldest = 9223372036854775807i64
-    let keys = cache.keys_view()
-    for i in 0..keys.len() {
-        let k = keys[i]
-        if cache.get_view(k) is .Some(v) && v.last_used_ms < oldest { oldest = v.last_used_ms; victim = k.clone() }
-    }
-    if !victim.is_empty() { let _ = cache.remove(victim) }
-}
-
-priv fn evict_oldest_repo(mut cache: Map<str, CachedRepoSnap>) {
-    if cache.len() < REPO_CACHE_CAP { return }
-    let victim = ""; let oldest = 9223372036854775807i64
-    let keys = cache.keys_view()
-    for i in 0..keys.len() {
-        let k = keys[i]
-        if cache.get_view(k) is .Some(v) && v.last_used_ms < oldest { oldest = v.last_used_ms; victim = k.clone() }
-    }
-    if !victim.is_empty() { let _ = cache.remove(victim) }
+    st.telemetry.effective_enabled(conv_id, st.cfg.keepalive_enabled)
 }
 
 pub fn DaemonState.get_or_build_outline(mut st: DaemonState, abs: str, rel: str, info: std.sys.Stat) -> str needs { std.sys.Fs, std.sys.Clock } {
     let ts = now_ms()
-    if st.outline_lru.get_view(abs) is .Some(c) && c.mtime_ns == info.modified.ns && c.file_size == info.len.to_i64() {
+    if st.cache.outline_lru.get_view(abs) is .Some(c) && c.mtime_ns == info.modified.ns && c.file_size == info.len.to_i64() {
         st.metrics.outline_hits += 1u64
         let rendered = c.rendered.clone()
         if (ts - c.last_used_ms) >= 5000i64 {
-            st.outline_lru.insert(abs.clone(), CachedOutline { mtime_ns: c.mtime_ns, file_size: c.file_size, rendered: rendered.clone(), last_used_ms: ts })
+            st.cache.outline_lru.insert(abs.clone(), CachedOutline { mtime_ns: c.mtime_ns, file_size: c.file_size, rendered: rendered.clone(), last_used_ms: ts })
         }
         return rendered
     }
     st.metrics.outline_misses += 1u64
-    if st.cfg.outline_db && (try { st.store.get_outline_cache(abs, info.modified.ns, info.len.to_i64())? }) is .Ok(.Some(db_out)) && !db_out.is_empty() {
-        evict_oldest_outline(mut st.outline_lru)
-        st.outline_lru.insert(abs.clone(), CachedOutline { mtime_ns: info.modified.ns, file_size: info.len.to_i64(), rendered: db_out.clone(), last_used_ms: ts })
+    if st.cfg.outline_db && (try { st.index.store.get_outline_cache(abs, info.modified.ns, info.len.to_i64())? }) is .Ok(.Some(db_out)) && !db_out.is_empty() {
+        st.cache.put_outline(abs, info.modified.ns, info.len.to_i64(), db_out, ts)
         return db_out
     }
     let txt_opt: Option<str> = try { std.sys.Fs.read_text(abs)? }
@@ -218,32 +177,18 @@ pub fn DaemonState.get_or_build_outline(mut st: DaemonState, abs: str, rel: str,
     let lines = agy_core.count_lines(txt)
     let rendered = agy_core.render_outline(rel, lines, agy_core.extract_outline_symbols(rel, txt), 2000u64)
     if !rendered.is_empty() {
-        evict_oldest_outline(mut st.outline_lru)
-        st.outline_lru.insert(abs.clone(), CachedOutline { mtime_ns: info.modified.ns, file_size: info.len.to_i64(), rendered: rendered.clone(), last_used_ms: ts })
-        if st.cfg.outline_db { let _ = try { st.store.put_outline_cache(abs, info.modified.ns, info.len.to_i64(), lines.to_i64(), rendered)? } }
+        st.cache.put_outline(abs, info.modified.ns, info.len.to_i64(), rendered, ts)
+        if st.cfg.outline_db { let _ = try { st.index.store.put_outline_cache(abs, info.modified.ns, info.len.to_i64(), lines.to_i64(), rendered)? } }
     }
     rendered
 }
 
 pub fn DaemonState.invalidate_hot_chunks(mut st: DaemonState) {
-    st.hot_chunks.clear(); st.hot_loaded = false; st.hot_complete = false
+    st.index.invalidate_hot_chunks()
 }
 
 pub fn DaemonState.open_workspace_cached(mut st: DaemonState, raw_cwd: str) -> Result<Workspace, str> needs { std.sys.Fs, std.sys.Env } {
-    let key = canonical_worktree(raw_cwd)
-    if !key.is_empty() && st.ws_cache.get_view(key) is .Some(cw) {
-        let ig_path = std.path.join(cw.root, ".antigravityignore")
-        let cur_mt: i64 = match try { std.sys.Fs.stat(ig_path)? } { .Ok(s) => s.modified.ns, .Err(_) => -1i64 }
-        if cur_mt == cw.ignore_mtime_ns { return .Ok(Workspace { root: cw.root.clone(), ignore: cw.ignore.clone() }) }
-    }
-    let ws = match try { Workspace.open(raw_cwd)? } { .Ok(w) => w, .Err(_) => return .Err("failed to resolve workspace: $raw_cwd") }
-    if !key.is_empty() {
-        let ig_path = std.path.join(ws.root, ".antigravityignore")
-        let mt: i64 = match try { std.sys.Fs.stat(ig_path)? } { .Ok(s) => s.modified.ns, .Err(_) => -1i64 }
-        if st.ws_cache.len() >= 32u64 { st.ws_cache.clear() }
-        st.ws_cache.insert(key, CachedWs { root: ws.root.clone(), ignore_mtime_ns: mt, ignore: ws.ignore.clone() })
-    }
-    .Ok(ws)
+    st.cache.open_workspace(raw_cwd)
 }
 
 pub fn search_hot_chunks(chunks: [HotChunk], query: str, scope: str, session_id: str, worktree: str, source_id: str, limit: u64, offset: u64) -> Vec<SearchHit> {
@@ -276,53 +221,13 @@ pub fn search_hot_chunks(chunks: [HotChunk], query: str, scope: str, session_id:
 }
 
 pub fn DaemonState.invalidate_path_globally(mut st: DaemonState, abs_path: str) needs { std.sys.Fs } {
-    let _ = st.outline_lru.remove(abs_path)
-    let _ = st.file_text_cache.remove(abs_path)
-    st.walk_lru.clear()
-    let _ = try { st.store.invalidate_file_reads_all_sessions(abs_path)? }
+    st.cache.invalidate_path(abs_path)
+    let _ = try { st.index.store.invalidate_file_reads_all_sessions(abs_path)? }
 }
 
 pub fn DaemonState.gc_expired(mut st: DaemonState, ts: i64) {
-    let sk: Vec<str> = []; for k in st.mcp_sessions.keys_view() { if st.mcp_sessions.get_view(k) is .Some(v) && (ts - v.last_seen_ms) >= MCP_SESSION_TTL_MS { sk.push(k.clone()) } }
-    for k in sk { let _ = st.mcp_sessions.remove(k) }
-    let dk: Vec<str> = []; for k in st.deleted_mcp_sessions.keys_view() { if st.deleted_mcp_sessions.get_view(k) is .Some(dt) && (ts - dt) >= MCP_SESSION_TTL_MS { dk.push(k.clone()) } }
-    for k in dk { let _ = st.deleted_mcp_sessions.remove(k) }
-    let ek: Vec<str> = []
-    let ka_evict: Vec<str> = []
-    for k in st.keepalive_sessions.keys_view() {
-        if st.keepalive_sessions.get_view(k) is .Some(kr) {
-            if kr.schedule_suppress_until_ms > 0i64 && ts >= kr.schedule_suppress_until_ms { ek.push(k.clone()) }
-            let last_ts = kr.idle_anchor_ms
-            if kr.last_sent_ms > last_ts { last_ts = kr.last_sent_ms }
-            if kr.cred_probe_ts > last_ts { last_ts = kr.cred_probe_ts }
-            if kr.enabled_override is .None && !kr.is_running && !kr.has_active_cron && kr.schedule_suppress_until_ms == 0i64 && last_ts > 0i64 && (ts - last_ts) >= KEEPALIVE_SESSION_TTL_MS {
-                ka_evict.push(k.clone())
-            }
-        }
-    }
-    for k in ek {
-        if st.keepalive_sessions.get_cloned(k) is .Some(kr) {
-            kr.schedule_suppress_until_ms = 0i64
-            st.keepalive_sessions.insert(k.clone(), kr)
-        }
-    }
-    for k in ka_evict { let _ = st.keepalive_sessions.remove(k) }
-    let tc_evict: Vec<str> = []
-    for k in st.transcript_cursors.keys_view() {
-        if st.transcript_cursors.get_view(k) is .Some(tc) && tc.last_updated_ms > 0i64 && (ts - tc.last_updated_ms) >= KEEPALIVE_SESSION_TTL_MS {
-            tc_evict.push(k.clone())
-        }
-    }
-    for k in tc_evict { let _ = st.transcript_cursors.remove(k) }
-    while st.transcript_cursors.len() > CURSOR_MAP_CAP {
-        let oldest_k = ""; let oldest_ts = ts
-        for k in st.transcript_cursors.keys_view() {
-            if st.transcript_cursors.get_view(k) is .Some(tc) && tc.last_updated_ms <= oldest_ts { oldest_ts = tc.last_updated_ms; oldest_k = k.clone() }
-        }
-        if oldest_k.is_empty() { break }
-        let _ = st.transcript_cursors.remove(oldest_k)
-    }
-    if st.safety_cursors.len() > SAFETY_CURSOR_CAP { st.safety_cursors.clear() }
+    st.mcp.gc_expired(ts)
+    st.telemetry.gc_expired(ts)
 }
 
 pub fn DaemonState.dispatch_tool(
@@ -381,51 +286,43 @@ pub fn DaemonState.dispatch_tool(
     }
     if name == "batch_search" {
         let ws = match st.open_workspace_cached(cwd) { .Ok(w) => w, .Err(m) => return mcp.Tool.Result.error(m) }
-        return mcp.Tool.Result.text(run_batch_search_cached(ws, parse_search_queries(r), ju64(r, "maxChars"), st.cfg.secret_redaction, mut st.file_text_cache, mut st.walk_lru, now_ms()))
+        return mcp.Tool.Result.text(run_batch_search_cached(ws, parse_search_queries(r), ju64(r, "maxChars"), st.cfg.secret_redaction, mut st.cache.file_text_cache, mut st.cache.walk_lru, now_ms()))
     }
     if name == "run_checks" {
         let ws = match try { Workspace.open(cwd)? } { .Ok(w) => w, .Err(_) => return mcp.Tool.Result.error("failed to resolve workspace: $cwd") }
         let outcome = run_checks_detailed(ws, parse_check_cmds(r), ju64(r, "concurrency"), ju64(r, "timeoutSec"), jstr(r, "outputMode"), ju64(r, "maxChars"), st.cfg.secret_redaction)
-        let (txt, ok, indexed) = finalize_checks_in_store(mut st.store, cwd, sid, outcome)
-        if indexed { st.invalidate_hot_chunks() }
+        let (txt, ok) = st.index.finalize_checks(cwd, sid, outcome)
         return tool_res(txt, ok)
     }
     if name == "ctx_index" {
-        let (t, ok) = run_ctx_index(mut st.store, IndexArgs { cwd, session_id: sid.clone(), path: jstr(r, "path"), glob_filter: jstr(r, "glob"), max_files: ju64(r, "maxFiles"), url: jstr(r, "url"), content: jstr(r, "content"), label: jstr(r, "label"), allow_private_urls: st.cfg.allow_private_urls, redact: st.cfg.secret_redaction })
-        st.invalidate_hot_chunks()
+        let (t, ok) = st.index.run_index(IndexArgs { cwd, session_id: sid.clone(), path: jstr(r, "path"), glob_filter: jstr(r, "glob"), max_files: ju64(r, "maxFiles"), url: jstr(r, "url"), content: jstr(r, "content"), label: jstr(r, "label"), allow_private_urls: st.cfg.allow_private_urls, redact: st.cfg.secret_redaction })
         return tool_res(t, ok)
     }
     if name == "ctx_purge" {
-        st.invalidate_hot_chunks()
-        return dispatch_context_tool(mut st.store, name, args_raw, st.cfg, cwd, sid)
+        return st.index.dispatch_tool(name, args_raw, st.cfg, cwd, sid, true)
     }
     if name == "ctx_stats" && jbool(r, "reset", false) {
-        st.invalidate_hot_chunks()
-        return dispatch_context_tool(mut st.store, name, args_raw, st.cfg, cwd, sid)
+        return st.index.dispatch_tool(name, args_raw, st.cfg, cwd, sid, true)
     }
     if name == "ctx_search" {
         let src_id = jstr(r, "sourceId"); let qs = jvecs(r, "queries")
         if src_id.trim().is_empty() && !qs.is_empty() {
-            if !st.hot_loaded {
-                let (hc, comp) = st.store.load_hot_chunks(2048u64)
-                st.hot_chunks = hc; st.hot_loaded = true; st.hot_complete = comp
-            }
-            if st.hot_complete {
+            if st.index.ensure_hot_chunks() {
                 let sc = agy_core.resolve_ctx_search_scope(jstr(r, "scope"), sid, cwd)
                 let lim_raw = ju64(r, "limit"); let lim = if lim_raw == 0u64 { 8u64 } else if lim_raw > 20u64 { 20u64 } else { lim_raw }
                 let off = ju64(r, "offset")
                 let lists: Vec<Vec<SearchHit>> = []
                 for q in qs {
                     let qt = q.trim()
-                    if !qt.is_empty() { lists.push(search_hot_chunks(st.hot_chunks, qt, sc, sid, cwd, "", lim, off)) }
+                    if !qt.is_empty() { lists.push(search_hot_chunks(st.index.hot_chunks, qt, sc, sid, cwd, "", lim, off)) }
                 }
                 let (t, ok) = format_ctx_search_hits(qs, sc, lists, false, st.cfg.secret_redaction)
                 return tool_res(t, ok)
             }
         }
-        return dispatch_context_tool(mut st.store, name, args_raw, st.cfg, cwd, sid)
+        return st.index.dispatch_tool(name, args_raw, st.cfg, cwd, sid, false)
     }
-    dispatch_context_tool(mut st.store, name, args_raw, st.cfg, cwd, sid)
+    st.index.dispatch_tool(name, args_raw, st.cfg, cwd, sid, false)
 }
 
 pub fn DaemonState.dispatch_hook(mut st: DaemonState, event: str, raw_stdin: str, env_root: str, env_parent: str, env_conv: str, env_ws: str, env_proto: str, self_bin: str) -> str needs { std.sys.Fs, std.sys.Clock } {
@@ -442,56 +339,41 @@ pub fn DaemonState.render_health_json(st: DaemonState, ts: i64) -> str {
     let up = if ts >= st.started_ms { (ts - st.started_ms) / 1000i64 } else { 0i64 }
     let out = std.bytes.Bytes.new()
     out.push_str("{\"ok\":true,\"version\":"); std.json.push_str(mut out, agy_core.VERSION)
-    out.push_str(",\"uptimeSec\":$up,\"dbPath\":"); std.json.push_str(mut out, st.store.path)
-    out.push_str(",\"mcpSessions\":${st.mcp_sessions.len()}}")
+    out.push_str(",\"uptimeSec\":$up,\"dbPath\":"); std.json.push_str(mut out, st.index.store.path)
+    out.push_str(",\"mcpSessions\":${st.mcp.sessions.len()}}")
     out.into_str_lossy()
 }
 
 pub fn DaemonState.record_latency(mut st: DaemonState, ms: u64) {
-    if ms > st.metrics.max_req_ms { st.metrics.max_req_ms = ms }
-    if ms >= 200u64 { st.metrics.slow_reqs += 1u64 }
-    let n = st.req_latencies_ms.len()
-    if n < 128u64 { st.req_latencies_ms.push(ms); n += 1u64 }
-    else { st.req_latencies_ms[st.lat_cursor % 128u64] = ms }
-    st.lat_cursor += 1u64
-    if n <= 16u64 || (st.lat_cursor % 8u64) == 0u64 { st.cached_p95_ms = st.p95_latency_ms(); st.lat_dirty = false }
-    else { st.lat_dirty = true }
+    st.metrics.record_latency(ms)
 }
 
 pub fn DaemonState.p95_latency_ms(st: DaemonState) -> u64 {
-    let n = st.req_latencies_ms.len()
-    if n == 0u64 { return 0u64 }
-    let s: Vec<u64> = []; for i in 0..n { s.push(st.req_latencies_ms[i]) }
-    for i in 1..n {
-        let key = s[i]; let j = i
-        while j > 0u64 && s[j - 1u64] > key { s[j] = s[j - 1u64]; j -= 1u64 }
-        s[j] = key
-    }
-    s[((n - 1u64) * 95u64) / 100u64]
+    st.metrics.p95_latency_ms()
 }
 
 pub fn DaemonState.render_stats_json(st: DaemonState) -> str {
     let out = std.bytes.Bytes.new()
-    out.push_str("{\"reqsTotal\":${st.metrics.reqs_total},\"outlineHits\":${st.metrics.outline_hits},\"outlineMisses\":${st.metrics.outline_misses},\"outlineEntries\":${st.outline_lru.len()}")
+    out.push_str("{\"reqsTotal\":${st.metrics.reqs_total},\"outlineHits\":${st.metrics.outline_hits},\"outlineMisses\":${st.metrics.outline_misses},\"outlineEntries\":${st.cache.outline_lru.len()}")
     out.push_str(",\"repoHits\":${st.metrics.repo_hits},\"repoMisses\":${st.metrics.repo_misses}")
     out.push_str(",\"keepaliveSent\":${st.metrics.keepalive_sent},\"keepaliveErrors\":${st.metrics.keepalive_errors},\"sessionRehydrates\":${st.metrics.session_rehydrates},\"slowReqs\":${st.metrics.slow_reqs}")
-    out.push_str(",\"p95Ms\":${st.cached_p95_ms},\"maxMs\":${st.metrics.max_req_ms},\"slowJobsOffloaded\":${st.metrics.slow_jobs_offloaded},\"slowJobsInFlight\":${st.metrics.slow_jobs_in_flight}")
-    out.push_str(",\"safetyStatus\":"); std.json.push_str(mut out, st.safety_summary.status)
-    out.push_str(",\"safetyPrecheckHits\":${st.safety_summary.precheck_hits},\"safetyEscalationHits\":${st.safety_summary.escalation_hits}}")
+    out.push_str(",\"p95Ms\":${st.metrics.cached_p95_ms},\"maxMs\":${st.metrics.max_req_ms},\"slowJobsOffloaded\":${st.metrics.slow_jobs_offloaded},\"slowJobsInFlight\":${st.metrics.slow_jobs_in_flight}")
+    out.push_str(",\"safetyStatus\":"); std.json.push_str(mut out, st.telemetry.safety_summary.status)
+    out.push_str(",\"safetyPrecheckHits\":${st.telemetry.safety_summary.precheck_hits},\"safetyEscalationHits\":${st.telemetry.safety_summary.escalation_hits}}")
     out.into_str_lossy()
 }
 
 pub fn DaemonState.render_keepalive_json(st: DaemonState) -> str {
-    let global_on = match st.keepalive_global_override { .Some(b) => b, .None => st.cfg.keepalive_enabled }
+    let global_on = match st.telemetry.global_override { .Some(b) => b, .None => st.cfg.keepalive_enabled }
     let out = std.bytes.Bytes.new()
     out.push_str("{\"globalEnabled\":$global_on,\"ttlSec\":${st.cfg.keepalive_ttl_sec},\"minTokens\":${st.cfg.keepalive_min_tokens},\"maxPings\":${st.cfg.keepalive_max_pings},\"sessions\":[")
-    let keys = st.keepalive_sessions.keys_view()
+    let keys = st.telemetry.keepalive_sessions.keys_view()
     for i in 0..keys.len() {
         if i > 0u64 { out.push_byte(',') }
         let k = keys[i]
-        if st.keepalive_sessions.get_view(k) is .Some(kr) {
+        if st.telemetry.keepalive_sessions.get_view(k) is .Some(kr) {
             let en = st.effective_keepalive_enabled(k)
-            let tok = match st.transcript_cursors.get_view(k) { .Some(c) => c.metrics.last_context_tokens, .None => 0u64 }
+            let tok = match st.telemetry.transcript_cursors.get_view(k) { .Some(c) => c.metrics.last_context_tokens, .None => 0u64 }
             let has_creds = !kr.ls_addr.is_empty() && !kr.csrf_token.is_empty()
             let has_sched = kr.has_active_cron || kr.schedule_suppress_until_ms > 0i64
             out.push_str("{\"convId\":"); std.json.push_str(mut out, kr.conv_id)

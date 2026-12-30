@@ -15,7 +15,7 @@ priv fn tail_one_transcript(mut st: DaemonState, conv_id: str, path: str, ts: i6
     if path.is_empty() { return }
     let st_opt: Option<std.sys.Stat> = try { std.sys.Fs.stat(path)? }
     let .Some(info) = st_opt else { return }
-    let cur = match st.transcript_cursors.get_cloned(conv_id) {
+    let cur = match st.telemetry.transcript_cursors.get_cloned(conv_id) {
         .Some(c) => c,
         .None => TranscriptCursor { conv_id: conv_id.clone(), path: path.clone() },
     }
@@ -29,7 +29,7 @@ priv fn tail_one_transcript(mut st: DaemonState, conv_id: str, path: str, ts: i6
     let .Some(delta) = read_file_slice(path, read_start, read_len) else { return }
     let base_metrics = if read_start == 0u64 { agy_core.CacheMetrics {} } else { cur.metrics }
     let (nm, nd, nmod, _) = agy_core.analyze_transcript_delta(base_metrics, cur.doom, cur.model_id, delta)
-    st.transcript_cursors.insert(conv_id.clone(), TranscriptCursor {
+    st.telemetry.transcript_cursors.insert(conv_id.clone(), TranscriptCursor {
         conv_id: conv_id.clone(), path: path.clone(), byte_offset: read_start + read_len,
         mtime_ns: info.modified.ns, size: info.len, metrics: nm, doom: nd, model_id: nmod, last_updated_ms: ts,
     })
@@ -54,7 +54,7 @@ pub fn resolve_conv_transcript_path(home: str, conv_id: str) -> str needs { std.
 }
 
 pub fn hydrate_conv_transcript(mut st: DaemonState, conv_id: str, ts: i64) needs { std.sys.Fs } {
-    let tx_path = match st.keepalive_sessions.get_view(conv_id) {
+    let tx_path = match st.telemetry.keepalive_sessions.get_view(conv_id) {
         .Some(kr) => kr.transcript_path.clone(),
         .None => "",
     }
@@ -64,31 +64,31 @@ pub fn hydrate_conv_transcript(mut st: DaemonState, conv_id: str, ts: i64) needs
             tx_path = found
             let kr = ensure_ka(mut st, conv_id)
             kr.transcript_path = tx_path.clone()
-            st.keepalive_sessions.insert(conv_id.clone(), kr)
+            st.telemetry.keepalive_sessions.insert(conv_id.clone(), kr)
         }
     }
     if !tx_path.is_empty() { tail_one_transcript(mut st, conv_id, tx_path, ts) }
 }
 
 pub fn refresh_telemetry(mut st: DaemonState, ts: i64) needs { std.sys.Fs, std.sys.Clock } {
-    st.last_telemetry_ms = ts
+    st.telemetry.last_telemetry_ms = ts
     let kkeys: Vec<str> = []
-    for i in 0..st.keepalive_sessions.keys_view().len() { kkeys.push(st.keepalive_sessions.keys_view()[i].clone()) }
+    for i in 0..st.telemetry.keepalive_sessions.keys_view().len() { kkeys.push(st.telemetry.keepalive_sessions.keys_view()[i].clone()) }
     for cid in kkeys {
         hydrate_conv_transcript(mut st, cid, ts)
     }
     let log_mtime = dir_mtime_ns(std.path.join(st.home, ".gemini/antigravity-cli/log"))
-    if st.cached_safety_logs.is_empty() || log_mtime != st.cached_log_dir_mtime_ns || (ts - st.last_dir_scan_ms >= 60_000i64) {
-        st.cached_safety_logs = discover_safety_logs(st.home, st.cfg)
-        st.cached_log_dir_mtime_ns = log_mtime
-        st.last_dir_scan_ms = ts
+    if st.telemetry.cached_safety_logs.is_empty() || log_mtime != st.telemetry.cached_log_dir_mtime_ns || (ts - st.telemetry.last_dir_scan_ms >= 60_000i64) {
+        st.telemetry.cached_safety_logs = discover_safety_logs(st.home, st.cfg)
+        st.telemetry.cached_log_dir_mtime_ns = log_mtime
+        st.telemetry.last_dir_scan_ms = ts
     }
     let logs: Vec<str> = []
-    for i in 0..st.cached_safety_logs.len() { logs.push(st.cached_safety_logs[i].clone()) }
+    for i in 0..st.telemetry.cached_safety_logs.len() { logs.push(st.telemetry.cached_safety_logs[i].clone()) }
     for lp in logs {
         let info_opt: Option<std.sys.Stat> = try { std.sys.Fs.stat(lp)? }
         let .Some(info) = info_opt else { continue }
-        let prev = match st.safety_cursors.lookup(lp) {
+        let prev = match st.telemetry.safety_cursors.lookup(lp) {
             .Some(c) => c,
             .None => SafetyFileCursor { path: lp.clone() },
         }
@@ -98,8 +98,8 @@ pub fn refresh_telemetry(mut st: DaemonState, ts: i64) needs { std.sys.Fs, std.s
         let read_start = if start == 0u64 && info.len > cap { info.len - cap } else { start }
         let read_len = if info.len - read_start > cap { cap } else { info.len - read_start }
         if read_len > 0u64 && read_file_slice(lp, read_start, read_len) is .Some(delta) {
-            st.safety_summary = agy_core.merge_safety_delta(st.safety_summary, delta, st.cfg.safety_precheck_warn_count, st.cfg.safety_precheck_limit)
-            st.safety_cursors.insert(lp.clone(), SafetyFileCursor { path: lp.clone(), byte_offset: read_start + read_len, size: info.len })
+            st.telemetry.safety_summary = agy_core.merge_safety_delta(st.telemetry.safety_summary, delta, st.cfg.safety_precheck_warn_count, st.cfg.safety_precheck_limit)
+            st.telemetry.safety_cursors.insert(lp.clone(), SafetyFileCursor { path: lp.clone(), byte_offset: read_start + read_len, size: info.len })
         }
     }
 }
@@ -187,13 +187,13 @@ priv fn attempt_keepalive(mut st: DaemonState, conv_id: str, manual: bool, ts: i
         if run {
             kr.idle_anchor_ms = 0i64
         } else if kr.idle_anchor_ms <= 0i64 {
-            if st.transcript_cursors.get_view(conv_id) is .Some(c_mt) && c_mt.mtime_ns > 0i64 {
+            if st.telemetry.transcript_cursors.get_view(conv_id) is .Some(c_mt) && c_mt.mtime_ns > 0i64 {
                 let mt_ms = c_mt.mtime_ns / 1_000_000i64
                 if mt_ms > 0i64 && mt_ms <= ts { kr.idle_anchor_ms = mt_ms }
             }
         }
     }
-    let (tok, model_id) = match st.transcript_cursors.get_view(conv_id) {
+    let (tok, model_id) = match st.telemetry.transcript_cursors.get_view(conv_id) {
         .Some(c) => (c.metrics.last_context_tokens, c.model_id.clone()),
         .None => (0u64, ""),
     }
@@ -212,13 +212,13 @@ priv fn attempt_keepalive(mut st: DaemonState, conv_id: str, manual: bool, ts: i
     match agy_core.evaluate_keepalive(inp, st.cfg, ts) {
         .Skip { reason } => {
             kr.last_result = "skip:$reason"
-            st.keepalive_sessions.insert(conv_id.clone(), kr)
+            st.telemetry.keepalive_sessions.insert(conv_id.clone(), kr)
             .Err("skipped:$reason")
         }
         .Fire { .. } => {
             if ls_addr.is_empty() || csrf.is_empty() {
                 kr.last_result = "skip:no_ls_credentials"
-                st.keepalive_sessions.insert(conv_id.clone(), kr)
+                st.telemetry.keepalive_sessions.insert(conv_id.clone(), kr)
                 return .Err("skipped:no_ls_credentials")
             }
             let ts_tok = local_hhmmss()
@@ -227,13 +227,13 @@ priv fn attempt_keepalive(mut st: DaemonState, conv_id: str, manual: bool, ts: i
                 .Ok(()) => {
                     kr.pings_used += 1u64; kr.last_sent_ms = ts; kr.pending_ack = true; kr.last_result = "sent"
                     st.metrics.keepalive_sent += 1u64
-                    st.keepalive_sessions.insert(conv_id.clone(), kr)
+                    st.telemetry.keepalive_sessions.insert(conv_id.clone(), kr)
                     .Ok("sent")
                 }
                 .Err(e) => {
                     kr.last_sent_ms = ts
                     kr.last_result = "err:$e"; st.metrics.keepalive_errors += 1u64
-                    st.keepalive_sessions.insert(conv_id.clone(), kr)
+                    st.telemetry.keepalive_sessions.insert(conv_id.clone(), kr)
                     .Err(e)
                 }
             }
@@ -242,9 +242,9 @@ priv fn attempt_keepalive(mut st: DaemonState, conv_id: str, manual: bool, ts: i
 }
 
 pub fn run_keepalive_sweep(mut st: DaemonState, ts: i64) needs { std.sys.Fs, std.sys.Env, std.sys.Process, http.Client } {
-    st.last_keepalive_sweep_ms = ts
+    st.telemetry.last_keepalive_sweep_ms = ts
     let keys: Vec<str> = []
-    for i in 0..st.keepalive_sessions.keys_view().len() { keys.push(st.keepalive_sessions.keys_view()[i].clone()) }
+    for i in 0..st.telemetry.keepalive_sessions.keys_view().len() { keys.push(st.telemetry.keepalive_sessions.keys_view()[i].clone()) }
     for cid in keys {
         if st.effective_keepalive_enabled(cid) {
             let _ = attempt_keepalive(mut st, cid, false, ts)
@@ -258,9 +258,9 @@ pub fn trigger_manual_warm(mut st: DaemonState, conv_id: str, ts: i64) -> Result
 
 pub fn daemon_tick(mut st: DaemonState, ts: i64) -> http.TickAction needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, http.Client } {
     if st.shutdown_requested { return .Stop }
-    if ts - st.last_telemetry_ms >= 2000i64 { refresh_telemetry(mut st, ts) }
-    if st.lat_dirty { st.cached_p95_ms = st.p95_latency_ms(); st.lat_dirty = false }
-    if ts - st.last_keepalive_sweep_ms >= 5000i64 {
+    if ts - st.telemetry.last_telemetry_ms >= 2000i64 { refresh_telemetry(mut st, ts) }
+    if st.metrics.lat_dirty { st.metrics.cached_p95_ms = st.p95_latency_ms(); st.metrics.lat_dirty = false }
+    if ts - st.telemetry.last_keepalive_sweep_ms >= 5000i64 {
         st.gc_expired(ts)
         run_keepalive_sweep(mut st, ts)
     }

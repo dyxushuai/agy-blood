@@ -34,7 +34,7 @@ test "daemon immediate CJK search, default-session worktree fallback, outline LR
         for _ in 0..200 { pad.push_str("012345678901234567890123456789\n") }
         std.sys.write_text(big, pad.into_str_lossy())?
         let binfo = std.sys.Fs.stat(big)?
-        st.store.upsert_file_read(FileReadRecord { session_id: "s1", file_path: big.clone(), start_line: 1i64, end_line: 0i64, mtime_ns: binfo.modified.ns, file_size: binfo.len.to_i64(), ctime_ns: binfo.changed.ns, ino: binfo.inode.to_i64(), byte_est: binfo.len.to_i64(), read_ts: now_ms(), bypass_armed: false, read_step: 0i64, read_turn_seq: 0i64, read_context_tokens: 0i64 })?
+        st.index.store.upsert_file_read(FileReadRecord { session_id: "s1", file_path: big.clone(), start_line: 1i64, end_line: 0i64, mtime_ns: binfo.modified.ns, file_size: binfo.len.to_i64(), ctime_ns: binfo.changed.ns, ino: binfo.inode.to_i64(), byte_est: binfo.len.to_i64(), read_ts: now_ms(), bypass_armed: false, read_step: 0i64, read_turn_seq: 0i64, read_context_tokens: 0i64 })?
         // Ranged read bypasses read_dedup immediately
         assert handle_pre_tool_use(mut st, "{\"conversationId\":\"s1\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"read_file\",\"args\":{\"Path\":\"$big\",\"StartLine\":1,\"EndLine\":50}}}", "", "", "s1", "", "").contains("\"allow\"")
         // s1 reading unchanged whole file gets dedup-denied
@@ -109,9 +109,9 @@ test "latency p95/max, per-session LS isolation, and slow worker execute/finaliz
         assert st.metrics.max_req_ms == 250u64 && st.metrics.slow_reqs == 1u64 && st.p95_latency_ms() >= 50u64
 
         let ka = ensure_ka(mut st, "conv-a"); ka.ls_addr = "127.0.0.1:41001"; ka.csrf_token = "tok-a"
-        st.keepalive_sessions.insert("conv-a", ka)
+        st.telemetry.keepalive_sessions.insert("conv-a", ka)
         let kb = ensure_ka(mut st, "conv-b"); kb.ls_addr = "127.0.0.1:41002"; kb.csrf_token = "tok-b"
-        st.keepalive_sessions.insert("conv-b", kb)
+        st.telemetry.keepalive_sessions.insert("conv-b", kb)
         assert !st.render_keepalive_json().contains("tok-a") && !st.render_keepalive_json().contains("tok-b")
 
         let rc_item = SlowWorkItem.RunChecks { job_id: 1u64, cwd: root.clone(), session_id: "s1", commands: [CheckCommand { name: "echo", command: "echo SLOW_UNIT_OK" }], concurrency: 1u64, timeout_sec: 10u64, output_mode: "compact", max_chars: 4000u64, redact: true }
@@ -140,7 +140,7 @@ test "run_checks compresses overflow, indexes to FTS5, records event, and honors
         let gen = r#"python3 -c 'print("\n".join("UNIQUE_SPILL_TOKEN_987654 line padding padding padding" if i==75 else f"test line number {i} padding padding padding padding" for i in range(1,151))); print("error: final failure anchor"); raise SystemExit(1)'"#
         let ws = Workspace.open(root)?
         let out_c = run_checks_detailed(ws, [CheckCommand { name: "big", command: gen.clone() }], 1u64, 15u64, "compact", 4000u64, true)
-        let (ctxt, cok, _) = finalize_checks_in_store(mut st.store, root, "s-ovf", out_c)
+        let (ctxt, cok, _) = finalize_checks_in_store(mut st.index.store, root, "s-ovf", out_c)
         assert !cok
         assert ctxt.contains("[run_checks indexed big as src_") && ctxt.contains("query via ctx_search")
         assert ctxt.contains("final failure anchor")
@@ -148,14 +148,14 @@ test "run_checks compresses overflow, indexes to FTS5, records event, and honors
         let sr = st.dispatch_tool("ctx_search", "{\"queries\":[\"UNIQUE_SPILL_TOKEN_987654\"]}", root, "s-ovf")
         assert std.text.show(sr).contains("UNIQUE_SPILL_TOKEN_987654")
 
-        let evs = st.store.db.query_params("SELECT sandbox_bytes, returned_bytes FROM events WHERE kind='run_checks' ORDER BY seq DESC LIMIT 1", [])?
+        let evs = st.index.store.db.query_params("SELECT sandbox_bytes, returned_bytes FROM events WHERE kind='run_checks' ORDER BY seq DESC LIMIT 1", [])?
         assert evs.len() == 1u64
         let sb = cell_i64(evs, 0u64, 0u64)
         let rb = cell_i64(evs, 0u64, 1u64)
         assert sb > rb && rb > 0i64
 
         let out_f = run_checks_detailed(ws, [CheckCommand { name: "bigfull", command: gen }], 1u64, 15u64, "full", 8800u64, true)
-        let (ftxt, _, _) = finalize_checks_in_store(mut st.store, root, "s-full", out_f)
+        let (ftxt, _, _) = finalize_checks_in_store(mut st.index.store, root, "s-full", out_f)
         assert !ftxt.contains("[run_checks indexed bigfull")
     }
 }
@@ -170,16 +170,16 @@ test "schedule tool suppresses keepalive and manage_task kill clears it" {
 
         let cron_pay = "{\"conversationId\":\"sc-1\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"schedule\",\"args\":{\"CronExpression\":\"*/5 * * * *\",\"Prompt\":\"ping\"}}}"
         let _ = handle_post_tool_use(mut st, cron_pay, "", "", "sc-1")
-        assert st.keepalive_sessions.get_view("sc-1") is .Some(kr1) && kr1.has_active_cron
+        assert st.telemetry.keepalive_sessions.get_view("sc-1") is .Some(kr1) && kr1.has_active_cron
         assert st.render_keepalive_json().contains("\"hasSchedule\":true")
 
         let kill_pay = "{\"conversationId\":\"sc-1\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"manage_task\",\"args\":{\"Action\":\"kill\",\"TaskId\":\"t1\"}}}"
         let _ = handle_post_tool_use(mut st, kill_pay, "", "", "sc-1")
-        assert st.keepalive_sessions.get_view("sc-1") is .Some(kr2) && !kr2.has_active_cron && kr2.schedule_suppress_until_ms == 0i64
+        assert st.telemetry.keepalive_sessions.get_view("sc-1") is .Some(kr2) && !kr2.has_active_cron && kr2.schedule_suppress_until_ms == 0i64
 
         let timer_pay = "{\"conversationId\":\"sc-2\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"schedule\",\"args\":{\"DurationSeconds\":600,\"Prompt\":\"wait\"}}}"
         let _ = handle_post_tool_use(mut st, timer_pay, "", "", "sc-2")
-        assert st.keepalive_sessions.get_view("sc-2") is .Some(kr3) && kr3.schedule_suppress_until_ms > 0i64
+        assert st.telemetry.keepalive_sessions.get_view("sc-2") is .Some(kr3) && kr3.schedule_suppress_until_ms > 0i64
     }
 }
 
@@ -204,7 +204,7 @@ test "batch_search slow_worker parallel shard parity and walk_lru delta merge" {
         let (j11, r11) = finalize_slow_result(mut st, execute_slow_item(move item_ci))
         assert j11 == 11u64
         assert std.text.show(r11) == std.text.show(mcp.Tool.Result.text(serial_ci))
-        assert st.walk_lru.len() >= 1u64
+        assert st.cache.walk_lru.len() >= 1u64
 
         let q4: Vec<SearchQuery> = [
             SearchQuery { qtype: "text", pattern: "alphacase", case_sensitive: false, max_results: 6u64 },
@@ -213,7 +213,7 @@ test "batch_search slow_worker parallel shard parity and walk_lru delta merge" {
             SearchQuery { qtype: "glob", pattern: "f0*.txt", max_results: 5u64 },
         ]
         let serial_4 = run_batch_search(ws, q4, 8800u64, false)
-        let item_4 = SlowWorkItem.BatchSearch { job_id: 12u64, ws, queries: q4, max_chars: 8800u64, redact: false, seed_walks: st.walk_lru.clone(), ts: 2000i64 }
+        let item_4 = SlowWorkItem.BatchSearch { job_id: 12u64, ws, queries: q4, max_chars: 8800u64, redact: false, seed_walks: st.cache.walk_lru.clone(), ts: 2000i64 }
         let (j12, r12) = finalize_slow_result(mut st, execute_slow_item(move item_4))
         assert j12 == 12u64
         assert std.text.show(r12) == std.text.show(mcp.Tool.Result.text(serial_4))
@@ -255,7 +255,7 @@ test "batch_search parallel deep walk matches serial with gitignore and ignored 
         let (j21, r21) = finalize_slow_result(mut st, execute_slow_item(move item))
         assert j21 == 21u64
         assert std.text.show(r21) == std.text.show(mcp.Tool.Result.text(serial))
-        assert st.walk_lru.len() >= 1u64
+        assert st.cache.walk_lru.len() >= 1u64
         let out_s = std.text.show(r21)
         assert out_s.contains("l4.txt") && out_s.contains("xyz") && !out_s.contains("skip.ignored") && !out_s.contains("target/debug")
     }
@@ -322,31 +322,31 @@ test "pre_invocation keeps synthetic keepalive turns silent and resets pings_use
         let cid = "conv-ka-silent"
         let kr = ensure_ka(mut st, cid)
         kr.pings_used = 1u64
-        st.keepalive_sessions.insert(cid.clone(), kr)
-        st.transcript_cursors.insert(cid.clone(), TranscriptCursor {
+        st.telemetry.keepalive_sessions.insert(cid.clone(), kr)
+        st.telemetry.transcript_cursors.insert(cid.clone(), TranscriptCursor {
             conv_id: cid.clone(), path: "/tmp/tx.jsonl",
             doom: agy_core.DoomLoopState { consecutive_failures: 3u64, edit_fail_cycles: 2u64, alerted_level: 2u64 },
         })
 
         let ka_raw = "{\"conversationId\":\"conv-ka-silent\",\"transcriptPath\":\"/tmp/tx.jsonl\",\"lastUserInput\":\"[agy-blood TTL Keepalive 1/1] Reply OK only\"}"
         assert handle_pre_invocation(mut st, ka_raw, "", "", cid) == "{}"
-        assert st.keepalive_sessions.get_view(cid) is .Some(k1) && k1.pings_used == 1u64
+        assert st.telemetry.keepalive_sessions.get_view(cid) is .Some(k1) && k1.pings_used == 1u64
 
         let user_raw = "{\"conversationId\":\"conv-ka-silent\",\"transcriptPath\":\"/tmp/tx.jsonl\",\"lastUserInput\":\"commit\"}"
         let _ = handle_pre_invocation(mut st, user_raw, "", "", cid)
-        assert st.keepalive_sessions.get_view(cid) is .Some(k2) && k2.pings_used == 0u64 && k2.last_user_input == "commit"
+        assert st.telemetry.keepalive_sessions.get_view(cid) is .Some(k2) && k2.pings_used == 0u64 && k2.last_user_input == "commit"
 
         // Simulate keepalive sent + stale carried-over lastUserInput on agentapi wakeup
         let k_sent = ensure_ka(mut st, cid)
         k_sent.pings_used = 1u64; k_sent.pending_ack = true; k_sent.last_sent_ms = now_ms(); k_sent.idle_anchor_ms = 123456i64
-        st.keepalive_sessions.insert(cid.clone(), k_sent)
+        st.telemetry.keepalive_sessions.insert(cid.clone(), k_sent)
         assert handle_pre_invocation(mut st, user_raw, "", "", cid) == "{}"
-        assert st.keepalive_sessions.get_view(cid) is .Some(k3) && k3.pings_used == 1u64 && k3.idle_anchor_ms == 0i64
+        assert st.telemetry.keepalive_sessions.get_view(cid) is .Some(k3) && k3.pings_used == 1u64 && k3.idle_anchor_ms == 0i64
 
         // Real new user turn resets pings_used
         let next_raw = "{\"conversationId\":\"conv-ka-silent\",\"transcriptPath\":\"/tmp/tx.jsonl\",\"lastUserInput\":\"next task\"}"
         let _ = handle_pre_invocation(mut st, next_raw, "", "", cid)
-        assert st.keepalive_sessions.get_view(cid) is .Some(k4) && k4.pings_used == 0u64 && k4.last_user_input == "next task" && k4.idle_anchor_ms == 0i64
+        assert st.telemetry.keepalive_sessions.get_view(cid) is .Some(k4) && k4.pings_used == 0u64 && k4.last_user_input == "next task" && k4.idle_anchor_ms == 0i64
     }
 }
 
@@ -474,18 +474,18 @@ test "gc_expired evicts stale transient keepalive and transcript cursors while k
 
         let old_ts = 1000i64
         let now_ts = old_ts + KEEPALIVE_SESSION_TTL_MS + 1000i64
-        st.keepalive_sessions.insert("ka-stale", KeepaliveRuntime { conv_id: "ka-stale", idle_anchor_ms: old_ts })
-        st.keepalive_sessions.insert("ka-override", KeepaliveRuntime { conv_id: "ka-override", enabled_override: .Some(true), idle_anchor_ms: old_ts })
-        st.keepalive_sessions.insert("ka-cron", KeepaliveRuntime { conv_id: "ka-cron", has_active_cron: true, idle_anchor_ms: old_ts })
-        st.transcript_cursors.insert("tc-stale", TranscriptCursor { conv_id: "tc-stale", path: "a", last_updated_ms: old_ts })
-        st.transcript_cursors.insert("tc-fresh", TranscriptCursor { conv_id: "tc-fresh", path: "b", last_updated_ms: now_ts - 1000i64 })
+        st.telemetry.keepalive_sessions.insert("ka-stale", KeepaliveRuntime { conv_id: "ka-stale", idle_anchor_ms: old_ts })
+        st.telemetry.keepalive_sessions.insert("ka-override", KeepaliveRuntime { conv_id: "ka-override", enabled_override: .Some(true), idle_anchor_ms: old_ts })
+        st.telemetry.keepalive_sessions.insert("ka-cron", KeepaliveRuntime { conv_id: "ka-cron", has_active_cron: true, idle_anchor_ms: old_ts })
+        st.telemetry.transcript_cursors.insert("tc-stale", TranscriptCursor { conv_id: "tc-stale", path: "a", last_updated_ms: old_ts })
+        st.telemetry.transcript_cursors.insert("tc-fresh", TranscriptCursor { conv_id: "tc-fresh", path: "b", last_updated_ms: now_ts - 1000i64 })
 
         st.gc_expired(now_ts)
-        assert st.keepalive_sessions.get_view("ka-stale") is .None
-        assert st.keepalive_sessions.get_view("ka-override") is .Some(_)
-        assert st.keepalive_sessions.get_view("ka-cron") is .Some(_)
-        assert st.transcript_cursors.get_view("tc-stale") is .None
-        assert st.transcript_cursors.get_view("tc-fresh") is .Some(_)
+        assert st.telemetry.keepalive_sessions.get_view("ka-stale") is .None
+        assert st.telemetry.keepalive_sessions.get_view("ka-override") is .Some(_)
+        assert st.telemetry.keepalive_sessions.get_view("ka-cron") is .Some(_)
+        assert st.telemetry.transcript_cursors.get_view("tc-stale") is .None
+        assert st.telemetry.transcript_cursors.get_view("tc-fresh") is .Some(_)
     }
 }
 
