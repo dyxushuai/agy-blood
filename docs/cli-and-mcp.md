@@ -1,6 +1,6 @@
 # CLI, MCP, and configuration reference
 
-This reference lists every Streamable HTTP MCP endpoint, daemon RPC method, hook subcommand, CLI command, and environment variable implemented by `agy-blood` `0.4.2`.
+This reference lists every Streamable HTTP MCP endpoint, daemon RPC method, hook subcommand, CLI command, and environment variable implemented by `agy-blood` `0.4.3`.
 
 ## Daemon HTTP surface
 

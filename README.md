@@ -7,7 +7,7 @@
 
 `agy-blood` is a self-contained native [Blood](https://github.com/anomalyco/blood) (`0.0.27`) MCP server, lifecycle-hook runtime, and audit CLI for Google Antigravity, Claude Code, Codex CLI, and Pi. It compiles to one `9.7 MiB` multicall binary with zero Node.js runtime dependency, zero custom C FFI, and `caps: []` in `agy.core`.
 
-All runtime state, configuration, and backups stay self-contained under `~/.agy-blood/` (`context.db`, `config.json`, and `backups/`). `agy-blood` `0.4.2` runs as a pure C/S single-process daemon exposing Streamable HTTP MCP endpoints (`/mcp/fast` and `/mcp/context`), `GET /health`, internal JSON-RPC 2.0 `POST /rpc`, `5` lifecycle hooks, `cli-filter`, opt-in KV-cache TTL keepalive, Antigravity `1.6.4` cache and safety audits, and staged plugin installation (`install` auto-discovers `plugin-assets/` next to the binary or repo root).
+All runtime state, configuration, and backups stay self-contained under `~/.agy-blood/` (`context.db`, `config.json`, and `backups/`). `agy-blood` `0.4.3` runs as a pure C/S single-process daemon exposing Streamable HTTP MCP endpoints (`/mcp/fast` and `/mcp/context`), `GET /health`, internal JSON-RPC 2.0 `POST /rpc`, `5` lifecycle hooks, `cli-filter`, opt-in KV-cache TTL keepalive, Antigravity `1.6.4` cache and safety audits, and staged plugin installation (`install` auto-discovers `plugin-assets/` next to the binary or repo root).
 
 ```mermaid
 flowchart LR
@@ -38,7 +38,7 @@ In five steps you will build `agy-blood`, install it with a backup, validate the
 curl -fsSL https://raw.githubusercontent.com/dyxushuai/agy-blood/main/scripts/install.sh | sh
 ```
 
-	Pass `--version v0.4.2`, `--prefix DIR`, `--target DIR`, `--tool-loading lazy`, `--port PORT`, `--no-service`, `--binary-only`, or `--dry-run` via `sh -s -- ...`. To build from source with Blood `0.0.27`, `clang`, `ld.lld` (Linux), and `ripgrep` instead:
+	Pass `--version v0.4.3`, `--prefix DIR`, `--target DIR`, `--tool-loading lazy`, `--port PORT`, `--no-service`, `--binary-only`, or `--dry-run` via `sh -s -- ...`. To build from source with Blood `0.0.27`, `clang`, `ld.lld` (Linux), and `ripgrep` instead:
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
@@ -104,7 +104,7 @@ Measured on Linux x86-64 against Node `v26.15.1` (`agy-dart` v1.22.13). Lower is
 
 ## How agy-blood compares
 
-| Dimension | `agy-blood` (`0.4.2`) | Node `agy-dart` v1.22.13 | Antigravity without plugin |
+| Dimension | `agy-blood` (`0.4.3`) | Node `agy-dart` v1.22.13 | Antigravity without plugin |
 | --- | --- | --- | --- |
 | Runtime dependency | None (`9.7 MiB` binary) | Node.js runtime | None |
 | Custom C FFI | None | `node:sqlite` C binding | Not applicable |
