@@ -11,10 +11,10 @@ test "daemon immediate CJK search, default-session worktree fallback, outline LR
         defer DaemonState.close(move st)
 
         // 1. ctx_index is immediately searchable for CJK and visible from sid="default" in same worktree
-        let _ = st.dispatch_tool("ctx_index", "{\"content\":\"路由网关和缓存保活设计文档\",\"label\":\"zh-doc\"}", root, "s1")
-        let sr = st.dispatch_tool("ctx_search", "{\"queries\":[\"路由网关\"]}", root, "s1")
+        let _ = st.dispatch_tool(ToolRequest { name: "ctx_index", args_raw: "{\"content\":\"路由网关和缓存保活设计文档\",\"label\":\"zh-doc\"}", req_cwd: root.clone(), req_sid: "s1" })
+        let sr = st.dispatch_tool(ToolRequest { name: "ctx_search", args_raw: "{\"queries\":[\"路由网关\"]}", req_cwd: root.clone(), req_sid: "s1" })
         assert std.text.show(sr).contains("zh-doc")
-        let sr_def = st.dispatch_tool("ctx_search", "{\"queries\":[\"路由网关\"]}", root, "default")
+        let sr_def = st.dispatch_tool(ToolRequest { name: "ctx_search", args_raw: "{\"queries\":[\"路由网关\"]}", req_cwd: root.clone(), req_sid: "default" })
         assert std.text.show(sr_def).contains("zh-doc")
 
         // 2. Global outline LRU hit/miss
@@ -25,7 +25,7 @@ test "daemon immediate CJK search, default-session worktree fallback, outline LR
         let o1 = st.get_or_build_outline(src, "sample.blood", info)
         let o2 = st.get_or_build_outline(src, "sample.blood", info)
         assert o1.contains("alpha") && o1 == o2 && st.metrics.outline_misses == 1u64 && st.metrics.outline_hits == 1u64
-        let rs_out = st.dispatch_tool("read_slices", "{\"outlines\":[\"sample.blood\"]}", root, "s1")
+        let rs_out = st.dispatch_tool(ToolRequest { name: "read_slices", args_raw: "{\"outlines\":[\"sample.blood\"]}", req_cwd: root.clone(), req_sid: "s1" })
         assert std.text.show(rs_out).contains("alpha") && st.metrics.outline_hits == 2u64
 
         // 3. Global read_dedup blocks unchanged whole-file reads, allows ranged reads, and invalidates across sessions
@@ -36,13 +36,13 @@ test "daemon immediate CJK search, default-session worktree fallback, outline LR
         let binfo = std.sys.Fs.stat(big)?
         st.index.store.upsert_file_read(FileReadRecord { session_id: "s1", file_path: big.clone(), start_line: 1i64, end_line: 0i64, mtime_ns: binfo.modified.ns, file_size: binfo.len.to_i64(), ctime_ns: binfo.changed.ns, ino: binfo.inode.to_i64(), byte_est: binfo.len.to_i64(), read_ts: now_ms(), bypass_armed: false, read_step: 0i64, read_turn_seq: 0i64, read_context_tokens: 0i64 })?
         // Ranged read bypasses read_dedup immediately
-        assert handle_pre_tool_use(mut st, "{\"conversationId\":\"s1\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"read_file\",\"args\":{\"Path\":\"$big\",\"StartLine\":1,\"EndLine\":50}}}", "", "", "s1", "", "").contains("\"allow\"")
+        assert handle_pre_tool_use(mut st, "{\"conversationId\":\"s1\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"read_file\",\"args\":{\"Path\":\"$big\",\"StartLine\":1,\"EndLine\":50}}}", HookEnv { conv: "s1", self_bin: "" }).contains("\"allow\"")
         // s1 reading unchanged whole file gets dedup-denied
-        assert handle_pre_tool_use(mut st, "{\"conversationId\":\"s1\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"read_file\",\"args\":{\"Path\":\"$big\"}}}", "", "", "s1", "", "").contains("\"deny\"")
+        assert handle_pre_tool_use(mut st, "{\"conversationId\":\"s1\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"read_file\",\"args\":{\"Path\":\"$big\"}}}", HookEnv { conv: "s1", self_bin: "" }).contains("\"deny\"")
         // s2 edits the file -> global invalidation clears s1's file_read
-        let _ = handle_post_tool_use(mut st, "{\"conversationId\":\"s2\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"edit_file\",\"args\":{\"Path\":\"$big\"}}}", "", "", "s2")
+        let _ = handle_post_tool_use(mut st, "{\"conversationId\":\"s2\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"edit_file\",\"args\":{\"Path\":\"$big\"}}}", HookEnv { conv: "s2" })
         // s1 reading now is immediately allowed
-        assert handle_pre_tool_use(mut st, "{\"conversationId\":\"s1\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"read_file\",\"args\":{\"Path\":\"$big\"}}}", "", "", "s1", "", "").contains("\"allow\"")
+        assert handle_pre_tool_use(mut st, "{\"conversationId\":\"s1\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"read_file\",\"args\":{\"Path\":\"$big\"}}}", HookEnv { conv: "s1", self_bin: "" }).contains("\"allow\"")
     }
 }
 
@@ -58,18 +58,18 @@ test "cache_watch re-arms in a new compaction epoch after post-compact anchor" {
         let ep1 = "{\"type\":\"CHECKPOINT\",\"stepIndex\":5}\n{\"usage\":{\"inputTokens\":170000,\"cacheReadInputTokens\":0,\"outputTokens\":10}}\n"
         std.sys.write_text(tx, ep1)?
         let pay = "{\"conversationId\":\"cw-1\",\"cwd\":\"$root\",\"transcriptPath\":\"$tx\",\"lastUserInput\":\"hi\"}"
-        let r1 = handle_pre_invocation(mut st, pay, "", "", "cw-1")
+        let r1 = handle_pre_invocation(mut st, pay, HookEnv { conv: "cw-1" })
         assert r1.contains("post-compact anchor")
-        let r2 = handle_pre_invocation(mut st, pay, "", "", "cw-1")
+        let r2 = handle_pre_invocation(mut st, pay, HookEnv { conv: "cw-1" })
         assert r2.contains("cache-watch")
-        let r3 = handle_pre_invocation(mut st, pay, "", "", "cw-1")
+        let r3 = handle_pre_invocation(mut st, pay, HookEnv { conv: "cw-1" })
         assert r3 == "{}"
         // Epoch 2: new compaction emits new anchor, then cache_watch re-fires once
         let ep2 = "$ep1{\"type\":\"CHECKPOINT\",\"stepIndex\":12}\n{\"usage\":{\"inputTokens\":175000,\"cacheReadInputTokens\":0,\"outputTokens\":10}}\n"
         std.sys.write_text(tx, ep2)?
-        let r4 = handle_pre_invocation(mut st, pay, "", "", "cw-1")
+        let r4 = handle_pre_invocation(mut st, pay, HookEnv { conv: "cw-1" })
         assert r4.contains("post-compact anchor")
-        let r5 = handle_pre_invocation(mut st, pay, "", "", "cw-1")
+        let r5 = handle_pre_invocation(mut st, pay, HookEnv { conv: "cw-1" })
         assert r5.contains("cache-watch")
     }
 }
@@ -145,7 +145,7 @@ test "run_checks compresses overflow, indexes to FTS5, records event, and honors
         assert ctxt.contains("[run_checks indexed big as src_") && ctxt.contains("query via ctx_search")
         assert ctxt.contains("final failure anchor")
 
-        let sr = st.dispatch_tool("ctx_search", "{\"queries\":[\"UNIQUE_SPILL_TOKEN_987654\"]}", root, "s-ovf")
+        let sr = st.dispatch_tool(ToolRequest { name: "ctx_search", args_raw: "{\"queries\":[\"UNIQUE_SPILL_TOKEN_987654\"]}", req_cwd: root.clone(), req_sid: "s-ovf" })
         assert std.text.show(sr).contains("UNIQUE_SPILL_TOKEN_987654")
 
         let evs = st.index.store.db.query_params("SELECT sandbox_bytes, returned_bytes FROM events WHERE kind='run_checks' ORDER BY seq DESC LIMIT 1", [])?
@@ -169,16 +169,16 @@ test "schedule tool suppresses keepalive and manage_task kill clears it" {
         defer DaemonState.close(move st)
 
         let cron_pay = "{\"conversationId\":\"sc-1\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"schedule\",\"args\":{\"CronExpression\":\"*/5 * * * *\",\"Prompt\":\"ping\"}}}"
-        let _ = handle_post_tool_use(mut st, cron_pay, "", "", "sc-1")
+        let _ = handle_post_tool_use(mut st, cron_pay, HookEnv { conv: "sc-1" })
         assert st.telemetry.keepalive_sessions.get_view("sc-1") is .Some(kr1) && kr1.has_active_cron
         assert st.render_keepalive_json().contains("\"hasSchedule\":true")
 
         let kill_pay = "{\"conversationId\":\"sc-1\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"manage_task\",\"args\":{\"Action\":\"kill\",\"TaskId\":\"t1\"}}}"
-        let _ = handle_post_tool_use(mut st, kill_pay, "", "", "sc-1")
+        let _ = handle_post_tool_use(mut st, kill_pay, HookEnv { conv: "sc-1" })
         assert st.telemetry.keepalive_sessions.get_view("sc-1") is .Some(kr2) && !kr2.has_active_cron && kr2.schedule_suppress_until_ms == 0i64
 
         let timer_pay = "{\"conversationId\":\"sc-2\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"schedule\",\"args\":{\"DurationSeconds\":600,\"Prompt\":\"wait\"}}}"
-        let _ = handle_post_tool_use(mut st, timer_pay, "", "", "sc-2")
+        let _ = handle_post_tool_use(mut st, timer_pay, HookEnv { conv: "sc-2" })
         assert st.telemetry.keepalive_sessions.get_view("sc-2") is .Some(kr3) && kr3.schedule_suppress_until_ms > 0i64
     }
 }
@@ -329,23 +329,23 @@ test "pre_invocation keeps synthetic keepalive turns silent and resets pings_use
         })
 
         let ka_raw = "{\"conversationId\":\"conv-ka-silent\",\"transcriptPath\":\"/tmp/tx.jsonl\",\"lastUserInput\":\"[agy-blood TTL Keepalive 1/1] Reply OK only\"}"
-        assert handle_pre_invocation(mut st, ka_raw, "", "", cid) == "{}"
+        assert handle_pre_invocation(mut st, ka_raw, HookEnv { conv: cid.clone() }) == "{}"
         assert st.telemetry.keepalive_sessions.get_view(cid) is .Some(k1) && k1.pings_used == 1u64
 
         let user_raw = "{\"conversationId\":\"conv-ka-silent\",\"transcriptPath\":\"/tmp/tx.jsonl\",\"lastUserInput\":\"commit\"}"
-        let _ = handle_pre_invocation(mut st, user_raw, "", "", cid)
+        let _ = handle_pre_invocation(mut st, user_raw, HookEnv { conv: cid.clone() })
         assert st.telemetry.keepalive_sessions.get_view(cid) is .Some(k2) && k2.pings_used == 0u64 && k2.last_user_input == "commit"
 
         // Simulate keepalive sent + stale carried-over lastUserInput on agentapi wakeup
         let k_sent = ensure_ka(mut st, cid)
         k_sent.pings_used = 1u64; k_sent.pending_ack = true; k_sent.last_sent_ms = now_ms(); k_sent.idle_anchor_ms = 123456i64
         st.telemetry.keepalive_sessions.insert(cid.clone(), k_sent)
-        assert handle_pre_invocation(mut st, user_raw, "", "", cid) == "{}"
+        assert handle_pre_invocation(mut st, user_raw, HookEnv { conv: cid.clone() }) == "{}"
         assert st.telemetry.keepalive_sessions.get_view(cid) is .Some(k3) && k3.pings_used == 1u64 && k3.idle_anchor_ms == 0i64
 
         // Real new user turn resets pings_used
         let next_raw = "{\"conversationId\":\"conv-ka-silent\",\"transcriptPath\":\"/tmp/tx.jsonl\",\"lastUserInput\":\"next task\"}"
-        let _ = handle_pre_invocation(mut st, next_raw, "", "", cid)
+        let _ = handle_pre_invocation(mut st, next_raw, HookEnv { conv: cid.clone() })
         assert st.telemetry.keepalive_sessions.get_view(cid) is .Some(k4) && k4.pings_used == 0u64 && k4.last_user_input == "next task" && k4.idle_anchor_ms == 0i64
     }
 }
@@ -362,11 +362,11 @@ test "keepalive.register RPC and one-shot PreToolUse credential bootstrap" {
         let _ = st.set_keepalive_override("", true)
         let cid = "44444444-4444-4444-4444-444444444444"
         let req_raw = "{\"conversationId\":\"$cid\",\"cwd\":\"$root\",\"toolCall\":{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"python3 -c 'print(1)'\"}}}"
-        let r1 = handle_pre_tool_use(mut st, req_raw, "", "", cid, "", "/usr/local/bin/agy-blood")
+        let r1 = handle_pre_tool_use(mut st, req_raw, HookEnv { conv: cid.clone(), self_bin: "/usr/local/bin/agy-blood" })
         assert r1.contains("keepalive register >/dev/null 2>&1 || true\\npython3 -c 'print(1)'")
 
         // Second immediate call is rate-limited (no duplicate bootstrap)
-        let r2 = handle_pre_tool_use(mut st, req_raw, "", "", cid, "", "/usr/local/bin/agy-blood")
+        let r2 = handle_pre_tool_use(mut st, req_raw, HookEnv { conv: cid.clone(), self_bin: "/usr/local/bin/agy-blood" })
         assert !r2.contains("keepalive register")
 
         // Register via RPC and verify hasCreds:true without leaking token
@@ -380,7 +380,7 @@ test "keepalive.register RPC and one-shot PreToolUse credential bootstrap" {
         // Subagents are never rewritten for credential bootstrap
         let sub_cid = "55555555-5555-5555-5555-555555555555"
         let sub_raw = "{\"conversationId\":\"$sub_cid\",\"isSubagent\":true,\"cwd\":\"$root\",\"toolCall\":{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"python3 -c 'print(1)'\"}}}"
-        assert !handle_pre_tool_use(mut st, sub_raw, "", "", sub_cid, "", "/usr/local/bin/agy-blood").contains("keepalive register")
+        assert !handle_pre_tool_use(mut st, sub_raw, HookEnv { conv: sub_cid, self_bin: "/usr/local/bin/agy-blood" }).contains("keepalive register")
     }
 }
 
@@ -435,31 +435,31 @@ test "hook paths canonicalize symlinks to match MCP outline_lru and read_dedup" 
         defer DaemonState.close(move st)
 
         let pre_big = "{\"conversationId\":\"s-hook\",\"cwd\":\"$link_dir\",\"toolCall\":{\"name\":\"read_file\",\"args\":{\"Path\":\"$big_link\"}}}"
-        let r_big = handle_pre_tool_use(mut st, pre_big, "", "", "s-hook", "", "")
+        let r_big = handle_pre_tool_use(mut st, pre_big, HookEnv { conv: "s-hook", self_bin: "" })
         assert r_big.contains("\"decision\":\"deny\"") && st.metrics.outline_misses == 1u64
 
-        let _ = st.dispatch_tool("read_slices", "{\"cwd\":\"$real_dir\",\"outlines\":[\"big_mod.py\"]}", real_dir, "s-mcp")
+        let _ = st.dispatch_tool(ToolRequest { name: "read_slices", args_raw: "{\"cwd\":\"$real_dir\",\"outlines\":[\"big_mod.py\"]}", req_cwd: real_dir.clone(), req_sid: "s-mcp" })
         assert st.metrics.outline_hits >= 1u64 && st.metrics.outline_misses == 1u64
 
         let read_sh = "{\"conversationId\":\"s-hook\",\"cwd\":\"$link_dir\",\"toolCall\":{\"name\":\"read_file\",\"args\":{\"Path\":\"$shared_link\"}}}"
-        let _ = handle_post_tool_use(mut st, read_sh, "", "", "s-hook")
-        let r_dup = handle_pre_tool_use(mut st, read_sh, "", "", "s-hook", "", "")
+        let _ = handle_post_tool_use(mut st, read_sh, HookEnv { conv: "s-hook" })
+        let r_dup = handle_pre_tool_use(mut st, read_sh, HookEnv { conv: "s-hook", self_bin: "" })
         assert r_dup.contains("\"decision\":\"deny\"")
 
         st.invalidate_path_globally(shared_real)
-        let r_after = handle_pre_tool_use(mut st, read_sh, "", "", "s-hook", "", "")
+        let r_after = handle_pre_tool_use(mut st, read_sh, HookEnv { conv: "s-hook", self_bin: "" })
         assert r_after.contains("\"decision\":\"allow\"")
 
         // Symlinked workspace SessionStart hits repo_snap_cache and ctx_index matches ctx_search across symlink/real path
         std.sys.Fs.make_dir_all(std.path.join(real_dir, ".git"))?
         std.sys.write_text(std.path.join(real_dir, ".git/HEAD"), "0123456789abcdef0123456789abcdef01234567\n")?
-        let _ = handle_session_start(mut st, "{\"conversationId\":\"s-r1\",\"cwd\":\"$link_dir\"}", "", "s-r1", "", "")
+        let _ = handle_session_start(mut st, "{\"conversationId\":\"s-r1\",\"cwd\":\"$link_dir\"}", HookEnv { conv: "s-r1" })
         let hits_before = st.metrics.repo_hits
-        let _ = handle_session_start(mut st, "{\"conversationId\":\"s-r2\",\"cwd\":\"$real_dir\"}", "", "s-r2", "", "")
+        let _ = handle_session_start(mut st, "{\"conversationId\":\"s-r2\",\"cwd\":\"$real_dir\"}", HookEnv { conv: "s-r2" })
         assert st.metrics.repo_hits >= hits_before + 1u64
 
-        let _ = st.dispatch_tool("ctx_index", "{\"cwd\":\"$link_dir\",\"content\":\"symlink_marker_xyz123\",\"label\":\"sym-doc\"}", link_dir, "s-idx")
-        let sr = st.dispatch_tool("ctx_search", "{\"cwd\":\"$real_dir\",\"queries\":[\"symlink_marker_xyz123\"],\"scope\":\"worktree\"}", real_dir, "s-q")
+        let _ = st.dispatch_tool(ToolRequest { name: "ctx_index", args_raw: "{\"cwd\":\"$link_dir\",\"content\":\"symlink_marker_xyz123\",\"label\":\"sym-doc\"}", req_cwd: link_dir, req_sid: "s-idx" })
+        let sr = st.dispatch_tool(ToolRequest { name: "ctx_search", args_raw: "{\"cwd\":\"$real_dir\",\"queries\":[\"symlink_marker_xyz123\"],\"scope\":\"worktree\"}", req_cwd: real_dir, req_sid: "s-q" })
         assert std.text.show(sr).contains("symlink_marker_xyz123")
     }
 }

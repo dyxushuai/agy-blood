@@ -83,8 +83,12 @@ pub fn main() -> u8 fails { std.sys.IoError } {
             let env_ls = std.sys.Env.var("ANTIGRAVITY_LS_ADDRESS") ?? ""
             let env_csrf = std.sys.Env.var("ANTIGRAVITY_CSRF_TOKEN") ?? ""
             let loopback_cfg = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+            let hreq = agy_rt.HookRequest {
+                event: ev.clone(), raw_stdin: raw,
+                env: agy_rt.HookEnv { root: env_root, parent: env_parent, conv: env_conv, ws: env_ws, proto: env_proto, self_bin, ls_addr: env_ls, csrf_token: env_csrf },
+            }
             let fwd = provide { tls.Disabled, http.DnsLookup, http.ClientFetch(loopback_cfg) } {
-                agy_rt.forward_hook_to_daemon(cfg, ev, raw, env_root, env_parent, env_conv, env_ws, env_proto, self_bin, env_ls, env_csrf)
+                agy_rt.forward_hook_to_daemon(cfg, hreq)
             }
             let out = match fwd {
                 .Some(daemon_out) => daemon_out,

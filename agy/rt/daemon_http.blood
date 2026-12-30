@@ -149,19 +149,19 @@ priv fn run_mcp_post(mut st: DaemonState, surface: str, req: http.Request, allow
     let eff_cwd = if !req_cwd.is_empty() { req_cwd } else { ms_cwd.clone() }
     let eff_sid = if !req_agy_sid.is_empty() { req_agy_sid } else { ms_sid.clone() }
     if move ms_sess.feed(body) is .Some(.CallTool { call }) {
+        let tool_req = ToolRequest { name: call.name, args_raw: call.arguments_raw, req_cwd: eff_cwd, req_sid: eff_sid }
         if allow_offload && !incoming_sid.is_empty() {
             let jid = st.mcp.next_job_id; st.mcp.next_job_id += 1u64
-            let tool_req = ToolRequest { name: call.name.clone(), args_raw: call.arguments_raw.clone(), req_cwd: eff_cwd.clone(), req_sid: eff_sid.clone() }
             match try_prepare_slow_tool(mut st, jid, tool_req) {
                 .Some(.Ok(item)) => {
                     let saved = McpHttpSession { surface: ms_surf, session: move ms_sess, default_cwd: ms_cwd, session_id: ms_sid, created_ms: ms_created, last_seen_ms: ts }
                     return .Offload { job_id: jid, sid, ms: move saved, call_id: call.id, item: move item }
                 }
                 .Some(.Err(err_res)) => { let _ = ms_sess.reply_tool(call.id, move err_res) }
-                .None => { let _ = ms_sess.reply_tool(call.id, move st.dispatch_tool(call.name, call.arguments_raw, eff_cwd, eff_sid)) }
+                .None => { let _ = ms_sess.reply_tool(call.id, move st.dispatch_tool(tool_req)) }
             }
         } else {
-            let _ = ms_sess.reply_tool(call.id, move st.dispatch_tool(call.name, call.arguments_raw, eff_cwd, eff_sid))
+            let _ = ms_sess.reply_tool(call.id, move st.dispatch_tool(tool_req))
         }
     }
     let outbound = ms_sess.take_outbound()
@@ -201,9 +201,14 @@ priv fn rpc_cli_filter_record(mut st: DaemonState, p: std.json.DocNode, id_raw: 
     let src_id = ""
     if jbool(p, "truncated", false) && !content.is_empty() {
         let ireq = IndexRequest { session_id: sid.clone(), worktree: wt.clone(), agent: "antigravity", kind: "cli_filter", label: orig, content }
-        if (try { st.index.store.index_content(ireq)? }) is .Ok(ir) { src_id = ir.source_id; st.invalidate_hot_chunks() }
+        match try { st.index.index_content(ireq)? } {
+            .Ok(ir) => { src_id = ir.source_id }
+            .Err(_) => { st.metrics.db_write_errors += 1u64 }
+        }
     }
-    let _ = try { st.index.store.record_event(EventRecord { session_id: sid, worktree: wt, kind: "cli_filter", tool: rule, ok, exit_code, bytes: raw_bytes, sandbox_bytes: raw_bytes, returned_bytes: ret_bytes, source_id: src_id.clone() })? }
+    if (try { st.index.store.record_event(EventRecord { session_id: sid, worktree: wt, kind: "cli_filter", tool: rule, ok, exit_code, bytes: raw_bytes, sandbox_bytes: raw_bytes, returned_bytes: ret_bytes, source_id: src_id.clone() })? }) is .Err(_) {
+        st.metrics.db_write_errors += 1u64
+    }
     let out = std.bytes.Bytes.new(); out.push_str("{\"sourceId\":"); std.json.push_str(mut out, src_id); out.push_byte('}')
     rpc_ok_raw(id_raw, out.into_str_lossy())
 }
@@ -229,7 +234,11 @@ priv fn handle_rpc_post(mut st: DaemonState, req: http.Request) -> http.Response
         let env_conv = jstr(p, "envConv")
         let conv = match parse_root(jstr(p, "raw")) { .Some(rd) => agy_core.resolve_direct_conv_id(rd.root(), env_conv), .None => env_conv.trim() }
         capture_ls_creds(mut st, p, conv)
-        let out = st.dispatch_hook(ev, jstr(p, "raw"), jstr(p, "envRoot"), jstr(p, "envParent"), jstr(p, "envConv"), jstr(p, "envWs"), jstr(p, "envProto"), jstr(p, "selfBin"))
+        let hreq = HookRequest {
+            event: ev, raw_stdin: jstr(p, "raw"),
+            env: HookEnv { root: jstr(p, "envRoot"), parent: jstr(p, "envParent"), conv: env_conv, ws: jstr(p, "envWs"), proto: jstr(p, "envProto"), self_bin: jstr(p, "selfBin"), ls_addr: jstr(p, "lsAddr"), csrf_token: jstr(p, "csrfToken") },
+        }
+        let out = st.dispatch_hook(hreq)
         let res = std.bytes.Bytes.new(); res.push_str("{\"output\":"); std.json.push_str(mut res, out); res.push_byte('}')
         return rpc_ok_raw(id_raw, res.into_str_lossy())
     }
@@ -552,13 +561,13 @@ pub fn daemon_rpc_call(cfg: agy_core.Config, method: str, params_json: str) -> R
     .Err("invalid rpc response")
 }
 
-pub fn forward_hook_to_daemon(cfg: agy_core.Config, event: str, raw_stdin: str, env_root: str, env_parent: str, env_conv: str, env_ws: str, env_proto: str, self_bin: str, ls_addr: str, csrf_token: str) -> Option<str> needs { http.Client } {
+pub fn forward_hook_to_daemon(cfg: agy_core.Config, req: HookRequest) -> Option<str> needs { http.Client } {
     let b = std.bytes.Bytes.new()
-    b.push_str("{\"event\":"); std.json.push_str(mut b, event); b.push_str(",\"raw\":"); std.json.push_str(mut b, raw_stdin)
-    b.push_str(",\"envRoot\":"); std.json.push_str(mut b, env_root); b.push_str(",\"envParent\":"); std.json.push_str(mut b, env_parent)
-    b.push_str(",\"envConv\":"); std.json.push_str(mut b, env_conv); b.push_str(",\"envWs\":"); std.json.push_str(mut b, env_ws)
-    b.push_str(",\"envProto\":"); std.json.push_str(mut b, env_proto); b.push_str(",\"selfBin\":"); std.json.push_str(mut b, self_bin)
-    if !ls_addr.is_empty() && !csrf_token.is_empty() { b.push_str(",\"lsAddr\":"); std.json.push_str(mut b, ls_addr); b.push_str(",\"csrfToken\":"); std.json.push_str(mut b, csrf_token) }
+    b.push_str("{\"event\":"); std.json.push_str(mut b, req.event); b.push_str(",\"raw\":"); std.json.push_str(mut b, req.raw_stdin)
+    b.push_str(",\"envRoot\":"); std.json.push_str(mut b, req.env.root); b.push_str(",\"envParent\":"); std.json.push_str(mut b, req.env.parent)
+    b.push_str(",\"envConv\":"); std.json.push_str(mut b, req.env.conv); b.push_str(",\"envWs\":"); std.json.push_str(mut b, req.env.ws)
+    b.push_str(",\"envProto\":"); std.json.push_str(mut b, req.env.proto); b.push_str(",\"selfBin\":"); std.json.push_str(mut b, req.env.self_bin)
+    if !req.env.ls_addr.is_empty() && !req.env.csrf_token.is_empty() { b.push_str(",\"lsAddr\":"); std.json.push_str(mut b, req.env.ls_addr); b.push_str(",\"csrfToken\":"); std.json.push_str(mut b, req.env.csrf_token) }
     b.push_byte('}')
     let .Ok(res_json) = daemon_rpc_call(cfg, "hook.dispatch", b.into_str_lossy()) else { return .None }
     let .Ok(doc) = (try { std.json.Doc.parse(res_json)? }) else { return .None }

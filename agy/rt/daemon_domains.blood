@@ -260,12 +260,30 @@ pub fn TelemetryKeepalive.gc_expired(mut tk: TelemetryKeepalive, ts: i64) {
     if tk.safety_cursors.len() > SAFETY_CURSOR_CAP { tk.safety_cursors.clear() }
 }
 
+pub struct HookEnv {
+    pub root: str = "",
+    pub parent: str = "",
+    pub conv: str = "",
+    pub ws: str = "",
+    pub proto: str = "",
+    pub self_bin: str = "",
+    pub ls_addr: str = "",
+    pub csrf_token: str = "",
+}
+
+pub struct HookRequest {
+    pub event: str,
+    pub raw_stdin: str,
+    pub env: HookEnv = HookEnv {},
+}
+
 pub struct DaemonMetrics {
     pub reqs_total: u64 = 0u64, pub outline_hits: u64 = 0u64, pub outline_misses: u64 = 0u64,
     pub repo_hits: u64 = 0u64, pub repo_misses: u64 = 0u64,
     pub keepalive_sent: u64 = 0u64, pub keepalive_errors: u64 = 0u64,
     pub session_rehydrates: u64 = 0u64, pub slow_reqs: u64 = 0u64, pub max_req_ms: u64 = 0u64,
     pub slow_jobs_offloaded: u64 = 0u64, pub slow_jobs_in_flight: u64 = 0u64,
+    pub db_write_errors: u64 = 0u64,
     pub req_latencies_ms: Vec<u64> = [], pub lat_cursor: u64 = 0u64,
     pub cached_p95_ms: u64 = 0u64, pub lat_dirty: bool = false,
 }

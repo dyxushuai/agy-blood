@@ -125,13 +125,13 @@ pub fn DaemonState.set_keepalive_override(mut st: DaemonState, conv_id: str, ena
     let val = if enabled { "1" } else { "0" }
     if conv_id.is_empty() {
         st.telemetry.global_override = .Some(enabled)
-        let _ = try { st.index.store.set_meta("keepalive:global", val)? }
+        if (try { st.index.store.set_meta("keepalive:global", val)? }) is .Err(_) { st.metrics.db_write_errors += 1u64 }
         return .Ok(())
     }
     if !agy_core.is_safe_conv_id(conv_id) { return .Err("invalid conversationId") }
     let kr = ensure_ka(mut st, conv_id); kr.enabled_override = .Some(enabled)
     st.telemetry.keepalive_sessions.insert(conv_id.clone(), kr)
-    let _ = try { st.index.store.set_meta("keepalive:session:$conv_id", val)? }
+    if (try { st.index.store.set_meta("keepalive:session:$conv_id", val)? }) is .Err(_) { st.metrics.db_write_errors += 1u64 }
     .Ok(())
 }
 
@@ -178,7 +178,9 @@ pub fn DaemonState.get_or_build_outline(mut st: DaemonState, abs: str, rel: str,
     let rendered = agy_core.render_outline(rel, lines, agy_core.extract_outline_symbols(rel, txt), 2000u64)
     if !rendered.is_empty() {
         st.cache.put_outline(abs, info.modified.ns, info.len.to_i64(), rendered, ts)
-        if st.cfg.outline_db { let _ = try { st.index.store.put_outline_cache(abs, info.modified.ns, info.len.to_i64(), lines.to_i64(), rendered)? } }
+        if st.cfg.outline_db {
+            if (try { st.index.store.put_outline_cache(abs, info.modified.ns, info.len.to_i64(), lines.to_i64(), rendered)? }) is .Err(_) { st.metrics.db_write_errors += 1u64 }
+        }
     }
     rendered
 }
@@ -222,7 +224,7 @@ pub fn search_hot_chunks(chunks: [HotChunk], query: str, scope: str, session_id:
 
 pub fn DaemonState.invalidate_path_globally(mut st: DaemonState, abs_path: str) needs { std.sys.Fs } {
     st.cache.invalidate_path(abs_path)
-    let _ = try { st.index.store.invalidate_file_reads_all_sessions(abs_path)? }
+    if (try { st.index.store.invalidate_file_reads_all_sessions(abs_path)? }) is .Err(_) { st.metrics.db_write_errors += 1u64 }
 }
 
 pub fn DaemonState.gc_expired(mut st: DaemonState, ts: i64) {
@@ -231,11 +233,13 @@ pub fn DaemonState.gc_expired(mut st: DaemonState, ts: i64) {
 }
 
 pub fn DaemonState.dispatch_tool(
-    mut st: DaemonState, name: str, args_raw: str, req_cwd: str, req_sid: str,
+    mut st: DaemonState, req: ToolRequest,
 ) -> mcp.Tool.Result needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, http.Client } {
     st.metrics.reqs_total += 1u64
-    let default_cwd = if !req_cwd.is_empty() { req_cwd } else { st.default_cwd.clone() }
-    let default_sid = if !req_sid.is_empty() { req_sid } else { "default" }
+    let name = req.name
+    let args_raw = req.args_raw
+    let default_cwd = if !req.req_cwd.is_empty() { req.req_cwd } else { st.default_cwd.clone() }
+    let default_sid = if !req.req_sid.is_empty() { req.req_sid } else { "default" }
     let doc = try { std.json.Doc.parse(args_raw)? } catch { std.json.Bad { .. } => return mcp.Tool.Result.error("invalid JSON arguments") }
     let r = doc.root()
     let rc = jstr(r, "cwd"); let cwd = canonical_worktree(if !rc.is_empty() { rc } else { default_cwd })
@@ -325,13 +329,13 @@ pub fn DaemonState.dispatch_tool(
     st.index.dispatch_tool(name, args_raw, st.cfg, cwd, sid, false)
 }
 
-pub fn DaemonState.dispatch_hook(mut st: DaemonState, event: str, raw_stdin: str, env_root: str, env_parent: str, env_conv: str, env_ws: str, env_proto: str, self_bin: str) -> str needs { std.sys.Fs, std.sys.Clock } {
+pub fn DaemonState.dispatch_hook(mut st: DaemonState, req: HookRequest) -> str needs { std.sys.Fs, std.sys.Clock } {
     st.metrics.reqs_total += 1u64
-    if event == "session-start" { return handle_session_start(mut st, raw_stdin, env_parent, env_conv, env_ws, env_proto) }
-    if event == "pre-tool-use" { return handle_pre_tool_use(mut st, raw_stdin, env_root, env_parent, env_conv, env_proto, self_bin) }
-    if event == "post-tool-use" { return handle_post_tool_use(mut st, raw_stdin, env_root, env_parent, env_conv) }
-    if event == "pre-invocation" { return handle_pre_invocation(mut st, raw_stdin, env_root, env_parent, env_conv) }
-    if event == "stop" { return handle_stop(mut st, raw_stdin, env_conv) }
+    if req.event == "session-start" { return handle_session_start(mut st, req.raw_stdin, req.env) }
+    if req.event == "pre-tool-use" { return handle_pre_tool_use(mut st, req.raw_stdin, req.env) }
+    if req.event == "post-tool-use" { return handle_post_tool_use(mut st, req.raw_stdin, req.env) }
+    if req.event == "pre-invocation" { return handle_pre_invocation(mut st, req.raw_stdin, req.env) }
+    if req.event == "stop" { return handle_stop(mut st, req.raw_stdin, req.env) }
     "{}"
 }
 
@@ -357,7 +361,7 @@ pub fn DaemonState.render_stats_json(st: DaemonState) -> str {
     out.push_str("{\"reqsTotal\":${st.metrics.reqs_total},\"outlineHits\":${st.metrics.outline_hits},\"outlineMisses\":${st.metrics.outline_misses},\"outlineEntries\":${st.cache.outline_lru.len()}")
     out.push_str(",\"repoHits\":${st.metrics.repo_hits},\"repoMisses\":${st.metrics.repo_misses}")
     out.push_str(",\"keepaliveSent\":${st.metrics.keepalive_sent},\"keepaliveErrors\":${st.metrics.keepalive_errors},\"sessionRehydrates\":${st.metrics.session_rehydrates},\"slowReqs\":${st.metrics.slow_reqs}")
-    out.push_str(",\"p95Ms\":${st.metrics.cached_p95_ms},\"maxMs\":${st.metrics.max_req_ms},\"slowJobsOffloaded\":${st.metrics.slow_jobs_offloaded},\"slowJobsInFlight\":${st.metrics.slow_jobs_in_flight}")
+    out.push_str(",\"p95Ms\":${st.metrics.cached_p95_ms},\"maxMs\":${st.metrics.max_req_ms},\"slowJobsOffloaded\":${st.metrics.slow_jobs_offloaded},\"slowJobsInFlight\":${st.metrics.slow_jobs_in_flight},\"dbWriteErrors\":${st.metrics.db_write_errors}")
     out.push_str(",\"safetyStatus\":"); std.json.push_str(mut out, st.telemetry.safety_summary.status)
     out.push_str(",\"safetyPrecheckHits\":${st.telemetry.safety_summary.precheck_hits},\"safetyEscalationHits\":${st.telemetry.safety_summary.escalation_hits}}")
     out.into_str_lossy()
