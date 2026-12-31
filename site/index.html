@@ -7,7 +7,7 @@
   <meta name="description" content="Native Blood MCP daemon for coding agents: 16-core SIMD search faster than ripgrep, context compression, shared caches, and TLA+ verified state machines.">
   <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1">
   <meta name="theme-color" content="#090a0d" media="(prefers-color-scheme: dark)">
-  <meta name="theme-color" content="#f6f4ef" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#090a0d" media="(prefers-color-scheme: light)">
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <link rel="canonical" href="https://dyxushuai.github.io/agy-blood/">
   <link rel="alternate" type="text/plain" title="LLMs Context Index" href="llms.txt">
@@ -179,13 +179,8 @@
       --obsidian-elev: #111318;
       --obsidian-elev-2: #171a22;
       --obsidian-line: #212530;
-      --porcelain: #f6f4ef;
-      --porcelain-elev: #ede9e0;
-      --porcelain-line: #d8d2c6;
       --ink-light: #f4f2ed;
       --muted-light: #9ca4b2;
-      --ink-dark: #111318;
-      --muted-dark: #4a515d;
       --crimson: #e11d2a;
       --crimson-hover: #c41622;
       --crimson-soft: rgba(225, 29, 42, 0.14);
@@ -276,13 +271,13 @@
       right: 0;
       z-index: 40;
       min-height: 64px;
-      border-bottom: 1px solid transparent;
-      background: transparent;
-      transition: background-color 220ms var(--ease), border-color 220ms var(--ease);
+      border-bottom: 1px solid rgba(33, 37, 48, 0);
+      background: rgba(9, 10, 13, 0);
+      transition: background-color 280ms var(--ease), border-color 280ms var(--ease);
     }
 
     .site-header.scrolled {
-      background: rgba(9, 10, 13, 0.88);
+      background: rgba(9, 10, 13, 0.86);
       backdrop-filter: blur(12px);
       -webkit-backdrop-filter: blur(12px);
       border-bottom-color: var(--obsidian-line);
@@ -718,10 +713,12 @@
       color: var(--muted-light);
     }
 
-    /* Gallery Porcelain Editorial Band */
-    .porcelain-band {
-      background: var(--porcelain);
-      color: var(--ink-dark);
+    /* Feathered Obsidian-Slate Editorial Band */
+    .editorial-band {
+      background:
+        radial-gradient(ellipse 70% 35% at 50% 0%, rgba(225, 29, 42, 0.06), rgba(16, 19, 27, 0) 70%),
+        linear-gradient(180deg, var(--obsidian) 0%, #10131b 10%, #10131b 90%, var(--obsidian) 100%);
+      color: var(--ink-light);
       padding: 96px 0;
       scroll-margin-top: 64px;
     }
@@ -738,23 +735,23 @@
       top: 96px;
     }
 
-    .porcelain-band h2 {
+    .editorial-band h2 {
       margin: 0 0 18px;
       font-size: var(--text-h2);
       font-weight: 700;
       line-height: 1.08;
       letter-spacing: -0.03em;
-      color: var(--ink-dark);
+      color: var(--ink-light);
     }
 
-    .porcelain-band .editorial-lead p {
-      color: var(--muted-dark);
+    .editorial-band .editorial-lead p {
+      color: var(--muted-light);
       max-width: 36ch;
       margin: 0;
     }
 
     .pillar-list {
-      border-top: 1px solid var(--porcelain-line);
+      border-top: 1px solid var(--obsidian-line);
     }
 
     .pillar-item {
@@ -762,13 +759,13 @@
       grid-template-columns: 32px 1fr;
       gap: 18px;
       padding: 28px 0;
-      border-bottom: 1px solid var(--porcelain-line);
+      border-bottom: 1px solid var(--obsidian-line);
     }
 
     .pillar-icon {
       width: 24px;
       height: 24px;
-      color: var(--crimson);
+      color: #f03e4b;
       margin-top: 2px;
     }
 
@@ -777,20 +774,21 @@
       font-size: var(--text-body);
       font-weight: 700;
       letter-spacing: -0.015em;
-      color: var(--ink-dark);
+      color: var(--ink-light);
     }
 
     .pillar-item p {
       margin: 0;
       font-size: var(--text-body);
-      color: var(--muted-dark);
+      color: var(--muted-light);
       max-width: 58ch;
     }
 
-    .porcelain-band p code {
+    .editorial-band p code {
       font-size: var(--text-sm);
-      background: var(--porcelain-elev);
-      color: var(--ink-dark);
+      background: var(--obsidian-elev-2);
+      color: var(--ink-light);
+      border: 1px solid rgba(255, 255, 255, 0.08);
       padding: 1px 5px;
       border-radius: 4px;
     }
@@ -800,8 +798,17 @@
       background: var(--obsidian);
       color: var(--ink-light);
       padding: 84px 0;
-      border-top: 1px solid var(--obsidian-line);
+      border-top: 1px solid rgba(255, 255, 255, 0.06);
       scroll-margin-top: 64px;
+    }
+
+    #context {
+      border-top: 0;
+    }
+
+    #install {
+      background: linear-gradient(180deg, var(--obsidian) 0%, #0d1017 12%, #0d1017 88%, var(--obsidian) 100%);
+      border-top: 0;
     }
 
     .dark-section h2 {
@@ -1115,7 +1122,7 @@
         gap: 8px;
       }
 
-      .porcelain-band,
+      .editorial-band,
       .dark-section { padding: 60px 0; }
 
       .stage-section { padding-bottom: 56px; }
@@ -1332,7 +1339,7 @@
       </section>
     </div>
 
-    <section id="architecture" class="porcelain-band" aria-labelledby="pillars-heading">
+    <section id="architecture" class="editorial-band" aria-labelledby="pillars-heading">
       <div class="container">
         <div class="editorial-split">
           <div class="editorial-lead">
