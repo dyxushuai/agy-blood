@@ -526,3 +526,29 @@ test "try_prepare_slow_tool canonicalizes symlink cwd and runs apply_edits.verif
         assert read_text_opt(target_file) is .Some("after\n")
     }
 }
+
+test "parallel batch_search skips binary NUL files and files over 8 MiB" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let td = std.r#test.TempDir.with_prefix("agy-search-mem-guard")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = std.sys.Fs.resolve(td.path())?
+        std.sys.write_text(std.path.join(root, "ok.txt"), "hello NEEDLE_MEM_GUARD world\n")?
+        let bin_buf = std.bytes.Bytes.new()
+        bin_buf.push_byte(0u8)
+        bin_buf.push_str("NEEDLE_MEM_GUARD\n")
+        std.sys.Fs.write(std.path.join(root, "bin.dat"), std.bytes.Bytes.into_vec(move bin_buf))?
+        let huge_buf = std.bytes.Bytes.with_capacity(8400032u64)
+        let pad1k = std.bytes.Bytes.with_capacity(1000u64)
+        for _ in 0..1000 { pad1k.push_byte('a') }
+        let pv = pad1k.view_of()
+        for _ in 0..8400 { huge_buf.push_bytes(pv) }
+        huge_buf.push_str("NEEDLE_MEM_GUARD\n")
+        std.sys.Fs.write(std.path.join(root, "huge.txt"), std.bytes.Bytes.into_vec(move huge_buf))?
+        let ws = Workspace.open(root)?
+        let q = SearchQuery { qtype: "text", pattern: "NEEDLE_MEM_GUARD" }
+        let out = run_batch_search_parallel(ws, [q], 4096u64, false, Map.new(), 1i64).text
+        assert out.contains("ok.txt")
+        assert !out.contains("bin.dat")
+        assert !out.contains("huge.txt")
+    }
+}

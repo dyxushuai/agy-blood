@@ -106,10 +106,14 @@ priv fn scan_shard_entries(files: [(str, str)], lo: u64, hi: u64, q: SearchQuery
         if wi > 0u64 && (i - lo) % 8u64 == 0u64 && prefix_done.load(std.sync.Ordering.Acquire) != 0u64 { break }
         let (abs, rel) = files[i]
         i += 1u64
+        let .Ok(info) = (try { std.sys.Fs.stat(abs)? }) else { continue }
+        if info.kind != std.sys.FileKind.File || info.len == 0u64 || info.len > MAX_SEARCH_FILE_BYTES { continue }
         scratch_buf.clear()
         if (try { std.sys.Fs.read_into(abs, mut scratch_buf)? }) is .Err(_) { continue }
         let raw = scratch_buf.view_of()
         if raw.len == 0u64 { continue }
+        let probe_len = if raw.len < 8192u64 { raw.len } else { 8192u64 }
+        if std.bytes.count_byte(raw[0..probe_len], 0u8) > 0u64 { continue }
         if is_lit_cs {
             if nview.len == 0u64 || raw.len < nview.len { continue }
             let starts = raw.len - nview.len + 1u64

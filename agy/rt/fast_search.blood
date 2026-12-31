@@ -5,6 +5,7 @@ pub const MAX_SEARCH_FILES: u64 = 10000u64
 pub const MAX_TRACKED_DIRS: u64 = 2048u64
 pub const FILE_TEXT_CACHE_CAP: u64 = 256u64
 pub const WALK_CACHE_CAP: u64 = 32u64
+pub const MAX_SEARCH_FILE_BYTES: u64 = 8388608u64
 priv const MAX_SLICE_FILE_BYTES: u64 = 2097152u64
 priv const MAX_CACHED_FILE_BYTES: u64 = 262144u64
 
@@ -260,7 +261,7 @@ pub fn run_fuzzy(files: Vec<(str, str)>, pattern: str, max_results: u64) -> str 
 priv fn ensure_file_cached(abs: str, mut file_cache: Map<str, CachedFileText>, mut checked_in_batch: Set<str>, ts: i64) -> Option<str> needs { std.sys.Fs } {
     if checked_in_batch.contains(abs) && file_cache.get_view(abs) is .Some(_) { return .None }
     let _ = checked_in_batch.insert(abs.clone())
-    if (try { std.sys.Fs.stat(abs)? }) is .Ok(info) && info.kind == std.sys.FileKind.File {
+    if (try { std.sys.Fs.stat(abs)? }) is .Ok(info) && info.kind == std.sys.FileKind.File && info.len <= MAX_SEARCH_FILE_BYTES {
         if file_cache.get_view(abs) is .Some(c) && c.mtime_ns == info.modified.ns && c.file_size == info.len.to_i64() {
             return .None
         }

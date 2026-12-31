@@ -162,9 +162,9 @@ priv fn do_daemon_start(home: str, cfg: agy_core.Config, json_mode: bool) -> u8 
     let cmd = std.sys.command("sh")
     std.sys.arg(mut cmd, "-c")
     if !cfg.daemon_token.is_empty() {
-        std.sys.arg(mut cmd, "if command -v setsid >/dev/null 2>&1; then AGY_BLOOD_DAEMON_TOKEN=\"$5\" setsid \"$1\" daemon serve --host \"$2\" --port \"$3\" >>\"$4\" 2>&1 </dev/null & else AGY_BLOOD_DAEMON_TOKEN=\"$5\" nohup \"$1\" daemon serve --host \"$2\" --port \"$3\" >>\"$4\" 2>&1 </dev/null & fi")
+        std.sys.arg(mut cmd, "if command -v setsid >/dev/null 2>&1; then MALLOC_ARENA_MAX=\"$${MALLOC_ARENA_MAX:-2}\" MALLOC_MMAP_THRESHOLD_=\"$${MALLOC_MMAP_THRESHOLD_:-131072}\" MALLOC_TRIM_THRESHOLD_=\"$${MALLOC_TRIM_THRESHOLD_:-131072}\" AGY_BLOOD_DAEMON_TOKEN=\"$5\" setsid \"$1\" daemon serve --host \"$2\" --port \"$3\" >>\"$4\" 2>&1 </dev/null & else MALLOC_ARENA_MAX=\"$${MALLOC_ARENA_MAX:-2}\" MALLOC_MMAP_THRESHOLD_=\"$${MALLOC_MMAP_THRESHOLD_:-131072}\" MALLOC_TRIM_THRESHOLD_=\"$${MALLOC_TRIM_THRESHOLD_:-131072}\" AGY_BLOOD_DAEMON_TOKEN=\"$5\" nohup \"$1\" daemon serve --host \"$2\" --port \"$3\" >>\"$4\" 2>&1 </dev/null & fi")
     } else {
-        std.sys.arg(mut cmd, "if command -v setsid >/dev/null 2>&1; then setsid \"$1\" daemon serve --host \"$2\" --port \"$3\" >>\"$4\" 2>&1 </dev/null & else nohup \"$1\" daemon serve --host \"$2\" --port \"$3\" >>\"$4\" 2>&1 </dev/null & fi")
+        std.sys.arg(mut cmd, "if command -v setsid >/dev/null 2>&1; then MALLOC_ARENA_MAX=\"$${MALLOC_ARENA_MAX:-2}\" MALLOC_MMAP_THRESHOLD_=\"$${MALLOC_MMAP_THRESHOLD_:-131072}\" MALLOC_TRIM_THRESHOLD_=\"$${MALLOC_TRIM_THRESHOLD_:-131072}\" setsid \"$1\" daemon serve --host \"$2\" --port \"$3\" >>\"$4\" 2>&1 </dev/null & else MALLOC_ARENA_MAX=\"$${MALLOC_ARENA_MAX:-2}\" MALLOC_MMAP_THRESHOLD_=\"$${MALLOC_MMAP_THRESHOLD_:-131072}\" MALLOC_TRIM_THRESHOLD_=\"$${MALLOC_TRIM_THRESHOLD_:-131072}\" nohup \"$1\" daemon serve --host \"$2\" --port \"$3\" >>\"$4\" 2>&1 </dev/null & fi")
     }
     std.sys.arg(mut cmd, "_"); std.sys.arg(mut cmd, self_bin); std.sys.arg(mut cmd, cfg.daemon_host)
     std.sys.arg(mut cmd, std.text.show(cfg.daemon_port)); std.sys.arg(mut cmd, log_path)
