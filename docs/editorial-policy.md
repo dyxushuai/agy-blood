@@ -18,10 +18,13 @@ This document defines the surface-tiered editorial contract, deterministic CI ga
 | Rule ID | Scope | Blocks when |
 | --- | --- | --- |
 | `CMD-01` | `README.md` | An `install.sh` command fails `--dry-run` or contradicts its follow-up `.../agy-blood` binary path |
-| `PLACE-01` | `site/index.html` (incl. `BENCH_DATA` notes), `README.md` | A commit hash (`commit <hex>`) appears outside `## Methodology` or URLs |
-| `PLACE-02` | `site/index.html` (1+), `README.md` (3+) | Prose mixes benchmark-condition categories (CPU, governor, sampling, warmup, threads, build flags outside `<code>`) |
-| `META-01` | `site/index.html` | Landing page or `BENCH_DATA` note contains `nproc=`, `load avg`, `EXIT=`, `wal_autocheckpoint`, `everystate`, `wave`, `clamped`, `mutants`, or `non-test` |
+| `PLACE-01` | `site/index.html`, `site/site.js`, `llms.txt`, `README.md` | A commit hash (`commit <hex>`) appears outside `## Methodology` or URLs |
+| `PLACE-02` | `site/index.html`, `site/site.js` (1+), `llms.txt`, `README.md` (3+) | Prose mixes benchmark-condition categories (CPU, governor, sampling, warmup, threads, build flags outside `<code>`) |
+| `META-01` | `site/index.html`, `site/site.js` | Landing page or `site.js` contains `nproc=`, `load avg`, `EXIT=`, `wal_autocheckpoint`, `everystate`, `wave`, `clamped`, `mutants`, or `non-test` |
+| `SLOP-01` | `site/index.html`, `site/site.js`, `llms.txt`, `README.md` | Prose outside code spans/blocks contains banned AI-slop filler terms |
 | `INV-01` | `README.md` | A single line mixes 2+ repository inventory counts outside `## Methodology` |
+
+`scripts/build_llms_txt.py --check` also enforces static site hygiene: exact `1` `<h1>`, `<title>`/`description` bounds, `favicon.svg`, `site/.nojekyll`, `1280x640` `og-image.png`, external `site/site.js` with zero executable inline `<script>`, zero `transition: all`, `<noscript>` fallback, `site/404.html` (`noindex, nofollow`, zero JSON-LD, excluded from `sitemap.xml`), and 1:1 FAQ parity across `docs/faq.md`, visible HTML FAQ, and `FAQPage` JSON-LD.
 
 Exempt a legitimate sentence with a reasoned comment on the line immediately above it:
 

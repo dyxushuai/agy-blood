@@ -7,7 +7,7 @@
 
 `agy-blood` is a self-contained native [Blood](https://github.com/anomalyco/blood) (`0.0.28`) MCP server, lifecycle-hook runtime, and audit CLI for Google Antigravity, Claude Code, Codex CLI, and Pi. It compiles to one `9.7 MiB` multicall binary with zero Node.js runtime dependency, zero custom C FFI, and `caps: []` in `agy.core`.
 
-All runtime state, configuration, and backups stay self-contained under `~/.agy-blood/` (`context.db`, `config.json`, and `backups/`). `agy-blood` `0.4.6` runs as a pure C/S single-process daemon exposing Streamable HTTP MCP endpoints (`/mcp/fast` and `/mcp/context`), `GET /health`, internal JSON-RPC 2.0 `POST /rpc`, `5` lifecycle hooks, `cli-filter`, opt-in KV-cache TTL keepalive, Antigravity `1.6.4` cache and safety audits, and staged plugin installation (`install` auto-discovers `plugin-assets/` next to the binary or repo root).
+All runtime state, configuration, and backups stay self-contained under `~/.agy-blood/` (`context.db`, `config.json`, and `backups/`). `agy-blood` `0.4.6` runs as a pure C/S single-process daemon on Blood's `http.BoundServer` reactor exposing dual-era Streamable HTTP MCP endpoints (`/mcp`, `/mcp/unified`, `/mcp/fast`, and `/mcp/context` supporting `2025-*` sessions with `GET` SSE and `2026-07-28` stateless `POST`, SEP-2663 `mcp.tasks`, and live `POST` SSE progress), `GET /health`, internal JSON-RPC 2.0 `POST /rpc`, `5` lifecycle hooks, `cli-filter`, opt-in KV-cache TTL keepalive, Antigravity `1.6.4` cache and safety audits, and staged plugin installation (`install` auto-discovers `plugin-assets/` next to the binary or repo root).
 
 ```mermaid
 flowchart LR
@@ -24,8 +24,8 @@ Keep search, indexed context, and lifecycle hooks separated behind clear capabil
 
 | Surface | Entry point | Scope | Purpose |
 | --- | --- | --- | --- |
-| `agy-blood_fast` | `http://127.0.0.1:47891/mcp/fast` | `4` Streamable HTTP MCP tools | `batch_search`, `read_slices`, atomic `apply_edits`, and concurrent `run_checks` (`<= 8.8 KB` inline cap). |
-| `agy-blood_context` | `http://127.0.0.1:47891/mcp/context` | `8` Streamable HTTP MCP tools | `ctx_execute`, `ctx_batch`, `ctx_index`, `ctx_search` (FTS5 + BM25 + CJK RRF), `ctx_resume`, `ctx_stats`, `ctx_doctor`, `ctx_purge`. |
+| `agy-blood_fast` | `http://127.0.0.1:47891/mcp/fast` | `4` Streamable HTTP MCP tools | `batch_search`, `read_slices`, atomic `apply_edits`, and concurrent `run_checks` (`<= 8.8 KB` inline cap). Also mounted at `/mcp` and `/mcp/unified`. |
+| `agy-blood_context` | `http://127.0.0.1:47891/mcp/context` | `8` Streamable HTTP MCP tools | `ctx_execute`, `ctx_batch`, `ctx_index`, `ctx_search` (FTS5 + BM25 + CJK RRF), `ctx_resume`, `ctx_stats`, `ctx_doctor`, `ctx_purge`. Supports `2025-*` sessions, `2026-07-28` stateless `POST`, SEP-2663 tasks, and live SSE progress. |
 | Daemon, Hooks, and CLI | `agy-blood daemon\|keepalive\|hook\|audit\|install` | `5` hooks + control plane | `SessionStart`, `PreToolUse`, `PostToolUse`, `PreInvocation`, `Stop` (via `POST /rpc`), `cli-filter`, opt-in `keepalive`, `audit cache`, `audit safety`, and staged `install`/`doctor`/`uninstall`. |
 
 ## Quickstart

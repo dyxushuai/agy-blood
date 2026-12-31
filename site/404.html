@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>404: Page not found | agy-blood</title>
+  <meta name="description" content="The requested agy-blood documentation page could not be found.">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#090a0d" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f6f4ef" media="(prefers-color-scheme: light)">
+  <link rel="icon" type="image/svg+xml" href="/agy-blood/favicon.svg">
+  <style>
+    :root {
+      --obsidian: #090a0d;
+      --obsidian-elev: #111318;
+      --obsidian-line: #212530;
+      --ink-light: #f4f2ed;
+      --muted-light: #9ca4b2;
+      --crimson: #e11d2a;
+      --crimson-hover: #c41622;
+      --control-border: #636c80;
+      --font-sans: "Space Grotesk", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+      --ease: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      color-scheme: dark;
+      overflow-x: clip;
+      background: var(--obsidian);
+      color: var(--ink-light);
+      font-family: var(--font-sans);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: 32px 24px;
+      background:
+        radial-gradient(ellipse 60% 42% at 50% 24%, rgba(225, 29, 42, 0.14), rgba(9, 10, 13, 0) 70%),
+        var(--obsidian);
+      overflow-x: clip;
+    }
+
+    .card {
+      width: 100%;
+      max-width: 560px;
+      background: var(--obsidian-elev);
+      border: 1px solid var(--obsidian-line);
+      border-radius: 12px;
+      padding: 40px 36px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
+    }
+
+    .brand {
+      display: inline-block;
+      margin-bottom: 24px;
+      font-size: 1.15rem;
+      font-weight: 700;
+      letter-spacing: -0.04em;
+      color: var(--ink-light);
+      text-decoration: none;
+    }
+
+    .dot {
+      color: var(--crimson);
+    }
+
+    .code-tag {
+      margin: 0 0 10px;
+      font-family: var(--font-mono);
+      font-size: 0.875rem;
+      color: #ff6670;
+    }
+
+    h1 {
+      margin: 0 0 14px;
+      font-size: clamp(1.9rem, 4vw, 2.5rem);
+      font-weight: 700;
+      line-height: 1.12;
+      letter-spacing: -0.035em;
+      color: var(--ink-light);
+    }
+
+    p {
+      margin: 0 0 28px;
+      font-size: 1rem;
+      line-height: 1.6;
+      color: var(--muted-light);
+    }
+
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 28px;
+    }
+
+    .btn-primary,
+    .btn-secondary {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 42px;
+      padding: 9px 18px;
+      border-radius: 6px;
+      font-size: 0.875rem;
+      font-weight: 600;
+      text-decoration: none;
+      transition: background-color 180ms var(--ease), border-color 180ms var(--ease);
+    }
+
+    .btn-primary {
+      background: var(--crimson);
+      color: #ffffff;
+      border: 1px solid transparent;
+    }
+
+    .btn-secondary {
+      background: transparent;
+      color: var(--ink-light);
+      border: 1px solid var(--control-border);
+    }
+
+    @media (hover: hover) {
+      .btn-primary:hover {
+        background: var(--crimson-hover);
+      }
+
+      .btn-secondary:hover {
+        border-color: var(--ink-light);
+      }
+    }
+
+    .btn-primary:focus-visible,
+    .btn-secondary:focus-visible,
+    .brand:focus-visible,
+    .links a:focus-visible {
+      outline: 2px solid #ffffff;
+      outline-offset: 2px;
+    }
+
+    .links {
+      padding-top: 20px;
+      border-top: 1px solid var(--obsidian-line);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 20px;
+      font-size: 0.875rem;
+    }
+
+    .links a {
+      color: var(--muted-light);
+      text-decoration: underline;
+      text-decoration-color: var(--control-border);
+      text-underline-offset: 3px;
+      transition: color 180ms var(--ease);
+    }
+
+    @media (hover: hover) {
+      .links a:hover {
+        color: var(--ink-light);
+      }
+    }
+
+    @media (max-width: 480px) {
+      .card {
+        padding: 28px 22px;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .btn-primary,
+      .btn-secondary,
+      .links a {
+        transition: none;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <a class="brand" href="/agy-blood/">agy-blood<span class="dot">.</span></a>
+    <p class="code-tag">HTTP 404</p>
+    <h1>404: Page not found</h1>
+    <p>This path does not exist on the agy-blood documentation site. Return to the landing page or open the machine-readable documentation indexes below.</p>
+    <div class="actions">
+      <a class="btn-primary" href="/agy-blood/">Back to home</a>
+      <a class="btn-secondary" href="https://github.com/dyxushuai/agy-blood">View on GitHub</a>
+    </div>
+    <nav class="links" aria-label="Recovery links">
+      <a href="/agy-blood/llms.txt">llms.txt</a>
+      <a href="/agy-blood/llms-full.txt">llms-full.txt</a>
+      <a href="https://github.com/dyxushuai/agy-blood/blob/main/docs/cli-and-mcp.md">CLI and MCP reference</a>
+      <a href="https://github.com/dyxushuai/agy-blood/blob/main/docs/faq.md">FAQ</a>
+    </nav>
+  </main>
+</body>
+</html>

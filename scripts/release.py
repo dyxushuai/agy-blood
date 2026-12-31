@@ -38,11 +38,13 @@ VERSION_RULES: tuple[tuple[str, str, str], ...] = (
         r'("releaseNotes": "https://github\.com/dyxushuai/agy-blood/releases/tag/v)[^"]+(")',
         r"\g<1>{ver}\g<2>",
     ),
+    ("site/index.html", r"(<span>v)[^ ]+( \(Blood)", r"\g<1>{ver}\g<2>"),
 )
 
 DATE_RULES: tuple[tuple[str, str, str], ...] = (
     ("CITATION.cff", r"(^date-released: )\d{4}-\d{2}-\d{2}", r"\g<1>{date}"),
     ("codemeta.json", r'("dateModified": ")\d{4}-\d{2}-\d{2}(")', r"\g<1>{date}\g<2>"),
+    ("site/index.html", r'("dateModified": ")\d{4}-\d{2}-\d{2}(")', r"\g<1>{date}\g<2>"),
     ("site/sitemap.xml", r"(<lastmod>)\d{4}-\d{2}-\d{2}(</lastmod>)", r"\g<1>{date}\g<2>"),
 )
 
@@ -56,6 +58,7 @@ BLOOD_DOC_FILES: tuple[str, ...] = (
     "docs/faq.md",
     "llms.txt",
     "site/index.html",
+    "site/site.js",
 )
 
 COUNT_WORDS: dict[int, str] = {

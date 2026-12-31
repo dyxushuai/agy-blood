@@ -42,6 +42,32 @@ LANDING_FORBIDDEN: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("non_test", re.compile(r"\bnon-test\b", re.I)),
 )
 
+SLOP_TERMS = (
+    "seamless",
+    "elevate",
+    "reimagined",
+    "delve",
+    "showcase",
+    "landscape",
+    "vibrant",
+    "boasts",
+    "serves as",
+    "stands as",
+    "not just",
+    "crucial",
+    "additionally",
+    "foster",
+    "pivotal",
+    "underscore",
+    "testament",
+    "utilize",
+    "leverage",
+)
+SLOP_RE = re.compile(
+    r"\b(" + "|".join(re.escape(w) for w in SLOP_TERMS) + r")\b",
+    re.I,
+)
+
 ALLOW_RE = re.compile(r"<!--\s*content-allow\s+([A-Z0-9-]+)\s*:\s*[^-]+-->")
 URL_RE = re.compile(r"https?://[^\s)>\]]+")
 CODE_SPAN_RE = re.compile(r"`[^`\n]+`")
@@ -63,8 +89,29 @@ def _expand_home(raw: str, fake_home: str) -> str:
     return cleaned
 
 
-def check_landing_html(raw_html: str, rel_path: str) -> list[str]:
+def _check_prose_rules(scan_prose: str, scan_all: str, rel_path: str) -> list[str]:
     errors: list[str] = []
+    cm = COMMIT_HASH_RE.search(scan_prose)
+    if cm:
+        errors.append(f"[PLACE-01] {rel_path}: contains commit hash ('{cm.group(0)}')")
+
+    for label, pat in CONDITION_CATEGORIES:
+        m = pat.search(scan_prose)
+        if m:
+            errors.append(f"[PLACE-02] {rel_path}: contains benchmark condition ({label}: '{m.group(0)}')")
+
+    for label, pat in LANDING_FORBIDDEN:
+        m = pat.search(scan_all)
+        if m:
+            errors.append(f"[META-01] {rel_path}: contains internal/audit phrase ({label}: '{m.group(0)}')")
+
+    sm = SLOP_RE.search(scan_prose)
+    if sm:
+        errors.append(f"[SLOP-01] {rel_path}: contains banned AI-slop term ('{sm.group(0)}')")
+    return errors
+
+
+def check_landing_html(raw_html: str, rel_path: str) -> list[str]:
     no_style = re.sub(r"<style\b[^>]*>.*?</style>", "", raw_html, flags=re.S | re.I)
     body_only = re.sub(r"<script\b[^>]*>.*?</script>", "", no_style, flags=re.S | re.I)
     prose_only = re.sub(r"<pre\b[^>]*>.*?</pre>", " ", body_only, flags=re.S | re.I)
@@ -76,21 +123,45 @@ def check_landing_html(raw_html: str, rel_path: str) -> list[str]:
     )
     scan_prose = f"{prose_only} {script_notes}".strip()
     scan_all = f"{visible_text} {script_notes}".strip()
+    return _check_prose_rules(scan_prose, scan_all, rel_path)
 
-    cm = COMMIT_HASH_RE.search(scan_prose)
-    if cm:
-        errors.append(f"[PLACE-01] {rel_path}: landing page contains commit hash ('{cm.group(0)}')")
 
-    for label, pat in CONDITION_CATEGORIES:
-        m = pat.search(scan_prose)
-        if m:
-            errors.append(f"[PLACE-02] {rel_path}: landing page contains benchmark condition ({label}: '{m.group(0)}')")
+def check_site_js(raw_js: str, rel_path: str) -> list[str]:
+    fragments: list[str] = []
+    for key in ("note", "delta", "sub"):
+        for m in re.finditer(rf'\b{key}\s*:\s*"([^"]*)"', raw_js):
+            fragments.append(m.group(1))
+    arch_block = re.search(r"var\s+ARCH_INFO\s*=\s*\{(.*?)\};", raw_js, flags=re.S)
+    if arch_block:
+        fragments.extend(re.findall(r'"([^"]*)"', arch_block.group(1)))
+    text = " ".join(fragments)
+    return _check_prose_rules(text, text, rel_path)
 
-    for label, pat in LANDING_FORBIDDEN:
-        m = pat.search(scan_all)
-        if m:
-            errors.append(f"[META-01] {rel_path}: landing page contains internal/audit phrase ({label}: '{m.group(0)}')")
 
+def check_llms_prose(markdown: str, rel_path: str) -> list[str]:
+    errors: list[str] = []
+    in_fence = False
+    for raw in markdown.splitlines():
+        if raw.lstrip().startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        trimmed = raw.strip()
+        if not trimmed or trimmed.startswith("<!--"):
+            continue
+        prose_no_urls = URL_RE.sub(" ", trimmed)
+        prose = CODE_SPAN_RE.sub(" ", prose_no_urls)
+
+        cm = COMMIT_HASH_RE.search(prose_no_urls)
+        if cm:
+            errors.append(f"[PLACE-01] {rel_path}: contains commit hash ('{cm.group(0)}')")
+        cond_hits = [k for k, pat in CONDITION_CATEGORIES if pat.search(prose)]
+        if len(cond_hits) >= 3:
+            errors.append(f"[PLACE-02] {rel_path}: mixes {len(cond_hits)} test conditions ({', '.join(cond_hits)})")
+        sm = SLOP_RE.search(prose)
+        if sm:
+            errors.append(f"[SLOP-01] {rel_path}: contains banned AI-slop term ('{sm.group(0)}')")
     return errors
 
 
@@ -130,6 +201,10 @@ def check_readme_prose(markdown: str, rel_path: str) -> list[str]:
         inv_hits = [k for k, pat in INVENTORY_CATEGORIES if pat.search(trimmed)]
         if len(inv_hits) >= 2 and not _has_allow(prev_line, "INV-01"):
             errors.append(f"[INV-01] {rel_path}: mixes {len(inv_hits)} inventory counts ({', '.join(inv_hits)})")
+
+        sm = SLOP_RE.search(prose)
+        if sm and not _has_allow(prev_line, "SLOP-01"):
+            errors.append(f"[SLOP-01] {rel_path}: contains banned AI-slop term ('{sm.group(0)}')")
 
         prev_line = raw
     return errors
@@ -201,6 +276,14 @@ def verify_content_contracts(root: Path) -> list[str]:
     idx = root / "site" / "index.html"
     if idx.is_file():
         errors.extend(check_landing_html(idx.read_text(encoding="utf-8"), "site/index.html"))
+
+    site_js = root / "site" / "site.js"
+    if site_js.is_file():
+        errors.extend(check_site_js(site_js.read_text(encoding="utf-8"), "site/site.js"))
+
+    llms = root / "llms.txt"
+    if llms.is_file():
+        errors.extend(check_llms_prose(llms.read_text(encoding="utf-8"), "llms.txt"))
 
     install_script = root / "scripts" / "install.sh"
     readme = root / "README.md"

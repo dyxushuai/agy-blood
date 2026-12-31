@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="agy-blood">
+  <rect width="32" height="32" rx="7" fill="#090a0d"/>
+  <path d="M12.2 22.8L16.3 9.2h3.1l4.1 13.6h-3.1l-.8-2.9h-3.5l-.8 2.9h-3.1zm4.6-5.4h2.1l-1.05-3.8-1.05 3.8z" fill="#f4f2ed" transform="translate(-3.8 0)"/>
+  <circle cx="24" cy="21" r="2.6" fill="#e11d2a"/>
+</svg>
