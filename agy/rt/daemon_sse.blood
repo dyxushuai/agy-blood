@@ -24,6 +24,7 @@ pub fn rehydrate_protocol_version(req: http.Request) -> str {
 
 pub fn try_rehydrate_legacy_session(mut st: DaemonState, surface: McpSurface, incoming_sid: str, proto_ver: str) -> bool needs { std.sys.Clock } {
     let init_headers: Vec<mcp.http.Header> = [
+        mcp.http.Header { name: "Host", value: "127.0.0.1" },
         mcp.http.Header { name: "Content-Type", value: "application/json" },
         mcp.http.Header { name: "Accept", value: "application/json, text/event-stream" },
     ]
@@ -35,6 +36,7 @@ pub fn try_rehydrate_legacy_session(mut st: DaemonState, surface: McpSurface, in
     }
     if !init_ok { return false }
     let notif_headers: Vec<mcp.http.Header> = [
+        mcp.http.Header { name: "Host", value: "127.0.0.1" },
         mcp.http.Header { name: "Content-Type", value: "application/json" },
         mcp.http.Header { name: "Accept", value: "application/json, text/event-stream" },
         mcp.http.Header { name: "Mcp-Session-Id", value: incoming_sid.clone() },

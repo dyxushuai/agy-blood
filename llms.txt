@@ -1,6 +1,6 @@
 # agy-blood
 
-> Self-contained native Blood (`0.0.28`) C/S MCP daemon, lifecycle-hook runtime, and audit CLI for Google Antigravity, Claude Code, Codex CLI, and Pi. Compiles to one multicall binary running an `http.BoundServer` C10K reactor with `12` dual-era Streamable HTTP MCP tools (`/mcp`, `/mcp/unified`, `/mcp/fast`, and `/mcp/context`, supporting `2025-*` sessions + `GET` SSE and `2026-07-28` stateless `POST` with SEP-2663 tasks and live `POST` SSE progress), `5` lifecycle hooks over JSON-RPC `/rpc` plus `cli-filter`, shared LRU and `hot_chunks` caches, opt-in KV-cache TTL keepalive, SQLite WAL storage (schema `blood-2`) with FTS5 and CJK substring search, zero Node.js runtime dependency, and zero custom C FFI.
+> Self-contained native Blood (`0.0.29`) C/S MCP daemon, lifecycle-hook runtime, and audit CLI for Google Antigravity, Claude Code, Codex CLI, and Pi. Compiles to one multicall binary running an `http.BoundServer` C10K reactor with `12` dual-era Streamable HTTP MCP tools (`/mcp`, `/mcp/unified`, `/mcp/fast`, and `/mcp/context`, supporting `2025-*` sessions + `GET` SSE and `2026-07-28` stateless `POST` with SEP-2663 tasks and live `POST` SSE progress), `5` lifecycle hooks over JSON-RPC `/rpc` plus `cli-filter`, shared LRU and `hot_chunks` caches, opt-in KV-cache TTL keepalive, SQLite WAL storage (schema `blood-2`) with FTS5 and CJK substring search, zero Node.js runtime dependency, and zero custom C FFI.
 
 Base URL: https://raw.githubusercontent.com/dyxushuai/agy-blood/main/
 

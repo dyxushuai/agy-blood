@@ -4,7 +4,7 @@ These concise answers explain what `agy-blood` provides, where it keeps state, a
 
 ## What makes agy-blood different from stdio MCP plugins?
 
-One persistent single-writer Blood (`0.0.28`) daemon powered by `http.BoundServer` serves every concurrent agent session over dual-era Streamable HTTP MCP (`/mcp`, `/mcp/unified`, `/mcp/fast`, and `/mcp/context`, supporting `2025-*` sessions with `GET` SSE and `2026-07-28` stateless `POST` with SEP-2663 tasks and live `POST` SSE progress), plus `5` lifecycle hooks over `POST /rpc` and `cli-filter`. It shares `walk_lru`, `outline_lru`, `hot_chunks`, and SQLite WAL (schema `blood-2`) across dozens of sessions with automatic rehydration after restarts.
+One persistent single-writer Blood (`0.0.29`) daemon powered by `http.BoundServer` serves every concurrent agent session over dual-era Streamable HTTP MCP (`/mcp`, `/mcp/unified`, `/mcp/fast`, and `/mcp/context`, supporting `2025-*` sessions with `GET` SSE and `2026-07-28` stateless `POST` with SEP-2663 tasks and live `POST` SSE progress), plus `5` lifecycle hooks over `POST /rpc` and `cli-filter`. It shares `walk_lru`, `outline_lru`, `hot_chunks`, and SQLite WAL (schema `blood-2`) across dozens of sessions with automatic rehydration after restarts.
 
 ## How can batch_search over HTTP MCP be faster than ripgrep?
 
