@@ -2,8 +2,8 @@ cff-version: 1.2.0
 message: "If you use agy-blood in research or engineering workflows, please cite it using this metadata."
 title: "agy-blood: Self-contained native Blood MCP and lifecycle-hook plugin for coding agents"
 type: software
-version: 0.4.5
-date-released: 2026-12-30
+version: 0.4.6
+date-released: 2026-12-31
 license: MIT
 repository-code: "https://github.com/dyxushuai/agy-blood"
 url: "https://dyxushuai.github.io/agy-blood/"

@@ -1,7 +1,7 @@
 /// `agy-blood`: single multicall binary implementing the native Blood MCP and hook runtime.
 Package {
     name: "agy-blood"
-    version: "0.4.5"
+    version: "0.4.6"
     src: "."
     entry: "agy_cli.main"
     caps: [.Stdio, .Env, .Fs, .Clock, .Net, .Process, .Random, .Scheduler, .Tty]

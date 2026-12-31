@@ -1,7 +1,7 @@
 /// Core pure utilities: budgets, UTF-8 truncation, glob/ignore rules, diff, JSON crush, and HTML stripping.
 namespace agy_core
 
-pub const VERSION: str = "0.4.5"
+pub const VERSION: str = "0.4.6"
 pub const MAX_INLINE_BYTES: u64 = 8800u64
 pub const MAX_VERIFY_BYTES: u64 = 7500u64
 pub const MAX_FILTER_BYTES: u64 = 7900u64
