@@ -7,3 +7,6 @@ decisions.tsv
 todo.md
 __pycache__/
 *.pyc
+website/node_modules/
+website/dist/
+website/.astro/

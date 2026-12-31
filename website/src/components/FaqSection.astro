@@ -1,0 +1,16 @@
+---
+import { FAQ_ITEMS } from '../data/landing';
+---
+<section id="faq" class="dark-section" aria-labelledby="faq-heading">
+  <div class="container">
+    <h2 id="faq-heading">Frequently asked questions</h2>
+    <div class="faq-list">
+      {FAQ_ITEMS.map((item, idx) => (
+        <details open={idx === 0 ? true : undefined}>
+          <summary>{item.question}</summary>
+          <div class="faq-body" set:html={item.answerHtml} />
+        </details>
+      ))}
+    </div>
+  </div>
+</section>

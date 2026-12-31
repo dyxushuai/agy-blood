@@ -1,15 +1,12 @@
 #!/usr/bin/env python3
-"""Generate and validate llms.txt, llms-full.txt, metadata, and static SEO artifacts."""
+"""Generate and validate root llms.txt, llms-full.txt, links, and citation metadata."""
 
 from __future__ import annotations
 
 import argparse
-import html
 import json
 import re
 import sys
-import xml.etree.ElementTree as ET
-from html.parser import HTMLParser
 from pathlib import Path
 
 FULL_SOURCES = (
@@ -48,17 +45,13 @@ NO_DASH_FILES = (
     "CITATION.cff",
     "codemeta.json",
     "assets/social-preview.svg",
-    "site/index.html",
-    "site/404.html",
-    "site/site.js",
-    "site/robots.txt",
-    "site/sitemap.xml",
-    "site/llms.txt",
-    "site/llms-full.txt",
+    "website/src/data/site.ts",
+    "website/src/data/landing.ts",
+    "website/src/data/docs.ts",
+    "website/src/data/repoFacts.ts",
 )
 
 MD_LINK_RE = re.compile(r"\[[^\]]+\]\(([^)\s]+)\)")
-REQUIRED_BOTS = ("OAI-SearchBot", "Claude-SearchBot", "PerplexityBot", "Googlebot")
 
 
 def _strip_fences(text: str) -> str:
@@ -84,136 +77,6 @@ def build_llms_full(root: Path) -> str:
         body = (root / rel).read_text(encoding="utf-8").strip()
         parts.append(f"---\n\n<!-- source: {rel} -->\n\n{body}\n")
     return "\n".join(parts)
-
-
-class _HeadAndLdParser(HTMLParser):
-    def __init__(self) -> None:
-        super().__init__(convert_charrefs=True)
-        self.in_title = False
-        self.in_ld = False
-        self.title_parts: list[str] = []
-        self.ld_parts: list[str] = []
-        self.ld_blocks: list[str] = []
-        self.metas: dict[str, str] = {}
-        self.links: list[dict[str, str]] = []
-        self.styles: list[str] = []
-        self.in_style = False
-        self.style_parts: list[str] = []
-        self.h1_count = 0
-        self.noscript_count = 0
-        self.scripts: list[dict[str, str]] = []
-        self.cur_script_attrs: dict[str, str] | None = None
-        self.cur_script_body: list[str] = []
-        self.in_faq_section = False
-        self.faq_depth = 0
-        self.in_details = False
-        self.in_summary = False
-        self.in_faq_body = False
-        self.cur_q: list[str] = []
-        self.cur_a: list[str] = []
-        self.faq_pairs: list[tuple[str, str]] = []
-        self.body_text_parts: list[str] = []
-        self.in_body = False
-        self.skip_depth = 0
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        amap = {k.lower(): (v or "") for k, v in attrs}
-        t = tag.lower()
-        if t == "title":
-            self.in_title = True
-        elif t == "h1":
-            self.h1_count += 1
-        elif t == "noscript":
-            self.noscript_count += 1
-        elif t == "script":
-            stype = amap.get("type", "").lower()
-            if stype == "application/ld+json":
-                self.in_ld = True
-                self.ld_parts = []
-            self.cur_script_attrs = dict(amap)
-            self.cur_script_body = []
-            self.skip_depth += 1
-        elif t == "style":
-            self.in_style = True
-            self.style_parts = []
-            self.skip_depth += 1
-        elif t == "body":
-            self.in_body = True
-        elif t == "section":
-            if self.in_faq_section:
-                self.faq_depth += 1
-            elif amap.get("id", "") == "faq":
-                self.in_faq_section = True
-                self.faq_depth = 1
-        elif t == "details" and self.in_faq_section:
-            self.in_details = True
-            self.cur_q = []
-            self.cur_a = []
-        elif t == "summary" and self.in_details:
-            self.in_summary = True
-        elif t == "div" and self.in_details and "faq-body" in amap.get("class", "").split():
-            self.in_faq_body = True
-        elif t == "meta":
-            key = amap.get("name", "") or amap.get("property", "")
-            if key:
-                self.metas[key.lower()] = amap.get("content", "")
-        elif t == "link":
-            self.links.append(amap)
-
-    def handle_endtag(self, tag: str) -> None:
-        t = tag.lower()
-        if t == "title":
-            self.in_title = False
-        elif t == "script":
-            if self.in_ld:
-                self.ld_blocks.append("".join(self.ld_parts))
-                self.in_ld = False
-            if self.cur_script_attrs is not None:
-                entry = dict(self.cur_script_attrs)
-                entry["body"] = "".join(self.cur_script_body)
-                self.scripts.append(entry)
-                self.cur_script_attrs = None
-                self.cur_script_body = []
-            if self.skip_depth > 0:
-                self.skip_depth -= 1
-        elif t == "style":
-            if self.in_style:
-                self.styles.append("".join(self.style_parts))
-                self.in_style = False
-            if self.skip_depth > 0:
-                self.skip_depth -= 1
-        elif t == "summary" and self.in_summary:
-            self.in_summary = False
-        elif t == "div" and self.in_faq_body:
-            self.in_faq_body = False
-        elif t == "details" and self.in_details:
-            q = " ".join(html.unescape("".join(self.cur_q)).split())
-            a = " ".join(html.unescape("".join(self.cur_a)).split())
-            if q or a:
-                self.faq_pairs.append((q, a))
-            self.in_details = False
-        elif t == "section" and self.in_faq_section:
-            self.faq_depth -= 1
-            if self.faq_depth <= 0:
-                self.in_faq_section = False
-        elif t == "body":
-            self.in_body = False
-
-    def handle_data(self, data: str) -> None:
-        if self.in_title:
-            self.title_parts.append(data)
-        if self.in_ld:
-            self.ld_parts.append(data)
-        if self.cur_script_attrs is not None:
-            self.cur_script_body.append(data)
-        if self.in_style:
-            self.style_parts.append(data)
-        if self.in_summary:
-            self.cur_q.append(data)
-        if self.in_faq_body:
-            self.cur_a.append(data)
-        if self.in_body and self.skip_depth == 0:
-            self.body_text_parts.append(data)
 
 
 def _check_markdown_links(root: Path, errors: list[str]) -> None:
@@ -273,183 +136,6 @@ def _check_metadata(root: Path, errors: list[str]) -> None:
                 errors.append(f"[citation] missing required key '{key}'")
 
 
-def _read_png_size(path: Path) -> tuple[int, int] | None:
-    data = path.read_bytes()
-    if len(data) < 24 or data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR":
-        return None
-    w = int.from_bytes(data[16:20], "big")
-    h = int.from_bytes(data[20:24], "big")
-    return (w, h)
-
-
-def _check_404_page(root: Path, errors: list[str]) -> None:
-    p404 = root / "site" / "404.html"
-    if not p404.is_file():
-        errors.append("[site] missing site/404.html")
-        return
-    raw = p404.read_text(encoding="utf-8")
-    parser = _HeadAndLdParser()
-    parser.feed(raw)
-    robots = parser.metas.get("robots", "").lower()
-    if "noindex" not in robots or "nofollow" not in robots:
-        errors.append("[site/404] meta robots must include 'noindex, nofollow'")
-    if parser.ld_blocks:
-        errors.append("[site/404] 404.html must contain zero application/ld+json blocks")
-    for sc in parser.scripts:
-        if sc.get("type", "").lower() != "application/ld+json":
-            errors.append("[site/404] 404.html must contain zero executable scripts")
-    if any(re.search(r"transition\s*:\s*all\b", css, re.I) for css in parser.styles):
-        errors.append("[site/404] CSS must not use 'transition: all'")
-    if parser.h1_count != 1:
-        errors.append(f"[site/404] expected exactly 1 <h1>, got {parser.h1_count}")
-    if "/agy-blood/" not in raw:
-        errors.append("[site/404] 404.html must use absolute '/agy-blood/' base paths")
-
-
-def _check_site(root: Path, errors: list[str]) -> None:
-    canonical_url = "https://dyxushuai.github.io/agy-blood/"
-    if not (root / "site" / ".nojekyll").is_file():
-        errors.append("[site] missing site/.nojekyll")
-    if not (root / "site" / "favicon.svg").is_file():
-        errors.append("[site] missing site/favicon.svg")
-    if not (root / "site" / "site.js").is_file():
-        errors.append("[site] missing site/site.js")
-    og_png = root / "site" / "og-image.png"
-    if not og_png.is_file():
-        errors.append("[site] missing site/og-image.png")
-    else:
-        dims = _read_png_size(og_png)
-        if dims != (1280, 640):
-            errors.append(f"[site] site/og-image.png must be 1280x640, got {dims}")
-
-    idx = root / "site" / "index.html"
-    if not idx.is_file():
-        errors.append("[site] missing site/index.html")
-    else:
-        parser = _HeadAndLdParser()
-        raw_html = idx.read_text(encoding="utf-8")
-        parser.feed(raw_html)
-        title = "".join(parser.title_parts).strip()
-        if not title:
-            errors.append("[site] missing <title>")
-        elif not (10 <= len(title) <= 75):
-            errors.append(f"[site] <title> length {len(title)} outside 10..75 chars")
-        desc = parser.metas.get("description", "")
-        if not desc:
-            errors.append("[site] missing meta description")
-        elif not (55 <= len(desc) <= 160):
-            errors.append(f"[site] meta description length {len(desc)} outside 55..160 chars")
-        if parser.h1_count != 1:
-            errors.append(f"[site] expected exactly 1 <h1>, got {parser.h1_count}")
-        if parser.noscript_count == 0:
-            errors.append("[site] missing <noscript> fallback")
-        canonical_hrefs = [lk.get("href", "") for lk in parser.links if lk.get("rel", "").lower() == "canonical"]
-        if canonical_hrefs != [canonical_url]:
-            errors.append(f"[site] canonical link must equal '{canonical_url}', got {canonical_hrefs}")
-        if parser.metas.get("og:url", "") != canonical_url:
-            errors.append(f"[site] og:url must equal '{canonical_url}'")
-        if not any(lk.get("rel", "").lower() == "alternate" and lk.get("href") == "llms.txt" for lk in parser.links):
-            errors.append("[site] missing alternate link to llms.txt")
-        if not any(lk.get("rel", "").lower() == "alternate" and lk.get("href") == "llms-full.txt" for lk in parser.links):
-            errors.append("[site] missing alternate link to llms-full.txt")
-        if not any(lk.get("rel", "").lower() == "icon" and lk.get("href") == "favicon.svg" for lk in parser.links):
-            errors.append("[site] missing icon link to favicon.svg")
-        if "theme-color" not in parser.metas:
-            errors.append("[site] missing theme-color meta tag")
-        for key in ("og:title", "og:description", "og:image", "og:image:width", "og:image:height", "og:image:alt", "twitter:card"):
-            if not parser.metas.get(key):
-                errors.append(f"[site] missing meta tag '{key}'")
-        if any(re.search(r"transition\s*:\s*all\b", css, re.I) for css in parser.styles):
-            errors.append("[site] CSS must not use 'transition: all'")
-
-        has_site_js = False
-        for sc in parser.scripts:
-            stype = sc.get("type", "").lower()
-            src = sc.get("src", "")
-            body = sc.get("body", "").strip()
-            if stype == "application/ld+json":
-                continue
-            if not src or body:
-                errors.append("[site] executable inline <script> forbidden; move JS to external site.js")
-            elif src == "site.js" and "defer" in sc:
-                has_site_js = True
-        if not has_site_js:
-            errors.append("[site] missing <script src=\"site.js\" defer></script>")
-
-        if not parser.ld_blocks:
-            errors.append("[site] missing JSON-LD block")
-        else:
-            types: set[str] = set()
-            ld_faq_pairs: list[tuple[str, str]] = []
-            for blk in parser.ld_blocks:
-                try:
-                    obj = json.loads(blk)
-                except json.JSONDecodeError as exc:
-                    errors.append(f"[site] invalid JSON-LD: {exc}")
-                    continue
-                nodes = obj.get("@graph", [obj])
-                for node in nodes:
-                    t = node.get("@type")
-                    if isinstance(t, str):
-                        types.add(t)
-                    elif isinstance(t, list):
-                        types.update(str(x) for x in t)
-                    if t == "FAQPage":
-                        for ent in node.get("mainEntity", []):
-                            q = " ".join(str(ent.get("name", "")).split())
-                            a = " ".join(str((ent.get("acceptedAnswer") or {}).get("text", "")).split())
-                            if q or a:
-                                ld_faq_pairs.append((q, a))
-            for req in ("SoftwareApplication", "SoftwareSourceCode", "FAQPage", "HowTo"):
-                if req not in types:
-                    errors.append(f"[site] JSON-LD missing @type '{req}'")
-            if ld_faq_pairs != parser.faq_pairs:
-                errors.append(
-                    f"[site] FAQPage JSON-LD ({len(ld_faq_pairs)} items) does not match visible HTML FAQ ({len(parser.faq_pairs)} items) 1:1"
-                )
-            faq_md = root / "docs" / "faq.md"
-            if faq_md.is_file():
-                md_qs = [
-                    " ".join(ln[3:].strip().split())
-                    for ln in faq_md.read_text(encoding="utf-8").splitlines()
-                    if ln.startswith("## ")
-                ]
-                html_qs = [q for q, _ in parser.faq_pairs]
-                if md_qs != html_qs:
-                    errors.append(f"[site] docs/faq.md headings ({len(md_qs)}) do not match site/index.html FAQ questions ({len(html_qs)}) 1:1")
-            sys.path.insert(0, str(Path(__file__).resolve().parent))
-            from verify_content import verify_content_contracts
-
-            errors.extend(verify_content_contracts(root))
-
-    _check_404_page(root, errors)
-
-    sm = root / "site" / "sitemap.xml"
-    if not sm.is_file():
-        errors.append("[site] missing site/sitemap.xml")
-    else:
-        try:
-            tree = ET.fromstring(sm.read_text(encoding="utf-8"))
-            locs = [el.text or "" for el in tree.iter() if el.tag.endswith("loc")]
-            if canonical_url not in locs:
-                errors.append("[site] sitemap missing canonical root URL")
-            if any("404.html" in loc for loc in locs):
-                errors.append("[site] sitemap must exclude 404.html")
-        except ET.ParseError as exc:
-            errors.append(f"[site] invalid sitemap XML: {exc}")
-
-    rb = root / "site" / "robots.txt"
-    if not rb.is_file():
-        errors.append("[site] missing site/robots.txt")
-    else:
-        rt = rb.read_text(encoding="utf-8")
-        for bot in REQUIRED_BOTS:
-            if f"User-agent: {bot}" not in rt:
-                errors.append(f"[site] robots.txt missing entry for {bot}")
-        if "Sitemap: https://dyxushuai.github.io/agy-blood/sitemap.xml" not in rt:
-            errors.append("[site] robots.txt missing Sitemap directive")
-
-
 def _check_no_dashes(root: Path, errors: list[str]) -> None:
     for rel in NO_DASH_FILES:
         fp = root / rel
@@ -461,13 +147,8 @@ def _check_no_dashes(root: Path, errors: list[str]) -> None:
 
 
 def write_artifacts(root: Path) -> None:
-    llms_src = (root / "llms.txt").read_text(encoding="utf-8")
     full_txt = build_llms_full(root)
     (root / "llms-full.txt").write_text(full_txt, encoding="utf-8")
-    site_dir = root / "site"
-    site_dir.mkdir(parents=True, exist_ok=True)
-    (site_dir / "llms.txt").write_text(llms_src, encoding="utf-8")
-    (site_dir / "llms-full.txt").write_text(full_txt, encoding="utf-8")
 
 
 def check_artifacts(root: Path) -> list[str]:
@@ -475,26 +156,23 @@ def check_artifacts(root: Path) -> list[str]:
     _check_llms_txt(root, errors)
     _check_markdown_links(root, errors)
     _check_metadata(root, errors)
-    _check_site(root, errors)
     if (root / "llms.txt").is_file() and all((root / s).is_file() for s in FULL_SOURCES):
-        expected_llms = (root / "llms.txt").read_text(encoding="utf-8")
         expected_full = build_llms_full(root)
-        for target, exp in (
-            ("llms-full.txt", expected_full),
-            ("site/llms.txt", expected_llms),
-            ("site/llms-full.txt", expected_full),
-        ):
-            tp = root / target
-            if not tp.is_file():
-                errors.append(f"[sync] missing generated file {target}")
-            elif tp.read_text(encoding="utf-8") != exp:
-                errors.append(f"[sync] {target} is out of date; run 'python3 scripts/build_llms_txt.py --write'")
+        tp = root / "llms-full.txt"
+        if not tp.is_file():
+            errors.append("[sync] missing generated file llms-full.txt")
+        elif tp.read_text(encoding="utf-8") != expected_full:
+            errors.append("[sync] llms-full.txt is out of date; run 'python3 scripts/build_llms_txt.py --write'")
     _check_no_dashes(root, errors)
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from verify_content import verify_content_contracts
+
+    errors.extend(verify_content_contracts(root))
     return errors
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Build or verify agy-blood LLMEO/SEO artifacts.")
+    ap = argparse.ArgumentParser(description="Build or verify agy-blood LLMEO artifacts.")
     ap.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--write", action="store_true")
@@ -503,15 +181,15 @@ def main(argv: list[str] | None = None) -> int:
     root = args.root.resolve()
     if args.write:
         write_artifacts(root)
-        print("OK: wrote llms-full.txt, site/llms.txt, and site/llms-full.txt")
+        print("OK: wrote llms-full.txt")
         return 0
     errs = check_artifacts(root)
     if errs:
         for e in errs:
             print(e, file=sys.stderr)
-        print(f"FAIL: {len(errs)} LLMEO/SEO check error(s)", file=sys.stderr)
+        print(f"FAIL: {len(errs)} LLMEO check error(s)", file=sys.stderr)
         return 1
-    print("OK: all LLMEO/SEO artifacts valid and in sync")
+    print("OK: all root LLMEO artifacts valid and in sync")
     return 0
 
 

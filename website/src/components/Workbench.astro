@@ -1,0 +1,140 @@
+---
+import { ARCH_INFO, BENCH_DATA } from '../data/landing';
+import { BASE } from '../data/site';
+
+const benchEntries = Object.entries(BENCH_DATA);
+const initial = BENCH_DATA.search;
+const coreInfo = ARCH_INFO.core ?? ['Single-writer core', ''];
+---
+<section id="benchmarks" class="stage-section" aria-label="Measured performance and architecture workbench">
+  <div class="container">
+    <div class="workbench">
+      <div class="wb-head">
+        <div class="tablist" role="tablist" aria-label="Workbench view">
+          {benchEntries.map(([key, ds], idx) => (
+            <button
+              class="tab"
+              type="button"
+              role="tab"
+              id={`btab-${key}`}
+              aria-controls="bench-panel"
+              aria-selected={idx === 0 ? 'true' : 'false'}
+              tabindex={idx === 0 ? 0 : -1}
+              data-bench={key}
+            >{ds.tab}</button>
+          ))}
+        </div>
+        <div id="bench-legend" class="legend">
+          <span class="legend-item"><span class="swatch swatch-blood" aria-hidden="true"></span>{initial.legend[0]}</span>
+          <span class="legend-item"><span class="swatch swatch-ref" aria-hidden="true"></span>{initial.legend[1]}</span>
+        </div>
+      </div>
+
+      <div id="bench-panel" role="tabpanel" aria-labelledby="btab-search">
+        <div id="bench-bars" class="bars">
+          {initial.rows.map((r) => {
+            const rowMax = Math.max(r.a, r.b) || 1;
+            const aPct = Math.max(0.03, r.a / rowMax).toFixed(4);
+            const bPct = Math.max(0.03, r.b / rowMax).toFixed(4);
+            return (
+              <div class="bar-row">
+                <div class="bar-label">{r.label}<span class="bar-sub">{r.sub}</span></div>
+                <div class="bar-delta">{r.delta}</div>
+                <div class="bar-tracks">
+                  <div class="track-line">
+                    <div class="track" aria-hidden="true"><div class="fill fill-blood" style={`transform:scaleX(${aPct})`}></div></div>
+                    <span class="track-tag primary"><span class="sr-only">{initial.legend[0]}: </span>{r.aTag}</span>
+                  </div>
+                  <div class="track-line">
+                    <div class="track" aria-hidden="true"><div class="fill fill-ref" style={`transform:scaleX(${bPct})`}></div></div>
+                    <span class="track-tag"><span class="sr-only">{initial.legend[1]}: </span>{r.bTag}</span>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        <div id="arch-panel" class="arch-panel" hidden>
+          <div class="arch-svg-scroll" tabindex="0" role="region" aria-label="Architecture topology diagram">
+            <svg class="arch-svg" viewBox="0 0 980 300" role="group" aria-label="agy-blood single-writer daemon and 16-core worker topology">
+              <defs>
+                <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#6b768f"></path>
+                </marker>
+                <marker id="arrow-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#e11d2a"></path>
+                </marker>
+              </defs>
+              <path d="M 210 62 L 298 118" stroke="#6b768f" stroke-width="1.5" fill="none" marker-end="url(#arrow)"></path>
+              <path d="M 210 120 L 298 134" stroke="#6b768f" stroke-width="1.5" fill="none" marker-end="url(#arrow)"></path>
+              <path d="M 210 180 L 298 164" stroke="#6b768f" stroke-width="1.5" fill="none" marker-end="url(#arrow)"></path>
+              <path d="M 210 238 L 298 182" stroke="#6b768f" stroke-width="1.5" fill="none" marker-end="url(#arrow)"></path>
+              <path d="M 432 150 L 498 150" stroke="#e11d2a" stroke-width="2" fill="none" marker-end="url(#arrow-red)"></path>
+              <path d="M 712 130 L 768 102" stroke="#e11d2a" stroke-width="1.75" fill="none" marker-end="url(#arrow-red)"></path>
+              <path d="M 712 170 L 768 198" stroke="#6b768f" stroke-width="1.75" fill="none" marker-end="url(#arrow)"></path>
+              <g class="arch-node" tabindex="0" role="button" aria-pressed="false" aria-label="Antigravity client" data-node="clients">
+                <rect x="28" y="34" width="182" height="44" rx="8" fill="#13161d" stroke="#636c80" stroke-width="1.25"></rect>
+                <text x="119" y="61" text-anchor="middle" fill="#f4f2ed" font-family="Space Grotesk, sans-serif" font-size="14" font-weight="600">Antigravity</text>
+              </g>
+              <g class="arch-node" tabindex="0" role="button" aria-pressed="false" aria-label="Claude Code client" data-node="clients">
+                <rect x="28" y="96" width="182" height="44" rx="8" fill="#13161d" stroke="#636c80" stroke-width="1.25"></rect>
+                <text x="119" y="123" text-anchor="middle" fill="#f4f2ed" font-family="Space Grotesk, sans-serif" font-size="14" font-weight="600">Claude Code</text>
+              </g>
+              <g class="arch-node" tabindex="0" role="button" aria-pressed="false" aria-label="Codex CLI client" data-node="clients">
+                <rect x="28" y="158" width="182" height="44" rx="8" fill="#13161d" stroke="#636c80" stroke-width="1.25"></rect>
+                <text x="119" y="185" text-anchor="middle" fill="#f4f2ed" font-family="Space Grotesk, sans-serif" font-size="14" font-weight="600">Codex CLI</text>
+              </g>
+              <g class="arch-node" tabindex="0" role="button" aria-pressed="false" aria-label="Pi and hooks client" data-node="clients">
+                <rect x="28" y="220" width="182" height="44" rx="8" fill="#13161d" stroke="#636c80" stroke-width="1.25"></rect>
+                <text x="119" y="247" text-anchor="middle" fill="#f4f2ed" font-family="Space Grotesk, sans-serif" font-size="14" font-weight="600">Pi &amp; hooks</text>
+              </g>
+              <g class="arch-node" tabindex="0" role="button" aria-pressed="false" aria-label="HTTP MCP and RPC endpoint" data-node="http">
+                <rect x="304" y="92" width="128" height="116" rx="8" fill="#13161d" stroke="#636c80" stroke-width="1.25"></rect>
+                <text x="368" y="126" text-anchor="middle" fill="#f4f2ed" font-family="Space Grotesk, sans-serif" font-size="14" font-weight="600">HTTP</text>
+                <text x="368" y="146" text-anchor="middle" fill="#9ca4b2" font-family="JetBrains Mono, monospace" font-size="12">/mcp/unified</text>
+                <text x="368" y="164" text-anchor="middle" fill="#9ca4b2" font-family="JetBrains Mono, monospace" font-size="12">/mcp/fast</text>
+                <text x="368" y="182" text-anchor="middle" fill="#9ca4b2" font-family="JetBrains Mono, monospace" font-size="12">/mcp/context</text>
+                <text x="368" y="198" text-anchor="middle" fill="#9ca4b2" font-family="JetBrains Mono, monospace" font-size="12">POST /rpc</text>
+              </g>
+              <g class="arch-node" tabindex="0" role="button" aria-pressed="true" aria-label="Single-writer core" data-node="core" data-active="true">
+                <rect x="504" y="64" width="208" height="172" rx="10" fill="#1b151a" stroke="#e11d2a" stroke-width="1.5"></rect>
+                <text x="608" y="98" text-anchor="middle" fill="#f4f2ed" font-family="Space Grotesk, sans-serif" font-size="15" font-weight="700">Single-writer core</text>
+                <text x="608" y="124" text-anchor="middle" fill="#9ca4b2" font-family="JetBrains Mono, monospace" font-size="12">BoundServer reactor</text>
+                <text x="608" y="148" text-anchor="middle" fill="#9ca4b2" font-family="JetBrains Mono, monospace" font-size="12">walk_lru + keepalive</text>
+                <text x="608" y="172" text-anchor="middle" fill="#9ca4b2" font-family="JetBrains Mono, monospace" font-size="12">outline_lru + hot_chunks</text>
+                <text x="608" y="196" text-anchor="middle" fill="#9ca4b2" font-family="JetBrains Mono, monospace" font-size="12">SQLite WAL + FTS5/CJK</text>
+                <text x="608" y="218" text-anchor="middle" fill="#ff6670" font-family="JetBrains Mono, monospace" font-size="12">Zero lock contention</text>
+              </g>
+              <g class="arch-node" tabindex="0" role="button" aria-pressed="false" aria-label="slow_worker SIMD pool" data-node="simd">
+                <rect x="774" y="48" width="178" height="92" rx="8" fill="#13161d" stroke="#636c80" stroke-width="1.25"></rect>
+                <text x="863" y="80" text-anchor="middle" fill="#f4f2ed" font-family="Space Grotesk, sans-serif" font-size="14" font-weight="600">slow_worker pool</text>
+                <text x="863" y="102" text-anchor="middle" fill="#9ca4b2" font-family="JetBrains Mono, monospace" font-size="12">batch_search SIMD</text>
+                <text x="863" y="120" text-anchor="middle" fill="#9ca4b2" font-family="JetBrains Mono, monospace" font-size="12">16-core cold walk</text>
+              </g>
+              <g class="arch-node" tabindex="0" role="button" aria-pressed="false" aria-label="Async subprocess runner" data-node="subproc">
+                <rect x="774" y="160" width="178" height="92" rx="8" fill="#13161d" stroke="#636c80" stroke-width="1.25"></rect>
+                <text x="863" y="192" text-anchor="middle" fill="#f4f2ed" font-family="Space Grotesk, sans-serif" font-size="14" font-weight="600">Async subprocess</text>
+                <text x="863" y="214" text-anchor="middle" fill="#9ca4b2" font-family="JetBrains Mono, monospace" font-size="12">run_checks + overflow</text>
+                <text x="863" y="232" text-anchor="middle" fill="#9ca4b2" font-family="JetBrains Mono, monospace" font-size="12">ctx_execute sandbox</text>
+              </g>
+            </svg>
+          </div>
+          <div class="arch-caption" id="arch-caption" role="status" aria-live="polite">
+            <span class="arch-cap-title" id="arch-cap-title">{coreInfo[0]}</span>
+            <span class="arch-cap-body" id="arch-cap-body">{coreInfo[1]}</span>
+          </div>
+        </div>
+      </div>
+
+      <p id="bench-note" class="stage-note">{initial.note}</p>
+      <noscript>
+        <p class="stage-note">
+          Enable JavaScript to switch workbench tabs. Static benchmark tables and architecture notes are available in{' '}
+          <a href={`${BASE}/docs/comparison/`}>Comparison</a> and{' '}
+          <a href={`${BASE}/docs/architecture/`}>Architecture</a>.
+        </p>
+      </noscript>
+    </div>
+  </div>
+</section>

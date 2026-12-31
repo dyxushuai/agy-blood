@@ -1,0 +1,32 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import { BASE, REPO_URL, SITE_URL } from '../data/site';
+---
+<BaseLayout
+  title="404: Page not found | agy-blood"
+  description="The requested agy-blood documentation page could not be found."
+  canonicalUrl={`${SITE_URL}404.html`}
+  noindex
+  solidHeader
+>
+  <div class="page-404">
+    <div class="card-404">
+      <p class="code-tag">HTTP 404</p>
+      <h1>404: Page not found</h1>
+      <p>
+        This path does not exist on the agy-blood documentation site. Return to the landing page or open
+        the documentation index below.
+      </p>
+      <div class="actions-404">
+        <a class="btn-primary" href={`${BASE}/`}>Back to home</a>
+        <a class="btn-secondary" href={`${BASE}/docs/`}>Browse docs</a>
+      </div>
+      <nav class="footer-links links-404" aria-label="Recovery links">
+        <a href={`${BASE}/llms.txt`}>llms.txt</a>
+        <a href={`${BASE}/llms-full.txt`}>llms-full.txt</a>
+        <a href={REPO_URL}>GitHub</a>
+        <a href={`${BASE}/docs/faq/`}>FAQ</a>
+      </nav>
+    </div>
+  </div>
+</BaseLayout>

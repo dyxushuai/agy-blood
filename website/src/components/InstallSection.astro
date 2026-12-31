@@ -1,0 +1,42 @@
+---
+import { INSTALL_DATA } from '../data/landing';
+import { BASE } from '../data/site';
+
+const entries = Object.entries(INSTALL_DATA);
+const initial = INSTALL_DATA.antigravity;
+---
+<section id="install" class="dark-section" aria-labelledby="install-heading">
+  <div class="container">
+    <h2 id="install-heading">Install and connect</h2>
+    <p class="section-intro">Prebuilt installer verifies SHA-256 checksums, stages all manifests before replacing, and defaults to <code>fast-eager</code> Streamable HTTP MCP.</p>
+    <div class="install-bar">
+      <div class="tablist" role="tablist" aria-label="Client configuration">
+        {entries.map(([key, item], idx) => (
+          <button
+            class="tab"
+            type="button"
+            role="tab"
+            id={`ctab-${key}`}
+            aria-controls="install-panel"
+            aria-selected={idx === 0 ? 'true' : 'false'}
+            tabindex={idx === 0 ? 0 : -1}
+            data-client={key}
+          >{item.tab}</button>
+        ))}
+      </div>
+      <button id="copy-btn" class="copy-btn" type="button">Copy snippet</button>
+    </div>
+    <div id="install-panel" role="tabpanel" aria-labelledby="ctab-antigravity">
+      <div class="code-frame" tabindex="0" role="region" aria-label="Install snippet">
+        <pre><code id="install-code">{initial.code}</code></pre>
+      </div>
+    </div>
+    <p id="install-note" class="install-note">{initial.note}</p>
+    <noscript>
+      <p class="install-note">
+        Enable JavaScript to switch client configuration tabs. See{' '}
+        <a href={`${BASE}/docs/cli-and-mcp/`}>CLI and MCP reference</a> for Claude Code, Codex CLI, Pi, and systemd examples.
+      </p>
+    </noscript>
+  </div>
+</section>

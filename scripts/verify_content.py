@@ -273,14 +273,6 @@ def check_install_commands(markdown: str, rel_path: str, install_script: Path) -
 
 def verify_content_contracts(root: Path) -> list[str]:
     errors: list[str] = []
-    idx = root / "site" / "index.html"
-    if idx.is_file():
-        errors.extend(check_landing_html(idx.read_text(encoding="utf-8"), "site/index.html"))
-
-    site_js = root / "site" / "site.js"
-    if site_js.is_file():
-        errors.extend(check_site_js(site_js.read_text(encoding="utf-8"), "site/site.js"))
-
     llms = root / "llms.txt"
     if llms.is_file():
         errors.extend(check_llms_prose(llms.read_text(encoding="utf-8"), "llms.txt"))

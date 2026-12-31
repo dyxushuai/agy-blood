@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     paths:
-      - site/**
+      - website/**
       - llms.txt
       - llms-full.txt
       - README.md
@@ -12,6 +12,8 @@ on:
       - SECURITY.md
       - CITATION.cff
       - codemeta.json
+      - agy/core/util.blood
+      - scripts/blood-toolchain.env
       - scripts/build_llms_txt.py
       - scripts/verify_content.py
       - scripts/test_verify_content.py
@@ -42,11 +44,21 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Validate LLMEO and SEO artifacts
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Validate LLMEO artifacts
         run: |
           python3 scripts/build_llms_txt.py --check
           python3 scripts/test_verify_content.py
-          node --check site/site.js
+
+      - name: Build and verify Astro website
+        working-directory: website
+        run: |
+          bun install --frozen-lockfile
+          bun run check
+          bun run build
+          bun run verify
 
       - name: Configure Pages
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d
@@ -54,7 +66,7 @@ jobs:
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf
         with:
-          path: site
+          path: website/dist
 
       - name: Deploy Pages
         id: deployment

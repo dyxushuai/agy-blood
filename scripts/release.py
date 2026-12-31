@@ -27,25 +27,11 @@ VERSION_RULES: tuple[tuple[str, str, str], ...] = (
     ("docs/cli-and-mcp.md", r"(`agy-blood` `)[^`]+(`)", r"\g<1>{ver}\g<2>"),
     ("docs/comparison.md", r"(\| Dimension \| `agy-blood` \(`)[^`]+(`\) \|)", r"\g<1>{ver}\g<2>"),
     ("llms.txt", r"(- Architecture \(`)[^`]+(`\):)", r"\g<1>{ver}\g<2>"),
-    ("site/index.html", r'("softwareVersion": ")[^"]+(")', r"\g<1>{ver}\g<2>"),
-    (
-        "site/index.html",
-        r'("downloadUrl": "https://github\.com/dyxushuai/agy-blood/releases/tag/v)[^"]+(")',
-        r"\g<1>{ver}\g<2>",
-    ),
-    (
-        "site/index.html",
-        r'("releaseNotes": "https://github\.com/dyxushuai/agy-blood/releases/tag/v)[^"]+(")',
-        r"\g<1>{ver}\g<2>",
-    ),
-    ("site/index.html", r"(<span>v)[^ ]+( \(Blood)", r"\g<1>{ver}\g<2>"),
 )
 
 DATE_RULES: tuple[tuple[str, str, str], ...] = (
     ("CITATION.cff", r"(^date-released: )\d{4}-\d{2}-\d{2}", r"\g<1>{date}"),
     ("codemeta.json", r'("dateModified": ")\d{4}-\d{2}-\d{2}(")', r"\g<1>{date}\g<2>"),
-    ("site/index.html", r'("dateModified": ")\d{4}-\d{2}-\d{2}(")', r"\g<1>{date}\g<2>"),
-    ("site/sitemap.xml", r"(<lastmod>)\d{4}-\d{2}-\d{2}(</lastmod>)", r"\g<1>{date}\g<2>"),
 )
 
 BLOOD_DOC_FILES: tuple[str, ...] = (
@@ -57,8 +43,6 @@ BLOOD_DOC_FILES: tuple[str, ...] = (
     "docs/comparison.md",
     "docs/faq.md",
     "llms.txt",
-    "site/index.html",
-    "site/site.js",
 )
 
 COUNT_WORDS: dict[int, str] = {
@@ -158,7 +142,6 @@ def _check_live_counts(root: Path, errors: list[str]) -> None:
 
     spec_word = COUNT_WORDS.get(spec_count, str(spec_count))
     mutant_word = COUNT_WORDS.get(mutant_count, str(mutant_count))
-    seeded_str = str(seeded_count)
 
     checks: tuple[tuple[str, str, str], ...] = (
         ("CITATION.cff", rf"\b{seeded_count}\s+seeded property test", f"{seeded_count} seeded"),
@@ -176,8 +159,6 @@ def _check_live_counts(root: Path, errors: list[str]) -> None:
         ("llms.txt", rf"`{seeded_count}`\s+seeded property suites", f"`{seeded_count}` seeded"),
         ("llms.txt", rf"`{spec_count}`\s+TLA\+", f"`{spec_count}` TLA+"),
         ("llms.txt", rf"`{mutant_count}`\s+negative-control mutants", f"`{mutant_count}` mutants"),
-        ("site/index.html", rf"(?i)\b({spec_count}|{spec_word})\s+TLA\+", f"{spec_count}/{spec_word} TLA+"),
-        ("site/index.html", rf"\b{seeded_str}\s+seeded property", f"{seeded_str} seeded"),
     )
     for rel, pattern, desc in checks:
         text = (root / rel).read_text(encoding="utf-8")

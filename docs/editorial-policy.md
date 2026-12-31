@@ -6,10 +6,10 @@ This document defines the surface-tiered editorial contract, deterministic CI ga
 
 | Surface | Paths | Reader goal | Required | Excluded (move to Reference) |
 | --- | --- | --- | --- | --- |
-| **Landing** | `site/index.html` | What does it do for me? | Outcome, one credible number, next action | Commit hashes, `nproc=`/`load avg`, `EXIT=` codes, WAL pragmas, mutant counts |
+| **Landing** | `website/src/pages/index.astro` | What does it do for me? | Outcome, one credible number, next action | Commit hashes, `nproc=`/`load avg`, `EXIT=` codes, WAL pragmas, mutant counts |
 | **Overview** | `README.md` | Should I adopt it and how? | Runtime surfaces, quickstart, headline benchmarks, links | Commit hashes, multi-condition benchmark paragraphs, LOC inventories |
 | **Reference** | `docs/comparison.md`, `docs/architecture.md`, `docs/operations.md` | How do I verify or reproduce? | Full methodology, tradeoffs, flags, rollback procedures | Marketing slogans |
-| **Machine** | `llms.txt`, `llms-full.txt`, `site/llms*.txt` | What are the canonical facts? | Generated via `scripts/build_llms_txt.py --write` | Hand-edited duplicate prose |
+| **Machine** | `llms.txt`, `llms-full.txt`, `/llms*.txt` | What are the canonical facts? | Generated via `scripts/build_llms_txt.py --write` and `website/` | Hand-edited duplicate prose |
 
 ## 2. Deterministic CI gates
 
@@ -24,7 +24,7 @@ This document defines the surface-tiered editorial contract, deterministic CI ga
 | `SLOP-01` | `site/index.html`, `site/site.js`, `llms.txt`, `README.md` | Prose outside code spans/blocks contains banned AI-slop filler terms |
 | `INV-01` | `README.md` | A single line mixes 2+ repository inventory counts outside `## Methodology` |
 
-`scripts/build_llms_txt.py --check` also enforces static site hygiene: exact `1` `<h1>`, `<title>`/`description` bounds, `favicon.svg`, `site/.nojekyll`, `1280x640` `og-image.png`, external `site/site.js` with zero executable inline `<script>`, zero `transition: all`, `<noscript>` fallback, `site/404.html` (`noindex, nofollow`, zero JSON-LD, excluded from `sitemap.xml`), and 1:1 FAQ parity across `docs/faq.md`, visible HTML FAQ, and `FAQPage` JSON-LD.
+`website/scripts/verify-site.mjs` (`bun run verify` inside `website/`) verifies the built Astro output (`website/dist/`): exact `1` `<h1>`, `<title>`/`description` bounds, `favicon.svg`, `.nojekyll`, `1280x640` `og-image.png`, zero executable inline `<script>`, zero `transition: all`, `<noscript>` fallback, `404.html` (`noindex, nofollow`, zero JSON-LD, excluded from `sitemap.xml`), `SLOP-01`/`PLACE-01`/`META-01` checks on landing output, and 1:1 FAQ parity across `docs/faq.md`, landing HTML FAQ, and `FAQPage` JSON-LD.
 
 Exempt a legitimate sentence with a reasoned comment on the line immediately above it:
 

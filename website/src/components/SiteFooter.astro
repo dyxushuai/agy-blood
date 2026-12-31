@@ -1,0 +1,17 @@
+---
+import { REPO_FACTS } from '../data/repoFacts';
+import { AUTHOR, FOOTER_LINKS } from '../data/site';
+---
+<footer class="site-footer">
+  <div class="container footer-inner">
+    <span>
+      v{REPO_FACTS.version} (Blood {REPO_FACTS.bloodVersion}). MIT License. Built by{' '}
+      <a href={AUTHOR.url}>{AUTHOR.name}</a>.
+    </span>
+    <nav class="footer-links" aria-label="Documentation">
+      {FOOTER_LINKS.map((link) => (
+        <a href={link.href}>{link.label}</a>
+      ))}
+    </nav>
+  </div>
+</footer>

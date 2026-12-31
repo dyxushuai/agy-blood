@@ -1,0 +1,65 @@
+---
+import '../../styles/docs.css';
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import { DOC_REGISTRY } from '../../data/docs';
+import { BASE, REPO_URL, SITE_URL } from '../../data/site';
+
+const canonicalUrl = `${SITE_URL}docs/`;
+const jsonLd = {
+  '@context': 'https://schema.org',
+  '@graph': [
+    {
+      '@type': 'CollectionPage',
+      name: 'agy-blood Documentation',
+      description: 'Reference guides for agy-blood architecture, CLI/MCP tools, benchmarks, operations, and FAQ.',
+      url: canonicalUrl,
+    },
+    {
+      '@type': 'BreadcrumbList',
+      itemListElement: [
+        { '@type': 'ListItem', position: 1, name: 'Home', item: SITE_URL },
+        { '@type': 'ListItem', position: 2, name: 'Docs', item: canonicalUrl },
+      ],
+    },
+  ],
+};
+---
+<BaseLayout
+  title="Documentation | agy-blood"
+  description="Architecture, CLI and MCP reference, benchmark comparisons, operations guide, and FAQ for the agy-blood native Blood daemon."
+  canonicalUrl={canonicalUrl}
+  solidHeader
+  jsonLd={jsonLd}
+>
+  <section class="docs-hub">
+    <div class="container">
+      <nav class="breadcrumbs" aria-label="Breadcrumb">
+        <a href={`${BASE}/`}>Home</a>
+        <span aria-hidden="true">/</span>
+        <span aria-current="page">Docs</span>
+      </nav>
+      <h1>Documentation</h1>
+      <p class="docs-hub-lead">
+        Complete reference rendered directly from the repository Markdown sources. Every CLI flag, MCP tool,
+        architecture invariant, and benchmark methodology lives here.
+      </p>
+      <div class="docs-grid">
+        {DOC_REGISTRY.map((doc) => (
+          <a class="doc-card" href={`${BASE}/docs/${doc.slug}/`}>
+            <span class="doc-card-cat">{doc.category}</span>
+            <h2>{doc.title}</h2>
+            <p>{doc.description}</p>
+          </a>
+        ))}
+      </div>
+      <div class="docs-machine-bar">
+        <span>Ingesting into an LLM or coding agent?</span>
+        <div class="docs-machine-links">
+          <a href={`${BASE}/llms.txt`}>llms.txt</a>
+          <a href={`${BASE}/llms-full.txt`}>llms-full.txt</a>
+          <a href={`${REPO_URL}/blob/main/SECURITY.md`}>Security policy</a>
+        </div>
+      </div>
+    </div>
+  </section>
+</BaseLayout>

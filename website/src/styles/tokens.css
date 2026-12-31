@@ -1,0 +1,24 @@
+:root {
+  --obsidian: #090a0d;
+  --surface-1: #10131b;
+  --surface-2: #171a22;
+  --obsidian-elev: #111318;
+  --obsidian-elev-2: #171a22;
+  --obsidian-line: #212530;
+  --ink-light: #f4f2ed;
+  --muted-light: #9ca4b2;
+  --crimson: #e11d2a;
+  --crimson-bright: #f03e4b;
+  --crimson-hover: #c41622;
+  --crimson-soft: rgba(225, 29, 42, 0.14);
+  --control-border: #636c80;
+  --bar-ref: #6b768f;
+  --bar-ref-2: #6b768f;
+  --font-sans: 'Space Grotesk', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --text-h2: clamp(1.75rem, 3vw, 2.5rem);
+  --text-body: 1rem;
+  --text-sm: 0.875rem;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --max: 1120px;
+}

@@ -1,0 +1,35 @@
+---
+import { BASE, NAV_ITEMS, SITE_NAME } from '../data/site';
+
+interface Props {
+  solid?: boolean;
+}
+
+const { solid = false } = Astro.props;
+const pathname = Astro.url.pathname;
+const isActive = (prefix?: string) => (prefix ? pathname.startsWith(prefix) : false);
+---
+<header id="site-header" class:list={['site-header', { solid }]}>
+  <div class="container header-inner">
+    <a class="wordmark" href={`${BASE}/`}>{SITE_NAME}<span class="wordmark-dot">.</span></a>
+    <nav class="nav" aria-label="Primary">
+      {NAV_ITEMS.map((item) => (
+        <a
+          href={item.href}
+          aria-current={isActive(item.matchPrefix) ? 'page' : undefined}
+        >{item.label}</a>
+      ))}
+    </nav>
+    <details class="mobile-menu" id="mobile-menu">
+      <summary>Menu</summary>
+      <nav class="mobile-menu-panel" aria-label="Mobile navigation">
+        {NAV_ITEMS.map((item) => (
+          <a
+            href={item.href}
+            aria-current={isActive(item.matchPrefix) ? 'page' : undefined}
+          >{item.label}</a>
+        ))}
+      </nav>
+    </details>
+  </div>
+</header>

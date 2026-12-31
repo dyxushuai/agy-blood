@@ -1,0 +1,51 @@
+---
+import { SIM_DATA } from '../data/landing';
+
+const entries = Object.entries(SIM_DATA);
+const initial = SIM_DATA.diff;
+---
+<section id="context" class="dark-section" aria-labelledby="context-heading">
+  <div class="container">
+    <h2 id="context-heading">Keep noise out of the context window.</h2>
+    <p class="section-intro">Inspect real tool payloads before and after <code>agy-blood</code> filters, redacts, and indexes overflow into SQLite FTS5.</p>
+    <div class="sim-bar">
+      <div class="tablist" role="tablist" aria-label="Compression example">
+        {entries.map(([key, item], idx) => (
+          <button
+            class="tab"
+            type="button"
+            role="tab"
+            id={`stab-${key}`}
+            aria-controls="sim-panel"
+            aria-selected={idx === 0 ? 'true' : 'false'}
+            tabindex={idx === 0 ? 0 : -1}
+            data-sim={key}
+          >{item.tab}</button>
+        ))}
+      </div>
+      <span id="sim-summary" class="sim-summary">{initial.summary}</span>
+    </div>
+    <div class="sim-meter" aria-hidden="true">
+      <div id="sim-meter-fill" class="sim-meter-fill" style={`transform:scaleX(${initial.ratio.toFixed(4)})`}></div>
+    </div>
+    <div class="sim-grid" id="sim-panel" role="tabpanel" aria-labelledby="stab-diff">
+      <div class="term-pane">
+        <div class="term-head">
+          <span class="term-title">Raw tool output</span>
+          <span id="sim-raw-size" class="term-size">{initial.rawSize}</span>
+        </div>
+        <pre tabindex="0" role="region" aria-label="Raw tool output"><code id="sim-raw-code">{initial.raw}</code></pre>
+      </div>
+      <div class="term-pane after">
+        <div class="term-head">
+          <span class="term-title">Returned to agent</span>
+          <span id="sim-out-size" class="term-size">{initial.outSize}</span>
+        </div>
+        <pre tabindex="0" role="region" aria-label="Returned to agent"><code id="sim-out-code">{initial.out}</code></pre>
+      </div>
+    </div>
+    <noscript>
+      <p class="install-note">Enable JavaScript to inspect the cargo test and read_file compression examples.</p>
+    </noscript>
+  </div>
+</section>
