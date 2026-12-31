@@ -29,19 +29,6 @@ pub struct ToolRequest {
     pub req_sid: str,
 }
 
-pub linear struct PendingSlowConn {
-    pub job_id: u64,
-    pub cfd: std.os.Fd,
-    pub surface: McpSurface,
-    pub stream_id: u64,
-    pub pending_resp: mcp.http.Response,
-    pub t0: i64,
-    pub keep_alive: bool,
-    pub next_rx: std.bytes.Bytes,
-    pub sse_started: bool,
-    pub last_ping_ms: i64,
-}
-
 pub fn try_prepare_slow_tool(
     mut st: DaemonState, job_id: u64, req: ToolRequest,
 ) -> Option<Result<SlowWorkItem, mcp.Tool.Result>> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
@@ -91,11 +78,8 @@ pub fn try_prepare_slow_tool(
     .Some(.Ok(.ApplyVerify { job_id, ws_root: ws.root, edit_summary: txt, edit_ok: ok, verify_cmd, verify_timeout_sec: ju64(r, "verifyTimeoutSec"), max_verify_chars: ju64(r, "maxVerifyChars"), redact: st.cfg.secret_redaction }))
 }
 
-pub fn execute_slow_item(move item: SlowWorkItem) -> SlowWorkResult needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+priv fn execute_slow_item_non_search(move item: SlowWorkItem) -> SlowWorkResult needs { std.sys.Fs, std.sys.Process } {
     match move item {
-        .BatchSearch { job_id, ws, queries, max_chars, redact, seed_walks, ts } => {
-            .SearchDone { job_id, outcome: run_batch_search_parallel(ws, queries, max_chars, redact, seed_walks, ts) }
-        }
         .RunChecks { job_id, cwd, session_id, commands, concurrency, timeout_sec, output_mode, max_chars, redact } => {
             let outcome = run_checks_detailed(Workspace { root: cwd.clone(), ignore: agy_core.IgnoreSet.empty() }, commands, concurrency, timeout_sec, output_mode, max_chars, redact)
             .ChecksDone { job_id, cwd, session_id, outcome }
@@ -106,6 +90,25 @@ pub fn execute_slow_item(move item: SlowWorkItem) -> SlowWorkResult needs { std.
             let (vsec, vok) = run_verify_subprocess(ws_root, verify_cmd, verify_timeout_sec, max_verify_chars)
             .Direct { job_id, text: agy_core.redact_secrets(agy_core.truncate_utf8_bytes("${edit_summary}${vsec}", agy_core.MAX_INLINE_BYTES), redact).text, ok: edit_ok && vok }
         }
+        .BatchSearch { job_id, .. } => .Direct { job_id, text: "unexpected batch_search in non-search runner", ok: false },
+    }
+}
+
+pub fn execute_slow_item_sync(move item: SlowWorkItem) -> SlowWorkResult needs { std.sys.Fs, std.sys.Process } {
+    match move item {
+        .BatchSearch { job_id, ws, queries, max_chars, redact, .. } => {
+            .Direct { job_id, text: run_batch_search(ws, queries, max_chars, redact), ok: true }
+        }
+        other => execute_slow_item_non_search(move other),
+    }
+}
+
+pub fn execute_slow_item(move item: SlowWorkItem) -> SlowWorkResult needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    match move item {
+        .BatchSearch { job_id, ws, queries, max_chars, redact, seed_walks, ts } => {
+            .SearchDone { job_id, outcome: run_batch_search_parallel(ws, queries, max_chars, redact, seed_walks, ts) }
+        }
+        other => execute_slow_item_non_search(move other),
     }
 }
 
@@ -148,18 +151,18 @@ priv fn slow_item_meta(item: SlowWorkItem) -> (u64, str) {
     }
 }
 
-pub fn slow_worker_loop(work_ch: std.sync.Channel<SlowWorkItem>, done_ch: std.sync.Channel<SlowWorkerMsg>, waker: std.sys.Waker) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+pub fn slow_worker_loop(work_ch: std.sync.Channel<SlowWorkItem>, done_ch: std.sync.Channel<SlowWorkerMsg>, handle: http.ServerHandle) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     loop {
         match try { std.sync.Channel.recv(work_ch)? } {
             .Ok(item) => {
                 let (job_id, label) = slow_item_meta(item)
                 let _ = std.sync.Channel.try_send(done_ch, .Progress { job_id, progress: 0.1, total: .Some(1.0), message: "executing $label" })
-                std.sys.Waker.wake(waker)
+                handle.wake()
                 let r = execute_slow_item(move item)
                 let _ = std.sync.Channel.try_send(done_ch, .Progress { job_id, progress: 0.9, total: .Some(1.0), message: "finalizing $label" })
-                std.sys.Waker.wake(waker)
+                handle.wake()
                 let _ = std.sync.Channel.send(done_ch, .Done { res: move r })
-                std.sys.Waker.wake(waker)
+                handle.wake()
             }
             .Err(_) => break,
         }

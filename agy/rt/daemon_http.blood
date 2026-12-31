@@ -1,17 +1,7 @@
-/// Pure C/S HTTP/1.1 Keep-Alive reactor (3 endpoints: `/mcp*`, `/health`, `/rpc`) and JSON-RPC 2.0 client helpers.
+/// C10K `http.BoundServer` + `http.Exchange` daemon adapter (3 endpoints: `/mcp*`, `/health`, `/rpc`) and JSON-RPC 2.0 client helpers.
 namespace agy_rt
 
-priv const MAX_ACTIVE_CONNS: u64 = 64u64
-priv const IDLE_CONN_TIMEOUT_MS: i64 = 30000i64
-priv const MAX_HTTP_BODY: u64 = 4194304u64
-
-priv linear struct ActiveConn {
-    token: u64,
-    cfd: std.os.Fd,
-    rx: std.bytes.Bytes,
-    scan: u64,
-    last_active_ms: i64,
-}
+pub const MAX_HTTP_BODY: u64 = 4194304u64
 
 priv fn json_resp(status: u16, body: str) -> http.Response {
     http.Response.text(status, body.clone()).with_content_type("application/json")
@@ -36,22 +26,14 @@ priv fn check_request_auth(cfg: agy_core.Config, is_health: bool, req: http.Requ
     .None
 }
 
-priv fn req_wants_close(req: http.Request, active_count: u64) -> bool {
-    if active_count >= MAX_ACTIVE_CONNS { return true }
-    match req.header("connection") {
-        .Some(c) => agy_core.ascii_lower(c).contains("close"),
-        .None => false,
-    }
-}
-
-priv fn send_http_resp(cfd: std.os.Fd, move resp: http.Response, mut date_cache: http.DateCache, mut tx: std.bytes.Bytes, close: bool) -> bool needs { std.sys.Net, std.sys.Clock } {
-    tx.clear()
-    http.write_response(mut tx, move resp, date_cache.now().date, close, .Full)
-    (try { std.sys.Net.send(cfd, tx.view_of())? }) is .Ok(_)
-}
-
 priv fn surface_from_path(path: str) -> McpSurface {
     if path == "/mcp/fast" { .Fast } else if path == "/mcp/context" { .Context } else { .Unified }
+}
+
+priv fn surface_from_route(route_id: u32) -> McpSurface {
+    if route_id >= 16u32 && route_id <= 18u32 { .Fast }
+    else if route_id >= 19u32 && route_id <= 21u32 { .Context }
+    else { .Unified }
 }
 
 priv fn mcp_req_headers(req: http.Request) -> (str, str, str) {
@@ -296,339 +278,324 @@ pub fn call_daemon_http(mut st: DaemonState, method: str, target: str, headers: 
     }
 }
 
-priv fn take_conn_by_token(mut conns: Vec<ActiveConn>, tok: u64) -> Option<ActiveConn> needs { std.sys.Net } {
-    let old = std.mem.take(mut conns)
-    let kept: Vec<ActiveConn> = Vec.new_linear<ActiveConn>()
-    let found: Vec<ActiveConn> = Vec.new_linear<ActiveConn>()
-    while old.len_linear() > 0u64 {
-        if (try old.pop_linear()) is .Ok(c) {
-            if c.token == tok && found.len_linear() == 0u64 { found.push_linear(move c) } else { kept.push_linear(move c) }
-        } else { break }
-    }
-    Vec.drain_with<ActiveConn>(move old) { move c => let ActiveConn { cfd, .. } = move c; std.sys.Net.close_quiet(move cfd) }
-    Vec.drain_with<ActiveConn>(move kept) { move c => conns.push_linear(move c) }
-    let res = match try found.pop_linear() { .Ok(c) => .Some(move c), .Err(_) => .None }
-    Vec.drain_with<ActiveConn>(move found) { move c => let ActiveConn { cfd, .. } = move c; std.sys.Net.close_quiet(move cfd) }
-    res
+priv fn add_daemon_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    let pol = http.RoutePolicy { max_body: .Some(MAX_HTTP_BODY) }
+    b.add(.Get, "/health", 1u32, pol)?
+    b.add(.Post, "/rpc", 2u32, pol)?
+    b.add(.Post, "/mcp", 10u32, pol)?
+    b.add(.Get, "/mcp", 11u32, pol)?
+    b.add(.Delete, "/mcp", 12u32, pol)?
+    b.add(.Post, "/mcp/unified", 13u32, pol)?
+    b.add(.Get, "/mcp/unified", 14u32, pol)?
+    b.add(.Delete, "/mcp/unified", 15u32, pol)?
+    b.add(.Post, "/mcp/fast", 16u32, pol)?
+    b.add(.Get, "/mcp/fast", 17u32, pol)?
+    b.add(.Delete, "/mcp/fast", 18u32, pol)?
+    b.add(.Post, "/mcp/context", 19u32, pol)?
+    b.add(.Get, "/mcp/context", 20u32, pol)?
+    b.add(.Delete, "/mcp/context", 21u32, pol)?
 }
 
-priv fn register_active(mut poller: std.sys.Poller, mut conns: Vec<ActiveConn>, mut next_tok: u64, move cfd: std.os.Fd, move rx: std.bytes.Bytes, scan: u64, ts: i64) needs { std.sys.Net, std.sys.Poll } {
-    let tok = next_tok; next_tok += 1u64
-    if (try { std.sys.Poll.register_fd(mut poller, cfd.borrow(), std.sys.Token { raw: tok }, std.sys.Interest.of(.Readable))? }) is .Err(_) {
-        std.sys.Net.close_quiet(move cfd); return
-    }
-    conns.push_linear(ActiveConn { token: tok, cfd: move cfd, rx: move rx, scan, last_active_ms: ts })
+priv fn record_req_latency(mut st: DaemonState, t0: i64) needs { std.sys.Clock } {
+    let dur = now_ms() - t0
+    st.record_latency(if dur > 0i64 { dur.to_u64() } else { 0u64 })
 }
 
-priv fn finish_slow_results(
-    mut st: DaemonState, done_ch: std.sync.Channel<SlowWorkerMsg>, mut pending: Vec<PendingSlowConn>,
-    mut poller: std.sys.Poller, mut conns: Vec<ActiveConn>, mut ready_pipelined: Vec<ActiveConn>,
-    mut next_tok: u64, mut date_cache: http.DateCache, mut tx: std.bytes.Bytes,
-) needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll } {
-    loop {
-        let .Ok(msg) = std.sync.Channel.try_recv(done_ch) else { break }
-        let res = match move msg {
-            .Progress { job_id, progress, total, message } => {
-                forward_pending_sse_progress(mut st, mut pending, job_id, progress, total, message, mut tx, now_ms())
-                st.metrics.slow_jobs_in_flight = pending.len_linear()
-                continue
+pub fn daemon_exchange_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    add_daemon_routes(mut b)?
+}
+
+pub fn daemon_exchange_check_head(rt: DaemonRuntimeHandle, meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+    std.sync.Shared.with<std.sync.Mutex<DaemonRuntime>, http.ExchangeHeadVerdict>(rt.raw) { m =>
+        std.sync.Mutex.with<DaemonRuntime, http.ExchangeHeadVerdict>(m) { r =>
+            if check_request_auth(r.st.cfg, meta.route_id == 1u32, req) is .Some(err_resp) {
+                return .Reply(move err_resp)
             }
-            .Done { res } => move res,
+            .Proceed
         }
-        let (done_id, tool_res) = finalize_slow_result(mut st, move res)
-        if st.mcp.job_tasks.remove(done_id) is .Some(task_id) {
-            st.mcp.complete_task(task_id, tool_res, now_ms(), std.sys.Clock.now())
-            continue
-        }
-        let old_p = std.mem.take(mut pending)
-        let kept: Vec<PendingSlowConn> = Vec.new_linear<PendingSlowConn>()
-        let found: Vec<PendingSlowConn> = Vec.new_linear<PendingSlowConn>()
-        while old_p.len_linear() > 0u64 {
-            if (try old_p.pop_linear()) is .Ok(p) {
-                if p.job_id == done_id && found.len_linear() == 0u64 { found.push_linear(move p) } else { kept.push_linear(move p) }
-            } else { break }
-        }
-        Vec.drain_with<PendingSlowConn>(move old_p) { move pc => let PendingSlowConn { cfd, surface, stream_id, .. } = move pc; st.mcp.disconnect(surface, stream_id); std.sys.Net.close_quiet(move cfd) }
-        Vec.drain_with<PendingSlowConn>(move kept) { move pc => pending.push_linear(move pc) }
-        if (try found.pop_linear()) is .Ok(pc) {
-            let PendingSlowConn { job_id: _, cfd, surface, stream_id, pending_resp, t0, keep_alive, next_rx, sse_started, last_ping_ms: _ } = move pc
-            let _ = st.mcp.reply_tool(surface, stream_id, move tool_res)
-            let now = now_ms()
-            let close = !keep_alive || conns.len_linear() >= MAX_ACTIVE_CONNS
-            let sent = if sse_started {
-                let frames = st.mcp.take_stream_frames(surface, stream_id)
-                let ok = send_sse_chunk(cfd, frames.bytes.view_of(), mut tx) && send_sse_end(cfd, mut tx)
-                if !frames.finished { st.mcp.disconnect(surface, stream_id) }
-                ok
-            } else {
-                send_http_resp(cfd, st.mcp.finish_http_response(surface, move pending_resp), mut date_cache, mut tx, close)
-            }
-            let dur = now - t0; st.record_latency(if dur > 0i64 { dur.to_u64() } else { 0u64 })
-            if sent && !close {
-                if next_rx.is_empty() { register_active(mut poller, mut conns, mut next_tok, move cfd, move next_rx, 0u64, now) }
-                else { ready_pipelined.push_linear(ActiveConn { token: 0u64, cfd: move cfd, rx: move next_rx, scan: 0u64, last_active_ms: now }) }
-            }
-            else { std.sys.Net.close_quiet(move cfd) }
-        }
-        Vec.drain_with<PendingSlowConn>(move found) { move pc => let PendingSlowConn { cfd, surface, stream_id, .. } = move pc; st.mcp.disconnect(surface, stream_id); std.sys.Net.close_quiet(move cfd) }
-        st.metrics.slow_jobs_in_flight = pending.len_linear()
     }
 }
 
-priv fn close_conn(mut poller: std.sys.Poller, registered: bool, move cfd: std.os.Fd) needs { std.sys.Net, std.sys.Poll } {
-    if registered { let _ = try { std.sys.Poll.deregister_fd(mut poller, cfd.borrow())? } }
-    std.sys.Net.close_quiet(move cfd)
-}
-
-priv fn keep_conn_alive(mut poller: std.sys.Poller, mut conns: Vec<ActiveConn>, mut next_tok: u64, registered: bool, existing_tok: u64, move cfd: std.os.Fd, move rx: std.bytes.Bytes, scan: u64, ts: i64) needs { std.sys.Net, std.sys.Poll } {
-    if registered { conns.push_linear(ActiveConn { token: existing_tok, cfd: move cfd, rx: move rx, scan, last_active_ms: ts }) }
-    else { register_active(mut poller, mut conns, mut next_tok, move cfd, move rx, scan, ts) }
-}
-
-priv fn process_conn(
-    mut st: DaemonState, move cfd: std.os.Fd, move rx: std.bytes.Bytes, mut scan: u64,
-    registered: bool, existing_tok: u64,
-    mut poller: std.sys.Poller, mut conns: Vec<ActiveConn>, mut next_tok: u64,
-    mut date_cache: http.DateCache, mut tx: std.bytes.Bytes, work_ch: std.sync.Channel<SlowWorkItem>, mut pending: Vec<PendingSlowConn>, mut sse_conns: Vec<SseListenConn>,
-) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.tasks.Tasks, http.Client } {
-    let limits = http.ConnLimits { max_body: MAX_HTTP_BODY }
-    let ts = now_ms()
-    let peer_eof = false
-    loop {
-        if rx.len() > MAX_HTTP_BODY + 65536u64 { close_conn(mut poller, registered, move cfd); return }
-        match try { std.sys.Net.recv_upto(cfd, mut rx, 65536u64)? } {
-            .Ok(0u64) => { peer_eof = true; break }
-            .Ok(_) => continue,
-            .Err(_) => break,
+pub fn daemon_exchange_handle(
+    rt: DaemonRuntimeHandle, work_ch: std.sync.Channel<SlowWorkItem>, handle: http.ServerHandle,
+    meta: http.RequestMeta, mut req: http.Request,
+) -> http.Outcome needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, http.Client } {
+    if meta.match_status == 404u16 { return .Reply(http.Response.status_json(404u16)) }
+    if meta.match_status == 405u16 { return .Reply(http.Response.wrong_method("POST, GET, DELETE")) }
+    let t0 = now_ms()
+    let rid = meta.route_id
+    if rid == 1u32 {
+        let resp = std.sync.Shared.with<std.sync.Mutex<DaemonRuntime>, http.Response>(rt.raw) { m =>
+            std.sync.Mutex.with<DaemonRuntime, http.Response>(m) { mut r =>
+                let out = json_resp(200u16, r.st.render_health_json(now_ms()))
+                record_req_latency(mut r.st, t0)
+                out
+            }
+        }
+        return .Reply(move resp)
+    }
+    if rid == 2u32 {
+        let (resp, want_stop) = std.sync.Shared.with<std.sync.Mutex<DaemonRuntime>, (http.Response, bool)>(rt.raw) { m =>
+            std.sync.Mutex.with<DaemonRuntime, (http.Response, bool)>(m) { mut r =>
+                let out = handle_rpc_post(mut r.st, req)
+                let stop = r.st.shutdown_requested
+                record_req_latency(mut r.st, t0)
+                (move out, stop)
+            }
+        }
+        if want_stop { handle.shutdown() }
+        return .Reply(move resp)
+    }
+    let surf = surface_from_route(rid)
+    if rid == 12u32 || rid == 15u32 || rid == 18u32 || rid == 21u32 {
+        let (resp, woke) = std.sync.Shared.with<std.sync.Mutex<DaemonRuntime>, (http.Response, bool)>(rt.raw) { m =>
+            std.sync.Mutex.with<DaemonRuntime, (http.Response, bool)>(m) { mut r =>
+                let sid = (req.header("mcp-session-id") ?? "").trim()
+                let did_wake = false
+                let out = match r.st.mcp.handle_http(surf, req) {
+                    .Ok(o) => {
+                        let mcp.http.Outcome { response, closed_streams, .. } = move o
+                        did_wake = r.mark_streams_closed(closed_streams)
+                        r.st.mcp.finish_http_response(surf, move response)
+                    }
+                    .Err(msg) => http.Response.error_json(500u16, "mcp_error", msg),
+                }
+                if !sid.is_empty() { r.st.mcp.mark_deleted(sid, now_ms()) }
+                record_req_latency(mut r.st, t0)
+                (move out, did_wake)
+            }
+        }
+        if woke { handle.wake() }
+        return .Reply(move resp)
+    }
+    if rid == 11u32 || rid == 14u32 || rid == 17u32 || rid == 20u32 {
+        let (outcome, woke) = std.sync.Shared.with<std.sync.Mutex<DaemonRuntime>, (http.Outcome, bool)>(rt.raw) { m =>
+            std.sync.Mutex.with<DaemonRuntime, (http.Outcome, bool)>(m) { mut r =>
+                let did_wake = false
+                let out = match run_mcp_with_rehydrate(mut r.st, surf, req) {
+                    .Ok(o) => {
+                        let mcp.http.Outcome { response, stream_id, closed_streams, .. } = move o
+                        did_wake = r.mark_streams_closed(closed_streams)
+                        if stream_id is .Some(sid_stream) && response.body is .Sse { initial, .. } {
+                            let head = response_head_from_mcp(response)
+                            let out_buf = std.bytes.Bytes.new()
+                            if !initial.is_empty() { out_buf.push_bytes(initial.view_of()) }
+                            let ka = mcp.http.format_sse_keepalive()
+                            out_buf.push_bytes(ka.view_of())
+                            r.flights.insert(meta.request_id, .SseListen { surface: surf, stream_id: sid_stream, last_ping_ms: t0, out_buf, closed: false })
+                            r.stream_to_flight.insert(sid_stream, meta.request_id)
+                            http.Outcome.Pull { head, flight: http.FlightId.new(meta.request_id) }
+                        } else {
+                            http.Outcome.Reply(r.st.mcp.finish_http_response(surf, move response))
+                        }
+                    }
+                    .Err(msg) => http.Outcome.Reply(http.Response.error_json(500u16, "mcp_error", msg)),
+                }
+                record_req_latency(mut r.st, t0)
+                (move out, did_wake)
+            }
+        }
+        if woke { handle.wake() }
+        return move outcome
+    }
+    let step = std.sync.Shared.with<std.sync.Mutex<DaemonRuntime>, McpPostOutcome>(rt.raw) { m =>
+        std.sync.Mutex.with<DaemonRuntime, McpPostOutcome>(m) { mut r =>
+            run_mcp_post(mut r.st, surf, req, true, t0)
         }
     }
-    loop {
-        match http.next_request_with_limits(rx.view_of(), mut scan, limits) {
-            .More => {
-                if peer_eof { close_conn(mut poller, registered, move cfd); return }
-                keep_conn_alive(mut poller, mut conns, mut next_tok, registered, existing_tok, move cfd, move rx, scan, ts); return
+    match move step {
+        .Immediate { resp } => {
+            std.sync.Shared.with<std.sync.Mutex<DaemonRuntime>, ()>(rt.raw) { m =>
+                std.sync.Mutex.with<DaemonRuntime, ()>(m) { mut r => record_req_latency(mut r.st, t0) }
             }
-            .Refused { status, .. } => { let _ = send_http_resp(cfd, http.Response.status_json(status), mut date_cache, mut tx, true); close_conn(mut poller, registered, move cfd); return }
-            .Whole { req: wire } => {
-                let wlen = wire.wire_len()
-                let tail = std.bytes.Bytes.new()
-                if wlen < rx.len() { let tv = rx.view_of(); tail.push_bytes(tv[wlen..rx.len()]) }
-                let req_rx = move rx
-                let next_rx = if tail.is_empty() { std.bytes.Bytes.new() } else { move tail }
-                scan = 0u64
-                let req = http.Request.from_wire(wire, move req_rx)
-                let close = peer_eof || req_wants_close(req, conns.len_linear())
-                let path = match try { std.text.from_utf8_slice(req.path())? } { .Ok(s) => s, .Err(_) => "" }
-                let t0 = now_ms()
-                let is_mcp_path = path == "/mcp" || path == "/mcp/unified" || path == "/mcp/fast" || path == "/mcp/context"
-                if is_mcp_path && req.method() == .Get && check_request_auth(st.cfg, false, req) is .None {
-                    let surf = surface_from_path(path)
-                    match run_mcp_with_rehydrate(mut st, surf, req) {
-                        .Ok(o) => {
-                            let mcp.http.Outcome { response, stream_id, closed_streams, .. } = move o
-                            close_sse_streams(mut poller, mut sse_conns, closed_streams, mut tx)
-                            if response.body is .Sse { .. } && stream_id is .Some(sid_stream) {
-                                let ka = mcp.http.format_sse_keepalive()
-                                let ok = send_sse_head(cfd, response, date_cache.now().date, mut tx, close) && send_sse_chunk(cfd, ka.view_of(), mut tx)
-                                let dur = now_ms() - t0; st.record_latency(if dur > 0i64 { dur.to_u64() } else { 0u64 })
-                                if !ok { st.mcp.disconnect(surf, sid_stream); close_conn(mut poller, registered, move cfd); return }
-                                if registered { let _ = try { std.sys.Poll.deregister_fd(mut poller, cfd.borrow())? } }
-                                if !register_sse_listen(mut poller, mut sse_conns, mut next_tok, move cfd, surf, sid_stream, !close, t0) { st.mcp.disconnect(surf, sid_stream) }
-                                return
+            .Reply(move resp)
+        }
+        .OffloadTask { job_id, task_id, item, resp } => {
+            match std.sync.Channel.try_send(work_ch, move item) {
+                .Ok(_) => {
+                    std.sync.Shared.with<std.sync.Mutex<DaemonRuntime>, ()>(rt.raw) { m =>
+                        std.sync.Mutex.with<DaemonRuntime, ()>(m) { mut r =>
+                            r.st.metrics.slow_jobs_offloaded += 1u64
+                            r.st.mcp.job_tasks.insert(job_id, task_id.clone())
+                            record_req_latency(mut r.st, t0)
+                        }
+                    }
+                    .Reply(move resp)
+                }
+                .Err(.Full { item: back }) | .Err(.Closed { item: back }) => {
+                    let done_opt: Option<SlowWorkResult> = .Some(execute_slow_item_sync(move back))
+                    std.sync.Shared.with<std.sync.Mutex<DaemonRuntime>, ()>(rt.raw) { m =>
+                        std.sync.Mutex.with<DaemonRuntime, ()>(m) { mut r =>
+                            if std.mem.take(mut done_opt) is .Some(done_res) {
+                                let (_, tr) = finalize_slow_result(mut r.st, move done_res)
+                                r.st.mcp.complete_task(task_id.clone(), tr, now_ms(), std.sys.Clock.now())
                             }
-                            let sent = send_http_resp(cfd, st.mcp.finish_http_response(surf, move response), mut date_cache, mut tx, close)
-                            if close || !sent { close_conn(mut poller, registered, move cfd); return }
-                        }
-                        .Err(msg) => {
-                            let sent = send_http_resp(cfd, http.Response.error_json(500u16, "mcp_error", msg), mut date_cache, mut tx, close)
-                            if close || !sent { close_conn(mut poller, registered, move cfd); return }
+                            record_req_latency(mut r.st, t0)
                         }
                     }
-                    let dur = now_ms() - t0; st.record_latency(if dur > 0i64 { dur.to_u64() } else { 0u64 })
-                    rx = move next_rx
-                    if rx.is_empty() { keep_conn_alive(mut poller, mut conns, mut next_tok, registered, existing_tok, move cfd, move rx, 0u64, now_ms()); return }
-                    continue
+                    .Reply(move resp)
                 }
-                if is_mcp_path && req.method() == .Delete && check_request_auth(st.cfg, false, req) is .None {
-                    let surf = surface_from_path(path)
-                    let sid = (req.header("mcp-session-id") ?? "").trim()
-                    let dr = match st.mcp.handle_http(surf, req) {
-                        .Ok(o) => {
-                            let mcp.http.Outcome { response, closed_streams, .. } = move o
-                            close_sse_streams(mut poller, mut sse_conns, closed_streams, mut tx)
-                            st.mcp.finish_http_response(surf, move response)
-                        }
-                        .Err(msg) => http.Response.error_json(500u16, "mcp_error", msg),
-                    }
-                    if !sid.is_empty() { st.mcp.mark_deleted(sid, now_ms()) }
-                    let dur = now_ms() - t0; st.record_latency(if dur > 0i64 { dur.to_u64() } else { 0u64 })
-                    let sent = send_http_resp(cfd, move dr, mut date_cache, mut tx, close)
-                    if close || !sent { close_conn(mut poller, registered, move cfd); return }
-                    rx = move next_rx
-                    if rx.is_empty() { keep_conn_alive(mut poller, mut conns, mut next_tok, registered, existing_tok, move cfd, move rx, 0u64, now_ms()); return }
-                    continue
-                }
-                let is_mcp_post = is_mcp_path && req.method() == .Post
-                if is_mcp_post && check_request_auth(st.cfg, false, req) is .None {
-                    let surf = surface_from_path(path)
-                    let resp = match move run_mcp_post(mut st, surf, req, true, t0) {
-                        .Immediate { resp } => move resp,
-                        .OffloadTask { job_id, task_id, item, resp } => {
-                            match std.sync.Channel.try_send(work_ch, move item) {
-                                .Ok(_) => {
-                                    st.metrics.slow_jobs_offloaded += 1u64
-                                    st.mcp.job_tasks.insert(job_id, task_id)
-                                    move resp
-                                }
-                                .Err(.Full { item: back }) | .Err(.Closed { item: back }) => {
-                                    let (_, tr) = finalize_slow_result(mut st, execute_slow_item(move back))
-                                    st.mcp.complete_task(task_id, tr, now_ms(), std.sys.Clock.now())
-                                    move resp
-                                }
+            }
+        }
+        .Offload { job_id, surface, stream_id, pending_resp, item, has_progress, tool_name } => {
+            match std.sync.Channel.try_send(work_ch, move item) {
+                .Ok(_) => {
+                    let pr_opt: Option<mcp.http.Response> = .Some(move pending_resp)
+                    std.sync.Shared.with<std.sync.Mutex<DaemonRuntime>, http.Outcome>(rt.raw) { m =>
+                        std.sync.Mutex.with<DaemonRuntime, http.Outcome>(m) { mut r =>
+                            r.st.metrics.slow_jobs_offloaded += 1u64
+                            let .Some(pr) = std.mem.take(mut pr_opt) else { return http.Outcome.Reply(http.Response.error_json(500u16, "internal_error", "missing pending response")) }
+                            let is_sse = has_progress && (pr.body is .Sse { .. })
+                            let head = response_head_from_mcp(pr)
+                            if !is_sse {
+                                let _ = try { head.headers.set("Content-Type", "application/json")? }
                             }
-                        }
-                        .Offload { job_id, surface, stream_id, pending_resp, item, has_progress, tool_name } => {
-                            match std.sync.Channel.try_send(work_ch, move item) {
-                                .Ok(_) => {
-                                    st.metrics.slow_jobs_offloaded += 1u64
-                                    let sse_started = false
-                                    if has_progress {
-                                        let _ = st.mcp.notify_progress(surface, stream_id, mcp.Progress { progress: 0.0, total: .Some(1.0), message: .Some("started $tool_name") })
-                                        let h_ok = send_sse_head(cfd, pending_resp, date_cache.now().date, mut tx, close)
-                                        let frames = st.mcp.take_stream_frames(surface, stream_id)
-                                        let c_ok = h_ok && send_sse_chunk(cfd, frames.bytes.view_of(), mut tx)
-                                        if !c_ok { st.mcp.disconnect(surface, stream_id); close_conn(mut poller, registered, move cfd); return }
-                                        sse_started = true
-                                    }
-                                    if registered { let _ = try { std.sys.Poll.deregister_fd(mut poller, cfd.borrow())? } }
-                                    pending.push_linear(PendingSlowConn { job_id, cfd: move cfd, surface, stream_id, pending_resp: move pending_resp, t0, keep_alive: !close, next_rx: move next_rx, sse_started, last_ping_ms: t0 })
-                                    st.metrics.slow_jobs_in_flight = pending.len_linear()
-                                    return
-                                }
-                                .Err(.Full { item: back }) | .Err(.Closed { item: back }) => {
-                                    // Queue full/closed: run the already-prepared item directly so apply_edits never runs twice.
-                                    let (_, tr) = finalize_slow_result(mut st, execute_slow_item(move back))
-                                    let _ = st.mcp.reply_tool(surface, stream_id, move tr)
-                                    st.mcp.finish_http_response(surface, move pending_resp)
-                                }
+                            let out_buf = std.bytes.Bytes.new()
+                            if is_sse && pr.body is .Sse { initial, .. } && !initial.is_empty() {
+                                out_buf.push_bytes(initial.view_of())
                             }
+                            if is_sse {
+                                let _ = r.st.mcp.notify_progress(surface, stream_id, mcp.Progress { progress: 0.0, total: .Some(1.0), message: .Some("started $tool_name") })
+                                let frames = r.st.mcp.take_stream_frames(surface, stream_id)
+                                if !frames.bytes.is_empty() { out_buf.push_bytes(frames.bytes.view_of()) }
+                            }
+                            r.flights.insert(meta.request_id, .SlowPost { job_id, surface, stream_id, pending_resp: move pr, t0, is_sse, last_ping_ms: t0, out_buf, done: false })
+                            r.job_to_flight.insert(job_id, meta.request_id)
+                            r.st.metrics.slow_jobs_in_flight = r.job_to_flight.len()
+                            http.Outcome.Pull { head, flight: http.FlightId.new(meta.request_id) }
                         }
                     }
-                    let dur = now_ms() - t0; st.record_latency(if dur > 0i64 { dur.to_u64() } else { 0u64 })
-                    let sent = send_http_resp(cfd, move resp, mut date_cache, mut tx, close)
-                    if close || !sent { close_conn(mut poller, registered, move cfd); return }
-                    rx = move next_rx
-                    if rx.is_empty() { keep_conn_alive(mut poller, mut conns, mut next_tok, registered, existing_tok, move cfd, move rx, 0u64, now_ms()); return }
-                    continue
                 }
-                let sent = send_http_resp(cfd, dispatch_daemon_http(mut st, req), mut date_cache, mut tx, close)
-                if close || !sent { close_conn(mut poller, registered, move cfd); return }
-                rx = move next_rx
-                if rx.is_empty() { keep_conn_alive(mut poller, mut conns, mut next_tok, registered, existing_tok, move cfd, move rx, 0u64, now_ms()); return }
+                .Err(.Full { item: back }) | .Err(.Closed { item: back }) => {
+                    // Queue full/closed: run the already-prepared item directly so apply_edits never runs twice.
+                    let done_opt: Option<SlowWorkResult> = .Some(execute_slow_item_sync(move back))
+                    let pr_opt: Option<mcp.http.Response> = .Some(move pending_resp)
+                    let resp = std.sync.Shared.with<std.sync.Mutex<DaemonRuntime>, http.Response>(rt.raw) { m =>
+                        std.sync.Mutex.with<DaemonRuntime, http.Response>(m) { mut r =>
+                            let .Some(pr) = std.mem.take(mut pr_opt) else { return http.Response.error_json(500u16, "internal_error", "missing pending response") }
+                            if std.mem.take(mut done_opt) is .Some(done_res) {
+                                let (_, tr) = finalize_slow_result(mut r.st, move done_res)
+                                let _ = r.st.mcp.reply_tool(surface, stream_id, move tr)
+                            }
+                            record_req_latency(mut r.st, t0)
+                            r.st.mcp.finish_http_response(surface, move pr)
+                        }
+                    }
+                    .Reply(move resp)
+                }
             }
         }
     }
 }
 
-priv fn sweep_idle_conns(mut poller: std.sys.Poller, mut conns: Vec<ActiveConn>, ts: i64) needs { std.sys.Net, std.sys.Poll } {
-    let old = std.mem.take(mut conns)
-    while old.len_linear() > 0u64 {
-        if (try old.pop_linear()) is .Ok(c) {
-            if (ts - c.last_active_ms) >= IDLE_CONN_TIMEOUT_MS {
-                let ActiveConn { cfd, .. } = move c
-                let _ = try { std.sys.Poll.deregister_fd(mut poller, cfd.borrow())? }
-                std.sys.Net.close_quiet(move cfd)
-            } else { conns.push_linear(move c) }
-        } else { break }
-    }
-    Vec.drain_with<ActiveConn>(move old) { move c => let ActiveConn { cfd, .. } = move c; std.sys.Net.close_quiet(move cfd) }
-}
-
-pub fn serve_daemon_loop(mut st: DaemonState, listener: std.os.Fd, signals: std.sys.SignalWatcher) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks, http.Client } fails { std.sys.IoError } {
-    std.sys.Net.set_nonblocking(listener, true)?
-    let poller = std.sys.Poll.open()?
-    defer { let _ = try { std.sys.Poll.close(mut poller)? } }
-    std.sys.Poll.register_fd(mut poller, listener.borrow(), std.sys.Token { raw: 1u64 }, std.sys.Interest.of(.Readable))?
-    if std.sys.Signals.poll_fd(signals) is .Some(sfd) { std.sys.Poll.register_fd(mut poller, sfd, std.sys.Token { raw: 2u64 }, std.sys.Interest.of(.Readable))? }
-    let waker = std.sys.Poller.waker(mut poller, std.sys.Token { raw: 3u64 })?
-    defer std.sys.Waker.release(move waker)
-    let work_ch: std.sync.Channel<SlowWorkItem> = std.sync.Channel.new<SlowWorkItem>(64u64)
-    let done_ch: std.sync.Channel<SlowWorkerMsg> = std.sync.Channel.new<SlowWorkerMsg>(128u64)
-    let date_cache = http.DateCache.new()
-    let tx = std.bytes.Bytes.with_capacity(16384u64)
-    let events: Vec<std.sys.PollEvent> = []
-    let last_tick = now_ms(); let tick_ms = st.cfg.daemon_tick_ms.to_i64()
-    let pending: Vec<PendingSlowConn> = Vec.new_linear<PendingSlowConn>()
-    let sse_conns: Vec<SseListenConn> = Vec.new_linear<SseListenConn>()
-    let conns: Vec<ActiveConn> = Vec.new_linear<ActiveConn>()
-    let ready_pipelined: Vec<ActiveConn> = Vec.new_linear<ActiveConn>()
-    let next_tok = 100u64
-    scope {
-        let w1: std.tasks.Task<(), std.tasks.NoError> = fork { let lw = std.sys.Waker.share(waker); defer std.sys.Waker.release(move lw); slow_worker_loop(work_ch, done_ch, lw) }
-        let w2: std.tasks.Task<(), std.tasks.NoError> = fork { let lw = std.sys.Waker.share(waker); defer std.sys.Waker.release(move lw); slow_worker_loop(work_ch, done_ch, lw) }
-        let w3: std.tasks.Task<(), std.tasks.NoError> = fork { let lw = std.sys.Waker.share(waker); defer std.sys.Waker.release(move lw); slow_worker_loop(work_ch, done_ch, lw) }
-        let w4: std.tasks.Task<(), std.tasks.NoError> = fork { let lw = std.sys.Waker.share(waker); defer std.sys.Waker.release(move lw); slow_worker_loop(work_ch, done_ch, lw) }
-        while !st.shutdown_requested {
-            if (try { std.sys.Signals.try_recv(signals)? }) is .Ok(.Some(_)) { break }
-            events.clear()
-            let _ = try { std.sys.Poll.wait(mut poller, mut events, .Some(st.cfg.daemon_tick_ms * 1_000_000u64))? }
-            finish_slow_results(mut st, done_ch, mut pending, mut poller, mut conns, mut ready_pipelined, mut next_tok, mut date_cache, mut tx)
-            while ready_pipelined.len_linear() > 0u64 {
-                if (try ready_pipelined.pop_linear()) is .Ok(ac) {
-                    let ActiveConn { token: _, cfd, rx, scan: _, last_active_ms: _ } = move ac
-                    let init_scan = 0u64
-                    process_conn(mut st, move cfd, move rx, mut init_scan, false, 0u64, mut poller, mut conns, mut next_tok, mut date_cache, mut tx, work_ch, mut pending, mut sse_conns)
-                } else { break }
-            }
-            for ev in events {
-                let tok = ev.token.raw
-                if tok >= 100u64 {
-                    if move take_conn_by_token(mut conns, tok) is .Some(ac) {
-                        let ActiveConn { token: _, cfd, rx, scan, last_active_ms: _ } = move ac
-                        process_conn(mut st, move cfd, move rx, mut scan, true, tok, mut poller, mut conns, mut next_tok, mut date_cache, mut tx, work_ch, mut pending, mut sse_conns)
-                    } else if move take_sse_by_token(mut sse_conns, tok) is .Some(sc) {
-                        let drain = std.bytes.Bytes.new()
-                        match try { std.sys.Net.recv_upto(sc.cfd, mut drain, 256u64)? } {
-                            .Ok(0u64) | .Err(_) => {
-                                let SseListenConn { cfd, surface, stream_id, .. } = move sc
-                                let _ = try { std.sys.Poll.deregister_fd(mut poller, cfd.borrow())? }
-                                st.mcp.disconnect(surface, stream_id)
-                                std.sys.Net.close_quiet(move cfd)
-                            }
-                            .Ok(_) => sse_conns.push_linear(move sc),
-                        }
-                    }
-                }
-            }
-            loop {
-                match try { std.sys.Net.accept_nonblocking(listener)? } {
-                    .Ok(cfd) => {
-                        let _ = try { std.sys.Net.set_nonblocking(cfd, true)? }
-                        let init_scan = 0u64
-                        process_conn(mut st, move cfd, std.bytes.Bytes.new(), mut init_scan, false, 0u64, mut poller, mut conns, mut next_tok, mut date_cache, mut tx, work_ch, mut pending, mut sse_conns)
-                    }
-                    .Err(_) => break,
-                }
-            }
+pub fn daemon_exchange_pull(
+    rt: DaemonRuntimeHandle, done_ch: std.sync.Channel<SlowWorkerMsg>,
+    flight: http.FlightId, mut out: std.bytes.Bytes,
+) -> http.PullStep needs { std.sys.Fs, std.sys.Clock } {
+    let fid = flight.raw()
+    std.sync.Shared.with<std.sync.Mutex<DaemonRuntime>, http.PullStep>(rt.raw) { m =>
+        std.sync.Mutex.with<DaemonRuntime, http.PullStep>(m) { mut r =>
             let ts = now_ms()
-            if ts - last_tick >= tick_ms {
-                last_tick = ts
-                sweep_idle_conns(mut poller, mut conns, ts)
-                sweep_sse_conns(mut st, mut poller, mut sse_conns, mut tx, ts)
-                sweep_pending_sse_keepalive(mut st, mut pending, mut tx, ts)
-                if daemon_tick(mut st, ts) is .Stop { break }
+            let _ = r.drain_slow_worker_msgs(done_ch, ts)
+            match r.flights.remove(fid) {
+                .None => http.PullStep.Done,
+                .Some(.SlowPost { job_id, surface, stream_id, pending_resp, t0, is_sse, last_ping_ms, out_buf, done }) => {
+                    if !out_buf.is_empty() {
+                        out.push_bytes(out_buf.view_of())
+                        out_buf.clear()
+                        if done {
+                            let _ = r.job_to_flight.remove(job_id)
+                            r.st.metrics.slow_jobs_in_flight = r.job_to_flight.len()
+                            return http.PullStep.Done
+                        }
+                        r.flights.insert(fid, .SlowPost { job_id, surface, stream_id, pending_resp, t0, is_sse, last_ping_ms, out_buf, done })
+                        return http.PullStep.More
+                    }
+                    if done {
+                        let _ = r.job_to_flight.remove(job_id)
+                        r.st.metrics.slow_jobs_in_flight = r.job_to_flight.len()
+                        return http.PullStep.Done
+                    }
+                    let next_ping = last_ping_ms
+                    let step = if is_sse && (ts - last_ping_ms) >= SSE_KEEPALIVE_INTERVAL_MS {
+                        out.push_str(": keepalive\n\n")
+                        next_ping = ts
+                        http.PullStep.More
+                    } else { http.PullStep.Wait }
+                    r.flights.insert(fid, .SlowPost { job_id, surface, stream_id, pending_resp, t0, is_sse, last_ping_ms: next_ping, out_buf, done })
+                    step
+                }
+                .Some(.SseListen { surface, stream_id, last_ping_ms, out_buf, closed }) => {
+                    let is_closed = closed
+                    let next_ping = last_ping_ms
+                    let frames = r.st.mcp.take_stream_frames(surface, stream_id)
+                    if !frames.bytes.is_empty() {
+                        out_buf.push_bytes(frames.bytes.view_of())
+                        next_ping = ts
+                    }
+                    if frames.finished { is_closed = true }
+                    if !out_buf.is_empty() {
+                        out.push_bytes(out_buf.view_of())
+                        out_buf.clear()
+                        if is_closed {
+                            let _ = r.stream_to_flight.remove(stream_id)
+                            return http.PullStep.Done
+                        }
+                        r.flights.insert(fid, .SseListen { surface, stream_id, last_ping_ms: next_ping, out_buf, closed: is_closed })
+                        return http.PullStep.More
+                    }
+                    if is_closed {
+                        let _ = r.stream_to_flight.remove(stream_id)
+                        return http.PullStep.Done
+                    }
+                    let step = if (ts - last_ping_ms) >= SSE_KEEPALIVE_INTERVAL_MS {
+                        out.push_str(": keepalive\n\n")
+                        next_ping = ts
+                        http.PullStep.More
+                    } else { http.PullStep.Wait }
+                    r.flights.insert(fid, .SseListen { surface, stream_id, last_ping_ms: next_ping, out_buf, closed: is_closed })
+                    step
+                }
             }
         }
-        std.sync.Channel.close(work_ch)
-        std.tasks.Task.join_ok<()>(move w1); std.tasks.Task.join_ok<()>(move w2)
-        std.tasks.Task.join_ok<()>(move w3); std.tasks.Task.join_ok<()>(move w4)
     }
-    Vec.drain_with<ActiveConn>(move conns) { move ac => let ActiveConn { cfd, .. } = move ac; let _ = try { std.sys.Poll.deregister_fd(mut poller, cfd.borrow())? }; std.sys.Net.close_quiet(move cfd) }
-    Vec.drain_with<ActiveConn>(move ready_pipelined) { move ac => let ActiveConn { cfd, .. } = move ac; std.sys.Net.close_quiet(move cfd) }
-    Vec.drain_with<PendingSlowConn>(move pending) { move pc => let PendingSlowConn { cfd, surface, stream_id, .. } = move pc; st.mcp.disconnect(surface, stream_id); std.sys.Net.close_quiet(move cfd) }
-    drain_sse_conns(mut st, mut poller, move sse_conns, mut tx)
-    std.sync.Channel.release<SlowWorkItem>(move work_ch)
-    std.sync.Channel.release<SlowWorkerMsg>(move done_ch)
+}
+
+pub fn daemon_exchange_on_close(rt: DaemonRuntimeHandle, meta: http.RequestMeta) {
+    std.sync.Shared.with<std.sync.Mutex<DaemonRuntime>, ()>(rt.raw) { m =>
+        std.sync.Mutex.with<DaemonRuntime, ()>(m) { mut r =>
+            match r.remove_flight(meta.request_id) {
+                .Some(.SlowPost { surface, stream_id, done, .. }) => {
+                    if !done && stream_id != 0u64 { r.st.mcp.disconnect(surface, stream_id) }
+                }
+                .Some(.SseListen { surface, stream_id, .. }) => {
+                    if stream_id != 0u64 { r.st.mcp.disconnect(surface, stream_id) }
+                }
+                .None => (),
+            }
+        }
+    }
+}
+
+pub fn daemon_ticker_on_tick(rt: DaemonRuntimeHandle, done_ch: std.sync.Channel<SlowWorkerMsg>) -> http.TickAction needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, http.Client } {
+    std.sync.Shared.with<std.sync.Mutex<DaemonRuntime>, http.TickAction>(rt.raw) { m =>
+        std.sync.Mutex.with<DaemonRuntime, http.TickAction>(m) { mut r =>
+            let ts = now_ms()
+            let _ = r.drain_slow_worker_msgs(done_ch, ts)
+            let tick_ms = r.st.cfg.daemon_tick_ms.to_i64()
+            if ts - r.last_tick_ms >= tick_ms {
+                r.last_tick_ms = ts
+                if daemon_tick(mut r.st, ts) is .Stop { return http.TickAction.Stop }
+            }
+            if r.st.shutdown_requested { http.TickAction.Stop } else { http.TickAction.Continue }
+        }
+    }
+}
+
+pub fn serve_daemon_bound(
+    move bound: http.BoundServer, signals: std.sys.SignalWatcher,
+) needs { http.Exchange, http.Ticker, http.SseHub, http.WorkerLane, http.PipeLane, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict } {
+    http.BoundServer.run_on_signals(move bound, signals)?
 }
 
 pub fn daemon_health_get(cfg: agy_core.Config) -> Result<str, str> needs { http.Client } {

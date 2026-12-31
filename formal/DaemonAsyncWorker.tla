@@ -1,12 +1,12 @@
 ---- MODULE DaemonAsyncWorker ----
 EXTENDS Naturals, FiniteSets
 
-\* Models v0.3.0 single-reactor epoll HTTP/1.1 Keep-Alive daemon with bounded
-\* slow-worker queue, PendingSlowConn fd ownership, DELETE /mcp tombstone,
-\* and cross-session edit lock mutual exclusion.
+\* Models the BoundServer/Exchange daemon with Reactor-owned connection slots,
+\* bounded slow-worker queue, FlightTable (flights) ownership + on_close cleanup,
+\* DELETE /mcp tombstone, and cross-session edit lock mutual exclusion.
 VARIABLES
-    fds,            \* fd -> "free" | "active" | "pending" | "closed"
-    queue,          \* sequence/set of pending job ids (bounded by MaxQ)
+    fds,            \* slot -> "free" | "active" | "pending" | "closed"
+    queue,          \* set of in-flight job ids mapped in job_to_flight (bounded by MaxQ)
     deletedSids,    \* set of session ids explicitly deleted via DELETE /mcp
     activeSids,     \* set of session ids currently in mcp_sessions
     locks,          \* path -> 0 (free) | session id (1 or 2)
@@ -33,6 +33,7 @@ Accept(f) ==
     /\ fds' = [fds EXCEPT ![f] = "active"]
     /\ UNCHANGED <<queue, deletedSids, activeSids, locks, shutdown>>
 
+\* Exchange.handle enqueues SlowWorkItem outside Mutex and inserts FlightKind.SlowPost (Outcome.Pull).
 OffloadSlow(f, s) ==
     /\ ~shutdown
     /\ fds[f] = "active"
@@ -42,10 +43,11 @@ OffloadSlow(f, s) ==
             /\ queue' = queue \cup {f}
             /\ activeSids' = activeSids \ {s}
             /\ UNCHANGED <<deletedSids, locks, shutdown>>
-       ELSE \* Queue full: synchronous fallback, fd closed cleanly or stays active.
+       ELSE \* Queue full: synchronous fallback via execute_slow_item -> Outcome.Reply.
             /\ fds' = [fds EXCEPT ![f] = "closed"]
             /\ UNCHANGED <<queue, deletedSids, activeSids, locks, shutdown>>
 
+\* Exchange.pull drains done_ch -> PullStep.Done (Reactor flushes chunked terminator then closes).
 CompleteSlow(f, s, keepAlive) ==
     /\ fds[f] = "pending"
     /\ f \in queue
@@ -106,5 +108,5 @@ BoundedQueue ==
     Cardinality(queue) <= MaxQ
 
 EditLockMutualExclusion ==
-    \A p \in Paths : locks[p] \in {0, 1, 2}
+    \A p \in Paths : locks[p] \in {0} \cup Sids
 ====

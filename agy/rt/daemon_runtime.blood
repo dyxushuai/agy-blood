@@ -1,0 +1,194 @@
+/// Single-owner runtime state wrapping `DaemonState` and active `Outcome.Pull` flights for `http.BoundServer`.
+namespace agy_rt
+
+pub enum FlightKind {
+    SlowPost {
+        job_id: u64,
+        surface: McpSurface,
+        stream_id: u64,
+        pending_resp: mcp.http.Response,
+        t0: i64,
+        is_sse: bool,
+        last_ping_ms: i64,
+        out_buf: std.bytes.Bytes,
+        done: bool,
+    },
+    SseListen {
+        surface: McpSurface,
+        stream_id: u64,
+        last_ping_ms: i64,
+        out_buf: std.bytes.Bytes,
+        closed: bool,
+    },
+}
+
+pub linear struct DaemonRuntime {
+    pub st: DaemonState,
+    pub flights: std.Map<u64, FlightKind>,
+    pub job_to_flight: std.Map<u64, u64>,
+    pub stream_to_flight: std.Map<u64, u64>,
+    pub last_tick_ms: i64,
+}
+
+pub fn open_daemon_runtime_mutex(move st: DaemonState, ts: i64) -> std.sync.Mutex<DaemonRuntime> {
+    std.sync.Mutex.new<DaemonRuntime>(DaemonRuntime {
+        st: move st,
+        flights: std.Map.new(),
+        job_to_flight: std.Map.new(),
+        stream_to_flight: std.Map.new(),
+        last_tick_ms: ts,
+    })
+}
+
+pub linear struct DaemonRuntimeHandle {
+    pub raw: std.sync.Shared<std.sync.Mutex<DaemonRuntime>>,
+}
+
+pub fn open_daemon_runtime_shared(move st: DaemonState, ts: i64) -> DaemonRuntimeHandle {
+    DaemonRuntimeHandle { raw: std.sync.Shared.new<std.sync.Mutex<DaemonRuntime>>(open_daemon_runtime_mutex(move st, ts)) }
+}
+
+pub fn response_head_from_mcp(resp: mcp.http.Response) -> http.ResponseHead {
+    let head = http.ResponseHead.new(resp.status)
+    for i in 0..resp.headers.len() {
+        let name = resp.headers[i].name
+        let low = agy_core.ascii_lower(name)
+        if low == "connection" || low == "transfer-encoding" || low == "content-length" { continue }
+        let _ = try { head.headers.append(name, resp.headers[i].value)? }
+    }
+    head
+}
+
+pub fn push_http_body_bytes(mut out: std.bytes.Bytes, move body: http.Body) {
+    match move body {
+        .Text(s) => out.push_str(s),
+        .Bytes(bs) => out.push_bytes(bs.view_of()),
+        .Empty | .SizedEmpty(_) => (),
+    }
+}
+
+pub fn DaemonRuntime.remove_flight(mut rt: DaemonRuntime, req_id: u64) -> Option<FlightKind> {
+    let removed = rt.flights.remove(req_id)
+    match removed {
+        .Some(.SlowPost { job_id, .. }) => {
+            let _ = rt.job_to_flight.remove(job_id)
+        }
+        .Some(.SseListen { stream_id, .. }) => {
+            let _ = rt.stream_to_flight.remove(stream_id)
+        }
+        .None => (),
+    }
+    rt.st.metrics.slow_jobs_in_flight = rt.job_to_flight.len()
+    removed
+}
+
+pub fn DaemonRuntime.mark_streams_closed(mut rt: DaemonRuntime, closed_ids: Vec<u64>) -> bool {
+    let woke = false
+    for sid in closed_ids {
+        let req_id_opt: Option<u64> = match rt.stream_to_flight.get_view(sid) {
+            .Some(rid) => .Some(rid),
+            .None => .None,
+        }
+        if req_id_opt is .Some(rid) {
+            if rt.flights.remove(rid) is .Some(.SseListen { surface, stream_id, last_ping_ms, out_buf, .. }) {
+                rt.flights.insert(rid, .SseListen { surface, stream_id, last_ping_ms, out_buf, closed: true })
+                woke = true
+            }
+        }
+    }
+    woke
+}
+
+pub fn DaemonRuntime.drain_slow_worker_msgs(mut rt: DaemonRuntime, done_ch: std.sync.Channel<SlowWorkerMsg>, ts: i64) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let changed = false
+    loop {
+        let .Ok(msg) = std.sync.Channel.try_recv(done_ch) else { break }
+        match move msg {
+            .Progress { job_id, progress, total, message } => {
+                let req_id_opt: Option<u64> = match rt.job_to_flight.get_view(job_id) {
+                    .Some(rid) => .Some(rid),
+                    .None => .None,
+                }
+                if req_id_opt is .Some(rid) {
+                    if rt.flights.remove(rid) is .Some(.SlowPost { job_id: jid, surface, stream_id, pending_resp, t0, is_sse, last_ping_ms, out_buf, done }) {
+                        let next_ping = last_ping_ms
+                        if is_sse && stream_id != 0u64 && !done {
+                            let msg_opt: Option<str> = if message.is_empty() { .None } else { .Some(message) }
+                            if rt.st.mcp.notify_progress(surface, stream_id, mcp.Progress { progress, total, message: msg_opt }) {
+                                let frames = rt.st.mcp.take_stream_frames(surface, stream_id)
+                                if !frames.bytes.is_empty() {
+                                    out_buf.push_bytes(frames.bytes.view_of())
+                                    next_ping = ts
+                                    changed = true
+                                }
+                            }
+                        }
+                        rt.flights.insert(rid, .SlowPost { job_id: jid, surface, stream_id, pending_resp, t0, is_sse, last_ping_ms: next_ping, out_buf, done })
+                    }
+                }
+            }
+            .Done { res } => {
+                let (done_id, tool_res) = finalize_slow_result(mut rt.st, move res)
+                if rt.st.mcp.job_tasks.remove(done_id) is .Some(task_id) {
+                    rt.st.mcp.complete_task(task_id, tool_res, ts, std.sys.Clock.now())
+                    continue
+                }
+                let req_id_opt = rt.job_to_flight.remove(done_id)
+                rt.st.metrics.slow_jobs_in_flight = rt.job_to_flight.len()
+                if req_id_opt is .Some(rid) {
+                    if rt.flights.remove(rid) is .Some(.SlowPost { job_id: jid, surface, stream_id, pending_resp, t0, is_sse, last_ping_ms, out_buf, .. }) {
+                        let _ = rt.st.mcp.reply_tool(surface, stream_id, move tool_res)
+                        let dur = ts - t0
+                        rt.st.record_latency(if dur > 0i64 { dur.to_u64() } else { 0u64 })
+                        if is_sse {
+                            let frames = rt.st.mcp.take_stream_frames(surface, stream_id)
+                            if !frames.bytes.is_empty() { out_buf.push_bytes(frames.bytes.view_of()) }
+                            if !frames.finished { rt.st.mcp.disconnect(surface, stream_id) }
+                            rt.flights.insert(rid, .SlowPost { job_id: jid, surface, stream_id, pending_resp, t0, is_sse, last_ping_ms, out_buf, done: true })
+                        } else {
+                            let fin = rt.st.mcp.finish_http_response(surface, move pending_resp)
+                            push_http_body_bytes(mut out_buf, move fin.body)
+                            let empty_resp = mcp.http.Response { status: 200u16, headers: [], body: .Empty }
+                            rt.flights.insert(rid, .SlowPost { job_id: jid, surface, stream_id, pending_resp: empty_resp, t0, is_sse, last_ping_ms, out_buf, done: true })
+                        }
+                        changed = true
+                    }
+                }
+            }
+        }
+    }
+    changed
+}
+
+pub fn DaemonRuntime.cleanup_all_flights(mut rt: DaemonRuntime) {
+    let keys: Vec<u64> = []
+    for k in rt.flights.keys_view() { keys.push(k) }
+    for rid in keys {
+        match rt.flights.remove(rid) {
+            .Some(.SlowPost { surface, stream_id, done, .. }) => {
+                if !done && stream_id != 0u64 { rt.st.mcp.disconnect(surface, stream_id) }
+            }
+            .Some(.SseListen { surface, stream_id, .. }) => {
+                if stream_id != 0u64 { rt.st.mcp.disconnect(surface, stream_id) }
+            }
+            .None => (),
+        }
+    }
+    rt.job_to_flight.clear()
+    rt.stream_to_flight.clear()
+    rt.st.metrics.slow_jobs_in_flight = 0u64
+}
+
+pub fn close_daemon_runtime_mutex(move rt_mutex: std.sync.Mutex<DaemonRuntime>) needs { std.sys.Fs } {
+    let inner = std.sync.Mutex.into_inner<DaemonRuntime>(move rt_mutex)
+    inner.cleanup_all_flights()
+    let DaemonRuntime { st: end_st, .. } = move inner
+    DaemonState.close(move end_st)
+}
+
+pub fn close_daemon_runtime_shared(move rt: DaemonRuntimeHandle) needs { std.sys.Fs } {
+    let DaemonRuntimeHandle { raw } = move rt
+    std.sync.Shared.release_with<std.sync.Mutex<DaemonRuntime>>(move raw) { move m =>
+        close_daemon_runtime_mutex(move m)
+    }
+}

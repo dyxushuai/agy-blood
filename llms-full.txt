@@ -150,8 +150,10 @@ app (agy-blood CLI, sole production `provide { std.sys.Host, ... }`, daemon/keep
  +-- install.blood         (staged Streamable HTTP plugin install/doctor/uninstall)
  +-- main.blood            (strict CLI parser, hook/audit/cli-filter dispatch)
  +-- agy.rt (zero `provide {`, bsqlite, walk, git, regex, fuzzy, diff, http, mcp, jsonrpc)
+ |    +-- daemon_runtime.blood (Mutex<DaemonRuntime>, FlightKind table, O(1) job/stream indexes)
  |    +-- daemon_state.blood (single-writer DaemonState, outline/repo LRU, hot_chunks, keepalive state)
- |    +-- daemon_http.blood  (3-endpoint HTTP/1.1 poll loop: /health, /mcp/*, /rpc JSON-RPC 2.0)
+ |    +-- daemon_http.blood  (BoundServer/Exchange adapter: /health, /mcp/*, /rpc JSON-RPC 2.0)
+ |    +-- daemon_sse.blood   (MCP session rehydration and SEP-2663 task request dispatch)
  |    +-- keepalive_rt.blood (incremental transcript/safety tailing, loopback probe, daemon_tick)
  |    +-- store.blood        (WAL SQLite schema blood-2, FTS5 + BM25 + scoped CJK fallback, cas_meta)
  |    +-- fast_search.blood  (containment, whole-file SIMD batch_search, read_slices, snapshots)
@@ -171,7 +173,7 @@ No custom C FFI exists in `agy-blood`. `mcp.stdio` has been removed in `0.3.0`.
 
 ## Key design decisions
 
-1. **Single-writer pure C/S Daemon**: `daemon_http.blood` runs a single-threaded poll loop (`serve_daemon_loop`) owning `mut st: DaemonState`. There is zero per-hook `Store.open`/`close` churn, no `Shared<Mutex<...>>`, and no transitive FFI `http.App` layer wiring. Three HTTP endpoints cover the entire daemon surface: `GET /health` (unauthenticated liveness), `POST|DELETE /mcp/fast` and `/mcp/context` (Streamable HTTP MCP), and `POST /rpc` (internal JSON-RPC 2.0 control plane with 8 methods).
+1. **C10K `BoundServer` + `Exchange` C/S Daemon**: `app/main.blood` binds `http.BoundServer` (`max_conns: 1024`, `queue_at_cap: true`, `TimerWheel`, pooled `rx_pool`/`tx_spare`, non-blocking `EPOLLOUT` write queues, signal-driven graceful drain) and wires `AppDaemonExchange` + `AppDaemonTicker` over `Mutex<DaemonRuntime>` (`agy/rt/daemon_runtime.blood`). Slow MCP tools and `GET /mcp*` SSE listen streams share a single `Outcome.Pull` state machine keyed by `meta.request_id` (`FlightTable` with O(1) `job_to_flight` / `stream_to_flight` indexes); the 4 `slow_worker_loop` tasks wake the reactor via `ServerHandle.wake()` outside the mutex. Three HTTP endpoints cover the entire daemon surface: `GET /health` (unauthenticated liveness), `POST|GET|DELETE /mcp`, `/mcp/unified`, `/mcp/fast`, `/mcp/context` (Streamable HTTP MCP), and `POST /rpc` (internal JSON-RPC 2.0 control plane). `app/package.blood` declares `ffi: Ffi {}` (empty symbols, zero `std.Unsafe`) so `AppDaemonExchange` can invoke `agy.rt` search/edit/git deps inline.
 2. **Global in-memory caches and `hot_chunks` search**: `DaemonState` owns shared outline LRU, repo snapshot caches, cross-session `read_dedup` invalidation (whole-file reads only), and an in-memory `hot_chunks` cache (up to 2,048 chunks) for instant substring/CJK search without SQLite trigram write amplification.
 3. **Pure-Blood BM25, scoped fallback scan, and WAL hygiene**: `pkg/bsqlite` FTS5 supports `porter unicode61 remove_diacritics 2` with external-content triggers. `store.blood` uses `open_db_retry`, enables `PRAGMA wal_autocheckpoint = 200` on file-backed stores, runs passive `PRAGMA wal_checkpoint(PASSIVE)` on `purge` and daily TTL maintenance, and falls back to a scoped `chunk_bodies` scan (`LIMIT 2048`) with BM25+RRF for CJK/substring queries.
 4. **Real-time telemetry and opt-in KV-cache TTL keepalive**: `keepalive_rt.blood` incrementally tails `transcript.jsonl` and `cli-*.log` tails on byte offsets (`analyze_transcript_delta` uses structured JSON metadata fields for doom-loop detection to avoid false positives from file contents). Opt-in keepalive (`keepalive.blood`) enforces model ROI thresholds, idle anchors, cooldowns, max pings, subagent/active-run/archived guards, and loopback-only Antigravity `ConversationService/GetConversation` probing.

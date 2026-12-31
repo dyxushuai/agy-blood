@@ -552,3 +552,100 @@ test "parallel batch_search skips binary NUL files and files over 8 MiB" {
         assert !out.contains("huge.txt")
     }
 }
+
+priv fn make_raw_http_req(method: str, target: str, extra_headers: str) -> Option<http.Request> {
+    let rx = std.bytes.Bytes.new()
+    rx.push_str("$method $target HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n$extra_headers\r\n")
+    let scan = 0u64
+    match http.next_request_with_limits(rx.view_of(), mut scan, http.ConnLimits { max_body: MAX_HTTP_BODY }) {
+        .Whole { req: wire } => .Some(http.Request.from_wire(wire, move rx)),
+        _ => .None,
+    }
+}
+
+test "BoundServer exchange routes compile and check_head enforces pre-body auth and origin" {
+    provide { std.sys.Host } {
+        let b = http.RouterBuilder.new()
+        daemon_exchange_routes(mut b)?
+        let router = b.compile()?
+        let hit = http.Hit { index: 0u64, query: "", params: [] }
+        assert (match router.resolve(.Get, "/health", "", mut hit) { .Some { index } => index == 1u64, _ => false })
+        assert (match router.resolve(.Post, "/rpc", "", mut hit) { .Some { index } => index == 2u64, _ => false })
+        assert (match router.resolve(.Post, "/mcp/fast", "", mut hit) { .Some { index } => index == 16u64, _ => false })
+        assert (match router.resolve(.Delete, "/mcp/context", "", mut hit) { .Some { index } => index == 21u64, _ => false })
+        assert (match router.resolve(.Get, "/unknown", "", mut hit) { .None => true, _ => false })
+
+        let cfg = agy_core.Config.default()
+        cfg.daemon_token = "secret-tok"
+        let td = std.r#test.TempDir.with_prefix("agy-auth-head")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = std.sys.Fs.resolve(td.path())?
+        let st = DaemonState.open(cfg, std.path.join(root, "ah.db"), root, root)?
+        let rt_handle = open_daemon_runtime_shared(move st, 1000i64)
+
+        // /health is unauthenticated for bearer, but still blocks non-loopback Origin.
+        let .Some(r_h_ok) = make_raw_http_req("GET", "/health", "") else { close_daemon_runtime_shared(move rt_handle); assert false; return }
+        assert daemon_exchange_check_head(rt_handle, http.RequestMeta { route_id: 1u32 }, r_h_ok) is .Proceed
+        let .Some(r_h_bad) = make_raw_http_req("GET", "/health", "Origin: https://evil.example\r\n") else { close_daemon_runtime_shared(move rt_handle); assert false; return }
+        assert (match daemon_exchange_check_head(rt_handle, http.RequestMeta { route_id: 1u32 }, r_h_bad) { .Reply(r) => r.status == 403u16, _ => false })
+
+        // /rpc and /mcp* require matching bearer token before buffering body.
+        let .Some(r_rpc_no) = make_raw_http_req("POST", "/rpc", "") else { close_daemon_runtime_shared(move rt_handle); assert false; return }
+        assert (match daemon_exchange_check_head(rt_handle, http.RequestMeta { route_id: 2u32 }, r_rpc_no) { .Reply(r) => r.status == 401u16, _ => false })
+        let .Some(r_rpc_bad) = make_raw_http_req("POST", "/rpc", "Authorization: Bearer wrong\r\n") else { close_daemon_runtime_shared(move rt_handle); assert false; return }
+        assert (match daemon_exchange_check_head(rt_handle, http.RequestMeta { route_id: 2u32 }, r_rpc_bad) { .Reply(r) => r.status == 401u16, _ => false })
+        let .Some(r_rpc_ok) = make_raw_http_req("POST", "/rpc", "Authorization: Bearer secret-tok\r\n") else { close_daemon_runtime_shared(move rt_handle); assert false; return }
+        assert daemon_exchange_check_head(rt_handle, http.RequestMeta { route_id: 2u32 }, r_rpc_ok) is .Proceed
+        close_daemon_runtime_shared(move rt_handle)
+    }
+}
+
+test "BoundServer DaemonRuntime strips hop-by-hop headers and manages flight lifecycle" {
+    provide { std.sys.Host } {
+        let mcp_resp = mcp.http.Response {
+            status: 200u16,
+            headers: [
+                mcp.http.Header { name: "Content-Type", value: "text/event-stream" },
+                mcp.http.Header { name: "Connection", value: "keep-alive" },
+                mcp.http.Header { name: "Transfer-Encoding", value: "chunked" },
+                mcp.http.Header { name: "Content-Length", value: "99" },
+                mcp.http.Header { name: "Mcp-Session-Id", value: "sid-123" },
+            ],
+            body: .Empty,
+        }
+        let head = response_head_from_mcp(mcp_resp)
+        assert head.status == 200u16
+        assert head.headers.get("content-type") is .Some("text/event-stream")
+        assert head.headers.get("mcp-session-id") is .Some("sid-123")
+        assert head.headers.get("connection") is .None
+        assert head.headers.get("transfer-encoding") is .None
+        assert head.headers.get("content-length") is .None
+
+        let td = std.r#test.TempDir.with_prefix("agy-rt-flight")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = std.sys.Fs.resolve(td.path())?
+        let st = DaemonState.open(agy_core.Config.default(), std.path.join(root, "fl.db"), root, root)?
+        let rt_mutex = open_daemon_runtime_mutex(move st, 1000i64)
+        std.sync.Mutex.with<DaemonRuntime, ()>(rt_mutex) { mut r =>
+            let empty = mcp.http.Response { status: 200u16, headers: [], body: .Empty }
+            r.flights.insert(10u64, .SlowPost { job_id: 77u64, surface: .Fast, stream_id: 1u64, pending_resp: empty, t0: 1000i64, is_sse: true, last_ping_ms: 1000i64, out_buf: std.bytes.Bytes.new(), done: false })
+            r.job_to_flight.insert(77u64, 10u64)
+            r.flights.insert(20u64, .SseListen { surface: .Fast, stream_id: 2u64, last_ping_ms: 1000i64, out_buf: std.bytes.Bytes.new(), closed: false })
+            r.stream_to_flight.insert(2u64, 20u64)
+            r.st.metrics.slow_jobs_in_flight = 1u64
+
+            assert r.mark_streams_closed([2u64])
+            assert (match r.flights.get_view(20u64) { .Some(.SseListen { closed, .. }) => closed, _ => false })
+
+            let rem = r.remove_flight(10u64)
+            assert rem is .Some(.SlowPost { job_id: 77u64, .. })
+            assert r.job_to_flight.len() == 0u64
+            assert r.st.metrics.slow_jobs_in_flight == 0u64
+
+            r.cleanup_all_flights()
+            assert r.flights.len() == 0u64
+            assert r.stream_to_flight.len() == 0u64
+        }
+        close_daemon_runtime_mutex(move rt_mutex)
+    }
+}

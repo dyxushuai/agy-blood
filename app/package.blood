@@ -6,6 +6,7 @@ Package {
     entry: "agy_cli.main"
     caps: [.Stdio, .Env, .Fs, .Clock, .Net, .Process, .Random, .Scheduler, .Tty]
     test_caps: [.Stdio, .Env, .Fs, .Clock, .Net, .Process, .Random, .Scheduler, .Tty]
+    ffi: Ffi {}
     deps: [
         Dep { name: "agy.core", source: .Path { path: "../agy/core" }, caps: [] }
         Dep { name: "agy.rt", source: .Path { path: "../agy/rt" }, caps: [.Stdio, .Env, .Fs, .Clock, .Net, .Process, .Random, .Scheduler], allow_ffi: true }

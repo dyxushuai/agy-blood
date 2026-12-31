@@ -1,5 +1,23 @@
 namespace agy_cli
 
+priv layer AppDaemonExchange(
+    rt: agy_rt.DaemonRuntimeHandle,
+    work_ch: std.sync.Channel<agy_rt.SlowWorkItem>, done_ch: std.sync.Channel<agy_rt.SlowWorkerMsg>,
+    handle: http.ServerHandle,
+): http.Exchange needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, http.Client } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { agy_rt.daemon_exchange_routes(mut b)? }
+    fn check_head(meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict { agy_rt.daemon_exchange_check_head(rt, meta, req) }
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome { agy_rt.daemon_exchange_handle(rt, work_ch, handle, meta, mut req) }
+    fn pull(_meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep { agy_rt.daemon_exchange_pull(rt, done_ch, flight, mut out) }
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) { agy_rt.daemon_exchange_on_close(rt, meta) }
+}
+
+priv layer AppDaemonTicker(
+    rt: agy_rt.DaemonRuntimeHandle, done_ch: std.sync.Channel<agy_rt.SlowWorkerMsg>,
+): http.Ticker needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, http.Client } {
+    fn on_tick(_now_ms: u64) -> http.TickAction { agy_rt.daemon_ticker_on_tick(rt, done_ch) }
+}
+
 priv fn print_root_help() needs { std.sys.Stdio } {
     let _ = try { std.sys.Stdio.write_out("agy-blood ${agy_core.VERSION}\nUsage: agy-blood <command> [args] [global flags]\nCommands: daemon <serve|start|stop|restart|status> | keepalive <status|enable|disable|warm|register> | hook <event> | cli-filter | audit <cache|safety> | install | doctor | uninstall\nGlobal flags: --host H  --port P  --url http://H:P  --token T  --json  -h|--help  --version\n")? }
 }
@@ -36,25 +54,58 @@ pub fn main() -> u8 fails { std.sys.IoError } {
                 let db_path = cfg.effective_db_path(home)
                 let st_opt: Option<agy_rt.DaemonState> = try { agy_rt.DaemonState.open(cfg, db_path, home, default_cwd)? }
                 let .Some(st) = move st_opt else { std.sys.Stdio.eprintln("daemon serve: failed to open DB at $db_path"); return 1u8 }
-                defer agy_rt.DaemonState.close(move st)
                 let addr = parse_ipv4_u32(cfg.daemon_host); let port = cfg.daemon_port.to_u16()
-                let listener = match try { http.listen_on(addr, port)? } {
-                    .Ok(fd) => move fd,
-                    .Err(_) => { std.sys.Stdio.eprintln("daemon serve: failed to bind ${cfg.daemon_host}:$port"); return 1u8 }
+                let server_cfg = http.ServerConfig {
+                    addr,
+                    port,
+                    reuseport: false,
+                    config: http.Config { max_body: agy_rt.MAX_HTTP_BODY, idle_ms: 60_000u64, write_ms: 300_000u64, queue_at_cap: true },
+                    max_conns: 1024u64,
+                    tick_ms: .Some(1000u64),
+                    drain_ms: 5000u64,
                 }
-                defer std.sys.Net.close_quiet(move listener)
+                let bound_opt: Option<(http.BoundServer, http.ServerHandle)> = try { http.BoundServer.bind(move server_cfg)? }
+                let .Some((bound, handle)) = move bound_opt else {
+                    agy_rt.DaemonState.close(move st)
+                    std.sys.Stdio.eprintln("daemon serve: failed to bind ${cfg.daemon_host}:$port"); return 1u8
+                }
+                defer handle.release()
                 let signals = match try { std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])? } {
                     .Ok(w) => move w,
-                    .Err(_) => { std.sys.Stdio.eprintln("daemon serve: failed to open signal watcher"); return 1u8 }
+                    .Err(_) => {
+                        http.BoundServer.close(move bound)
+                        agy_rt.DaemonState.close(move st)
+                        std.sys.Stdio.eprintln("daemon serve: failed to open signal watcher"); return 1u8
+                    }
                 }
                 defer { let _ = try { std.sys.Signals.close(move signals)? } }
-                write_daemon_meta(home, cfg.daemon_host, port, agy_rt.now_ms())
+                let bound_port = handle.port()
+                write_daemon_meta(home, cfg.daemon_host, bound_port, agy_rt.now_ms())
                 defer remove_daemon_meta(home)
                 let fetch_cfg = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
-                let run_opt: Option<()> = provide { std.tasks.PoolTasks, tls.Unaudited, http.DnsLookup, http.ClientFetch(fetch_cfg) } {
-                    try { agy_rt.serve_daemon_loop(mut st, listener, signals)? }
+                let work_ch: std.sync.Channel<agy_rt.SlowWorkItem> = std.sync.Channel.new<agy_rt.SlowWorkItem>(64u64)
+                let done_ch: std.sync.Channel<agy_rt.SlowWorkerMsg> = std.sync.Channel.new<agy_rt.SlowWorkerMsg>(128u64)
+                let rt_handle = agy_rt.open_daemon_runtime_shared(move st, agy_rt.now_ms())
+                let run_ok = false
+                provide { std.tasks.PoolTasks, tls.Unaudited, http.DnsLookup, http.ClientFetch(fetch_cfg) } {
+                    scope {
+                        let w1: std.tasks.Task<(), std.tasks.NoError> = fork { let lh = handle.share(); defer lh.release(); agy_rt.slow_worker_loop(work_ch, done_ch, lh) }
+                        let w2: std.tasks.Task<(), std.tasks.NoError> = fork { let lh = handle.share(); defer lh.release(); agy_rt.slow_worker_loop(work_ch, done_ch, lh) }
+                        let w3: std.tasks.Task<(), std.tasks.NoError> = fork { let lh = handle.share(); defer lh.release(); agy_rt.slow_worker_loop(work_ch, done_ch, lh) }
+                        let w4: std.tasks.Task<(), std.tasks.NoError> = fork { let lh = handle.share(); defer lh.release(); agy_rt.slow_worker_loop(work_ch, done_ch, lh) }
+                        provide { AppDaemonExchange(rt_handle, work_ch, done_ch, handle), AppDaemonTicker(rt_handle, done_ch), http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } {
+                            let res_opt: Option<()> = try { agy_rt.serve_daemon_bound(move bound, signals)? }
+                            if res_opt is .Some(_) { run_ok = true }
+                        }
+                        std.sync.Channel.close(work_ch)
+                        std.tasks.Task.join_ok<()>(move w1); std.tasks.Task.join_ok<()>(move w2)
+                        std.tasks.Task.join_ok<()>(move w3); std.tasks.Task.join_ok<()>(move w4)
+                    }
                 }
-                return if run_opt is .Some(_) { 0u8 } else { 1u8 }
+                agy_rt.close_daemon_runtime_shared(move rt_handle)
+                std.sync.Channel.release<agy_rt.SlowWorkItem>(move work_ch)
+                std.sync.Channel.release<agy_rt.SlowWorkerMsg>(move done_ch)
+                return if run_ok { 0u8 } else { 1u8 }
             }
             return cmd_daemon(args, home, cfg, json_mode, help)
         }
