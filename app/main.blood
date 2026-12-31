@@ -7,15 +7,16 @@ priv layer AppDaemonExchange(
 ): http.Exchange needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, http.Client } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { agy_rt.daemon_exchange_routes(mut b)? }
     fn check_head(meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict { agy_rt.daemon_exchange_check_head(rt, meta, req) }
-    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome { agy_rt.daemon_exchange_handle(rt, work_ch, handle, meta, mut req) }
-    fn pull(_meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep { agy_rt.daemon_exchange_pull(rt, done_ch, flight, mut out) }
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome { agy_rt.daemon_exchange_handle(rt, work_ch, done_ch, handle, meta, mut req) }
+    fn pull(_meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep { agy_rt.daemon_exchange_pull(rt, done_ch, handle, flight, mut out) }
     fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) { agy_rt.daemon_exchange_on_close(rt, meta) }
 }
 
 priv layer AppDaemonTicker(
     rt: agy_rt.DaemonRuntimeHandle, done_ch: std.sync.Channel<agy_rt.SlowWorkerMsg>,
+    handle: http.ServerHandle,
 ): http.Ticker needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, http.Client } {
-    fn on_tick(_now_ms: u64) -> http.TickAction { agy_rt.daemon_ticker_on_tick(rt, done_ch) }
+    fn on_tick(_now_ms: u64) -> http.TickAction { agy_rt.daemon_ticker_on_tick(rt, done_ch, handle) }
 }
 
 priv fn print_root_help() needs { std.sys.Stdio } {
@@ -80,12 +81,13 @@ pub fn main() -> u8 fails { std.sys.IoError } {
                 }
                 defer { let _ = try { std.sys.Signals.close(move signals)? } }
                 let bound_port = handle.port()
-                write_daemon_meta(home, cfg.daemon_host, bound_port, agy_rt.now_ms())
-                defer remove_daemon_meta(home)
+                let daemon_started_ms = agy_rt.now_ms()
+                write_daemon_meta(home, cfg.daemon_host, bound_port, daemon_started_ms)
+                defer remove_daemon_meta(home, daemon_started_ms)
                 let fetch_cfg = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
                 let work_ch: std.sync.Channel<agy_rt.SlowWorkItem> = std.sync.Channel.new<agy_rt.SlowWorkItem>(64u64)
                 let done_ch: std.sync.Channel<agy_rt.SlowWorkerMsg> = std.sync.Channel.new<agy_rt.SlowWorkerMsg>(128u64)
-                let rt_handle = agy_rt.open_daemon_runtime_shared(move st, agy_rt.now_ms())
+                let rt_handle = agy_rt.open_daemon_runtime_shared(move st, daemon_started_ms)
                 let run_ok = false
                 provide { std.tasks.PoolTasks, tls.Unaudited, http.DnsLookup, http.ClientFetch(fetch_cfg) } {
                     scope {
@@ -93,11 +95,12 @@ pub fn main() -> u8 fails { std.sys.IoError } {
                         let w2: std.tasks.Task<(), std.tasks.NoError> = fork { let lh = handle.share(); defer lh.release(); agy_rt.slow_worker_loop(work_ch, done_ch, lh) }
                         let w3: std.tasks.Task<(), std.tasks.NoError> = fork { let lh = handle.share(); defer lh.release(); agy_rt.slow_worker_loop(work_ch, done_ch, lh) }
                         let w4: std.tasks.Task<(), std.tasks.NoError> = fork { let lh = handle.share(); defer lh.release(); agy_rt.slow_worker_loop(work_ch, done_ch, lh) }
-                        provide { AppDaemonExchange(rt_handle, work_ch, done_ch, handle), AppDaemonTicker(rt_handle, done_ch), http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } {
+                        provide { AppDaemonExchange(rt_handle, work_ch, done_ch, handle), AppDaemonTicker(rt_handle, done_ch, handle), http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } {
                             let res_opt: Option<()> = try { agy_rt.serve_daemon_bound(move bound, signals)? }
                             if res_opt is .Some(_) { run_ok = true }
                         }
                         std.sync.Channel.close(work_ch)
+                        std.sync.Channel.close(done_ch)
                         std.tasks.Task.join_ok<()>(move w1); std.tasks.Task.join_ok<()>(move w2)
                         std.tasks.Task.join_ok<()>(move w3); std.tasks.Task.join_ok<()>(move w4)
                     }

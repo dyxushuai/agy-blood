@@ -71,6 +71,9 @@ test "transcript_delta_parity doom_loop and loopback_origin" {
     assert is_allowed_loopback_origin("http://localhost:3000")
     assert !is_allowed_loopback_origin("https://evil.example.com")
     assert !is_allowed_loopback_origin("http://127.0.0.1.evil.com")
+    assert !is_allowed_loopback_origin("http://127.0.0.1:@evil.com")
+    assert !is_allowed_loopback_origin("http://localhost:pass@evil.com")
+    assert !is_allowed_loopback_origin("http://localhost/evil")
 }
 
 test "schedule guard skips auto keepalive but allows manual warm; task message avoids ack misclassification" {

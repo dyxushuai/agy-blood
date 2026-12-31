@@ -289,10 +289,34 @@ pub fn McpSessionTable.alloc_job_id(mut m: McpSessionTable) -> u64 {
     jid
 }
 
-pub fn McpSessionTable.mark_deleted(mut m: McpSessionTable, sid: str, ts: i64) {
+pub fn surface_sid_key(surface: McpSurface, sid: str) -> str {
+    match surface {
+        .Fast => "fast:$sid",
+        .Context => "context:$sid",
+        .Unified => "unified:$sid",
+    }
+}
+
+pub fn McpSessionTable.is_deleted(m: McpSessionTable, surface: McpSurface, sid: str) -> bool {
+    !sid.is_empty() && m.deleted.contains(surface_sid_key(surface, sid))
+}
+
+pub fn McpSessionTable.get_ctx_view(m: McpSessionTable, surface: McpSurface, sid: str) -> Option<view McpSessionCtx> {
+    if sid.is_empty() { return .None }
+    m.session_ctx.get_view(surface_sid_key(surface, sid))
+}
+
+pub fn McpSessionTable.set_ctx(mut m: McpSessionTable, surface: McpSurface, sid: str, move ctx: McpSessionCtx) {
     if !sid.is_empty() {
-        let _ = m.session_ctx.remove(sid)
-        m.deleted.insert(sid.clone(), ts)
+        m.session_ctx.insert(surface_sid_key(surface, sid), move ctx)
+    }
+}
+
+pub fn McpSessionTable.mark_deleted(mut m: McpSessionTable, surface: McpSurface, sid: str, ts: i64) {
+    if !sid.is_empty() {
+        let key = surface_sid_key(surface, sid)
+        let _ = m.session_ctx.remove(key)
+        m.deleted.insert(key, ts)
     }
 }
 

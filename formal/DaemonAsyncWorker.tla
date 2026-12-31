@@ -5,8 +5,8 @@ EXTENDS Naturals, FiniteSets
 \* bounded slow-worker queue, FlightTable (flights) ownership + on_close cleanup,
 \* DELETE /mcp tombstone, and cross-session edit lock mutual exclusion.
 VARIABLES
-    fds,            \* slot -> "free" | "active" | "pending" | "closed"
-    queue,          \* set of in-flight job ids mapped in job_to_flight (bounded by MaxQ)
+    fds,            \* slot -> "free" | "active" | "pending" | "detached" | "closed"
+    queue,          \* set of in-flight worker job ids (bounded by MaxQ); stays set after disconnect until CompleteSlow
     deletedSids,    \* set of session ids explicitly deleted via DELETE /mcp
     activeSids,     \* set of session ids currently in mcp_sessions
     locks,          \* path -> 0 (free) | session id (1 or 2)
@@ -47,12 +47,19 @@ OffloadSlow(f, s) ==
             /\ fds' = [fds EXCEPT ![f] = "closed"]
             /\ UNCHANGED <<queue, deletedSids, activeSids, locks, shutdown>>
 
-\* Exchange.pull drains done_ch -> PullStep.Done (Reactor flushes chunked terminator then closes).
-CompleteSlow(f, s, keepAlive) ==
+\* Client disconnects mid-flight during SlowPost: on_close removes flight, worker job stays in queue.
+DisconnectPending(f) ==
     /\ fds[f] = "pending"
     /\ f \in queue
+    /\ fds' = [fds EXCEPT ![f] = "detached"]
+    /\ UNCHANGED <<queue, deletedSids, activeSids, locks, shutdown>>
+
+\* Exchange.pull/on_tick drains done_ch -> PullStep.Done/Abort (detached slots simply finish job and close).
+CompleteSlow(f, s, keepAlive) ==
+    /\ fds[f] \in {"pending", "detached"}
+    /\ f \in queue
     /\ queue' = queue \ {f}
-    /\ fds' = [fds EXCEPT ![f] = IF keepAlive /\ ~shutdown THEN "active" ELSE "closed"]
+    /\ fds' = [fds EXCEPT ![f] = IF fds[f] = "pending" /\ keepAlive /\ ~shutdown THEN "active" ELSE "closed"]
     \* Tombstone guard: never resurrect a session deleted while slow worker was running.
     /\ IF s \notin deletedSids
        THEN activeSids' = activeSids \cup {s}
@@ -88,6 +95,7 @@ Shutdown ==
 Next ==
     \/ \E f \in Fds : Accept(f)
     \/ \E f \in Fds, s \in Sids : OffloadSlow(f, s)
+    \/ \E f \in Fds : DisconnectPending(f)
     \/ \E f \in Fds, s \in Sids, k \in {TRUE, FALSE} : CompleteSlow(f, s, k)
     \/ \E s \in Sids : DeleteSession(s)
     \/ \E p \in Paths, s \in Sids : AcquireLock(p, s)
@@ -98,8 +106,8 @@ Next ==
 Spec == Init /\ [][Next]_vars
 
 FdConservation ==
-    /\ \A f \in Fds : fds[f] \in {"free", "active", "pending", "closed"}
-    /\ \A f \in Fds : (f \in queue) <=> (fds[f] = "pending")
+    /\ \A f \in Fds : fds[f] \in {"free", "active", "pending", "detached", "closed"}
+    /\ \A f \in Fds : (f \in queue) <=> (fds[f] \in {"pending", "detached"})
 
 DeletedSessionNeverResurrects ==
     (deletedSids \cap activeSids) = {}

@@ -1,6 +1,15 @@
 /// Single-owner runtime state wrapping `DaemonState` and active `Outcome.Pull` flights for `http.BoundServer`.
 namespace agy_rt
 
+pub fn surface_stream_key(surface: McpSurface, stream_id: u64) -> u64 {
+    let tag: u64 = match surface {
+        .Fast => 1u64,
+        .Context => 2u64,
+        .Unified => 3u64,
+    }
+    (tag << 60u64) | (stream_id & 0x0fff_ffff_ffff_ffffu64)
+}
+
 pub enum FlightKind {
     SlowPost {
         job_id: u64,
@@ -12,6 +21,7 @@ pub enum FlightKind {
         last_ping_ms: i64,
         out_buf: std.bytes.Bytes,
         done: bool,
+        aborted: bool,
     },
     SseListen {
         surface: McpSurface,
@@ -27,6 +37,7 @@ pub linear struct DaemonRuntime {
     pub flights: std.Map<u64, FlightKind>,
     pub job_to_flight: std.Map<u64, u64>,
     pub stream_to_flight: std.Map<u64, u64>,
+    pub active_worker_jobs: u64,
     pub last_tick_ms: i64,
 }
 
@@ -36,6 +47,7 @@ pub fn open_daemon_runtime_mutex(move st: DaemonState, ts: i64) -> std.sync.Mute
         flights: std.Map.new(),
         job_to_flight: std.Map.new(),
         stream_to_flight: std.Map.new(),
+        active_worker_jobs: 0u64,
         last_tick_ms: ts,
     })
 }
@@ -73,25 +85,26 @@ pub fn DaemonRuntime.remove_flight(mut rt: DaemonRuntime, req_id: u64) -> Option
         .Some(.SlowPost { job_id, .. }) => {
             let _ = rt.job_to_flight.remove(job_id)
         }
-        .Some(.SseListen { stream_id, .. }) => {
-            let _ = rt.stream_to_flight.remove(stream_id)
+        .Some(.SseListen { surface, stream_id, .. }) => {
+            let _ = rt.stream_to_flight.remove(surface_stream_key(surface, stream_id))
         }
         .None => (),
     }
-    rt.st.metrics.slow_jobs_in_flight = rt.job_to_flight.len()
+    rt.st.metrics.slow_jobs_in_flight = rt.active_worker_jobs
     removed
 }
 
-pub fn DaemonRuntime.mark_streams_closed(mut rt: DaemonRuntime, closed_ids: Vec<u64>) -> bool {
+pub fn DaemonRuntime.mark_streams_closed(mut rt: DaemonRuntime, surface: McpSurface, closed_ids: Vec<u64>) -> bool {
     let woke = false
     for sid in closed_ids {
-        let req_id_opt: Option<u64> = match rt.stream_to_flight.get_view(sid) {
+        let skey = surface_stream_key(surface, sid)
+        let req_id_opt: Option<u64> = match rt.stream_to_flight.get_view(skey) {
             .Some(rid) => .Some(rid),
             .None => .None,
         }
         if req_id_opt is .Some(rid) {
-            if rt.flights.remove(rid) is .Some(.SseListen { surface, stream_id, last_ping_ms, out_buf, .. }) {
-                rt.flights.insert(rid, .SseListen { surface, stream_id, last_ping_ms, out_buf, closed: true })
+            if rt.flights.remove(rid) is .Some(.SseListen { surface: fs, stream_id, last_ping_ms, out_buf, .. }) {
+                rt.flights.insert(rid, .SseListen { surface: fs, stream_id, last_ping_ms, out_buf, closed: true })
                 woke = true
             }
         }
@@ -110,7 +123,7 @@ pub fn DaemonRuntime.drain_slow_worker_msgs(mut rt: DaemonRuntime, done_ch: std.
                     .None => .None,
                 }
                 if req_id_opt is .Some(rid) {
-                    if rt.flights.remove(rid) is .Some(.SlowPost { job_id: jid, surface, stream_id, pending_resp, t0, is_sse, last_ping_ms, out_buf, done }) {
+                    if rt.flights.remove(rid) is .Some(.SlowPost { job_id: jid, surface, stream_id, pending_resp, t0, is_sse, last_ping_ms, out_buf, done, aborted }) {
                         let next_ping = last_ping_ms
                         if is_sse && stream_id != 0u64 && !done {
                             let msg_opt: Option<str> = if message.is_empty() { .None } else { .Some(message) }
@@ -123,18 +136,19 @@ pub fn DaemonRuntime.drain_slow_worker_msgs(mut rt: DaemonRuntime, done_ch: std.
                                 }
                             }
                         }
-                        rt.flights.insert(rid, .SlowPost { job_id: jid, surface, stream_id, pending_resp, t0, is_sse, last_ping_ms: next_ping, out_buf, done })
+                        rt.flights.insert(rid, .SlowPost { job_id: jid, surface, stream_id, pending_resp, t0, is_sse, last_ping_ms: next_ping, out_buf, done, aborted })
                     }
                 }
             }
             .Done { res } => {
+                if rt.active_worker_jobs > 0u64 { rt.active_worker_jobs -= 1u64 }
+                rt.st.metrics.slow_jobs_in_flight = rt.active_worker_jobs
                 let (done_id, tool_res) = finalize_slow_result(mut rt.st, move res)
                 if rt.st.mcp.job_tasks.remove(done_id) is .Some(task_id) {
                     rt.st.mcp.complete_task(task_id, tool_res, ts, std.sys.Clock.now())
                     continue
                 }
                 let req_id_opt = rt.job_to_flight.remove(done_id)
-                rt.st.metrics.slow_jobs_in_flight = rt.job_to_flight.len()
                 if req_id_opt is .Some(rid) {
                     if rt.flights.remove(rid) is .Some(.SlowPost { job_id: jid, surface, stream_id, pending_resp, t0, is_sse, last_ping_ms, out_buf, .. }) {
                         let _ = rt.st.mcp.reply_tool(surface, stream_id, move tool_res)
@@ -144,12 +158,13 @@ pub fn DaemonRuntime.drain_slow_worker_msgs(mut rt: DaemonRuntime, done_ch: std.
                             let frames = rt.st.mcp.take_stream_frames(surface, stream_id)
                             if !frames.bytes.is_empty() { out_buf.push_bytes(frames.bytes.view_of()) }
                             if !frames.finished { rt.st.mcp.disconnect(surface, stream_id) }
-                            rt.flights.insert(rid, .SlowPost { job_id: jid, surface, stream_id, pending_resp, t0, is_sse, last_ping_ms, out_buf, done: true })
+                            rt.flights.insert(rid, .SlowPost { job_id: jid, surface, stream_id, pending_resp, t0, is_sse, last_ping_ms, out_buf, done: true, aborted: false })
                         } else {
                             let fin = rt.st.mcp.finish_http_response(surface, move pending_resp)
                             push_http_body_bytes(mut out_buf, move fin.body)
                             let empty_resp = mcp.http.Response { status: 200u16, headers: [], body: .Empty }
-                            rt.flights.insert(rid, .SlowPost { job_id: jid, surface, stream_id, pending_resp: empty_resp, t0, is_sse, last_ping_ms, out_buf, done: true })
+                            let is_aborted = out_buf.is_empty()
+                            rt.flights.insert(rid, .SlowPost { job_id: jid, surface, stream_id, pending_resp: empty_resp, t0, is_sse, last_ping_ms, out_buf, done: true, aborted: is_aborted })
                         }
                         changed = true
                     }
@@ -176,6 +191,7 @@ pub fn DaemonRuntime.cleanup_all_flights(mut rt: DaemonRuntime) {
     }
     rt.job_to_flight.clear()
     rt.stream_to_flight.clear()
+    rt.active_worker_jobs = 0u64
     rt.st.metrics.slow_jobs_in_flight = 0u64
 }
 

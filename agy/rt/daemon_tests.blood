@@ -628,24 +628,93 @@ test "BoundServer DaemonRuntime strips hop-by-hop headers and manages flight lif
         let rt_mutex = open_daemon_runtime_mutex(move st, 1000i64)
         std.sync.Mutex.with<DaemonRuntime, ()>(rt_mutex) { mut r =>
             let empty = mcp.http.Response { status: 200u16, headers: [], body: .Empty }
-            r.flights.insert(10u64, .SlowPost { job_id: 77u64, surface: .Fast, stream_id: 1u64, pending_resp: empty, t0: 1000i64, is_sse: true, last_ping_ms: 1000i64, out_buf: std.bytes.Bytes.new(), done: false })
+            r.flights.insert(10u64, .SlowPost { job_id: 77u64, surface: .Fast, stream_id: 1u64, pending_resp: empty, t0: 1000i64, is_sse: true, last_ping_ms: 1000i64, out_buf: std.bytes.Bytes.new(), done: false, aborted: false })
             r.job_to_flight.insert(77u64, 10u64)
-            r.flights.insert(20u64, .SseListen { surface: .Fast, stream_id: 2u64, last_ping_ms: 1000i64, out_buf: std.bytes.Bytes.new(), closed: false })
-            r.stream_to_flight.insert(2u64, 20u64)
+            r.active_worker_jobs = 1u64
             r.st.metrics.slow_jobs_in_flight = 1u64
 
-            assert r.mark_streams_closed([2u64])
-            assert (match r.flights.get_view(20u64) { .Some(.SseListen { closed, .. }) => closed, _ => false })
+            // Same stream_id=1 on Fast and Context must NOT collide in stream_to_flight.
+            let k_fast = surface_stream_key(.Fast, 1u64)
+            let k_ctx = surface_stream_key(.Context, 1u64)
+            assert k_fast != k_ctx
+            r.flights.insert(20u64, .SseListen { surface: .Fast, stream_id: 1u64, last_ping_ms: 1000i64, out_buf: std.bytes.Bytes.new(), closed: false })
+            r.stream_to_flight.insert(k_fast, 20u64)
+            r.flights.insert(21u64, .SseListen { surface: .Context, stream_id: 1u64, last_ping_ms: 1000i64, out_buf: std.bytes.Bytes.new(), closed: false })
+            r.stream_to_flight.insert(k_ctx, 21u64)
 
+            assert r.mark_streams_closed(.Fast, [1u64])
+            assert (match r.flights.get_view(20u64) { .Some(.SseListen { closed, .. }) => closed, _ => false })
+            assert (match r.flights.get_view(21u64) { .Some(.SseListen { closed, .. }) => !closed, _ => false })
+
+            // Removing flight on disconnect must NOT decrement active_worker_jobs while worker still runs.
             let rem = r.remove_flight(10u64)
             assert rem is .Some(.SlowPost { job_id: 77u64, .. })
             assert r.job_to_flight.len() == 0u64
-            assert r.st.metrics.slow_jobs_in_flight == 0u64
+            assert r.st.metrics.slow_jobs_in_flight == 1u64
+
+            // Surface-scoped tombstone/session_ctx must isolate Fast from Context.
+            r.st.mcp.set_ctx(.Fast, "sid-shared", McpSessionCtx { default_cwd: "/a", session_id: "s1", last_seen_ms: 1000i64 })
+            r.st.mcp.set_ctx(.Context, "sid-shared", McpSessionCtx { default_cwd: "/b", session_id: "s2", last_seen_ms: 1000i64 })
+            r.st.mcp.mark_deleted(.Fast, "sid-shared", 1001i64)
+            assert r.st.mcp.is_deleted(.Fast, "sid-shared")
+            assert !r.st.mcp.is_deleted(.Context, "sid-shared")
+            assert r.st.mcp.get_ctx_view(.Fast, "sid-shared") is .None
+            assert r.st.mcp.get_ctx_view(.Context, "sid-shared") is .Some(_)
 
             r.cleanup_all_flights()
             assert r.flights.len() == 0u64
             assert r.stream_to_flight.len() == 0u64
+            assert r.active_worker_jobs == 0u64
+            assert r.st.metrics.slow_jobs_in_flight == 0u64
         }
         close_daemon_runtime_mutex(move rt_mutex)
     }
+}
+
+test "sequential batch_search skips binary NUL files and evicts files grown past 8 MiB" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("agy-seq-guard")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = std.sys.Fs.resolve(td.path())?
+        std.sys.write_text(std.path.join(root, "ok.txt"), "hello SEQ_NEEDLE\n")?
+        let bin_buf = std.bytes.Bytes.new()
+        bin_buf.push_byte(0u8)
+        bin_buf.push_str("SEQ_NEEDLE\n")
+        std.sys.Fs.write(std.path.join(root, "bin.dat"), std.bytes.Bytes.into_vec(move bin_buf))?
+        let grow_path = std.path.join(root, "grow.txt")
+        std.sys.write_text(grow_path, "old SEQ_NEEDLE content\n")?
+
+        let ws = Workspace.open(root)?
+        let q = SearchQuery { qtype: "text", pattern: "SEQ_NEEDLE" }
+        let file_cache: Map<str, CachedFileText> = Map.new()
+        let walk_lru: Map<str, CachedWalk> = Map.new()
+
+        let out1 = run_batch_search_cached(ws, [q.clone()], 4096u64, false, mut file_cache, mut walk_lru, 1i64)
+        assert out1.contains("ok.txt")
+        assert out1.contains("grow.txt")
+        assert !out1.contains("bin.dat")
+
+        // Overwrite grow.txt with > 8 MiB of non-matching bytes; stale cache entry must be evicted.
+        let huge_buf = std.bytes.Bytes.with_capacity(8400000u64)
+        let pad1k = std.bytes.Bytes.with_capacity(1000u64)
+        for _ in 0..1000 { pad1k.push_byte('b') }
+        let pv = pad1k.view_of()
+        for _ in 0..8400 { huge_buf.push_bytes(pv) }
+        std.sys.Fs.write(grow_path, std.bytes.Bytes.into_vec(move huge_buf))?
+
+        let out2 = run_batch_search_cached(ws, [q], 4096u64, false, mut file_cache, mut walk_lru, 2i64)
+        assert out2.contains("ok.txt")
+        assert !out2.contains("grow.txt")
+        assert !out2.contains("bin.dat")
+    }
+}
+
+test "check_request_auth rejects duplicate Origin headers when any Origin is non-loopback" {
+    let cfg = agy_core.Config.default()
+    let .Some(dup_req) = make_raw_http_req("GET", "/health", "Origin: http://127.0.0.1:8080\r\nOrigin: https://evil.example\r\n") else { assert false; return }
+    assert (match check_request_auth(cfg, true, dup_req) { .Some(r) => r.status == 403u16, _ => false })
+    let .Some(userinfo_req) = make_raw_http_req("GET", "/health", "Origin: http://127.0.0.1:@evil.example\r\n") else { assert false; return }
+    assert (match check_request_auth(cfg, true, userinfo_req) { .Some(r) => r.status == 403u16, _ => false })
+    let .Some(ok_req) = make_raw_http_req("GET", "/health", "Origin: http://127.0.0.1:47891\r\n") else { assert false; return }
+    assert check_request_auth(cfg, true, ok_req) is .None
 }

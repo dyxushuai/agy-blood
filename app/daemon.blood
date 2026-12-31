@@ -111,8 +111,18 @@ pub fn write_daemon_meta(home: str, host: str, port: u16, started_ms: i64) needs
     let _ = try { std.sys.write_text(daemon_pid_path(home), b.into_str_lossy())? }
 }
 
-pub fn remove_daemon_meta(home: str) needs { std.sys.Fs } {
-    let _ = try { std.sys.Fs.remove(daemon_pid_path(home))? }
+pub fn remove_daemon_meta(home: str, expected_started_ms: i64) needs { std.sys.Fs } {
+    let path = daemon_pid_path(home)
+    let raw_opt: Option<str> = try { std.sys.Fs.read_text(path)? }
+    if raw_opt is .Some(raw) {
+        if (try { std.json.Doc.parse(raw)? }) is .Ok(doc) {
+            let r = doc.root()
+            if r.is_object() && r.get("startedAtMs") is .Some(n) && n.as_i64() is .Some(cur_ms) {
+                if cur_ms != expected_started_ms { return }
+            }
+        }
+    }
+    let _ = try { std.sys.Fs.remove(path)? }
 }
 
 priv fn j_str(o: std.json.DocNode, k: str) -> str { if o.get(k) is .Some(n) && n.as_str() is .Some(s) { s } else { "" } }

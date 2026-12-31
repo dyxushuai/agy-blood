@@ -258,6 +258,14 @@ pub fn run_fuzzy(files: Vec<(str, str)>, pattern: str, max_results: u64) -> str 
     out.into_str_lossy()
 }
 
+priv fn has_nul_prefix(txt: str) -> bool {
+    let lim = if txt.len() < 8192u64 { txt.len() } else { 8192u64 }
+    for i in 0..lim {
+        if txt.byte(i) == 0u8 { return true }
+    }
+    false
+}
+
 priv fn ensure_file_cached(abs: str, mut file_cache: Map<str, CachedFileText>, mut checked_in_batch: Set<str>, ts: i64) -> Option<str> needs { std.sys.Fs } {
     if checked_in_batch.contains(abs) && file_cache.get_view(abs) is .Some(_) { return .None }
     let _ = checked_in_batch.insert(abs.clone())
@@ -266,7 +274,11 @@ priv fn ensure_file_cached(abs: str, mut file_cache: Map<str, CachedFileText>, m
             return .None
         }
         let txt_opt: Option<str> = try { std.sys.Fs.read_text(abs)? }
-        let .Some(txt) = txt_opt else { return .None }
+        let .Some(txt) = txt_opt else { let _ = file_cache.remove(abs); return .None }
+        if has_nul_prefix(txt) {
+            let _ = file_cache.remove(abs)
+            return .None
+        }
         if info.len <= MAX_CACHED_FILE_BYTES {
             if file_cache.len() >= FILE_TEXT_CACHE_CAP {
                 let victim = ""; let oldest = 9223372036854775807i64
@@ -278,6 +290,7 @@ priv fn ensure_file_cached(abs: str, mut file_cache: Map<str, CachedFileText>, m
         }
         return .Some(txt)
     }
+    let _ = file_cache.remove(abs)
     .None
 }
 

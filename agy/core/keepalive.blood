@@ -309,18 +309,28 @@ pub fn parse_loopback_addr(raw: str) -> Option<(str, u16)> {
 pub fn is_allowed_loopback_origin(origin: str) -> bool {
     let low = ascii_lower(origin.trim())
     if low.is_empty() { return true }
-    let rest = if low.starts_with("http://") { let v: view str = low[7..low.len()]; v.to_owned() } else { return false }
-    if rest.starts_with("127.0.0.1") {
-        let rem = rest.len() == 9u64 || rest.byte(9u64) == ':' || rest.byte(9u64) == '/'
-        return rem
+    if !low.starts_with("http://") { return false }
+    let rest: view str = low[7..low.len()]
+    let tail: str = if rest.starts_with("127.0.0.1") {
+        let v: view str = rest[9..rest.len()]; v.to_owned()
+    } else if rest.starts_with("localhost") {
+        let v: view str = rest[9..rest.len()]; v.to_owned()
+    } else if rest.starts_with("[::1]") {
+        let v: view str = rest[5..rest.len()]; v.to_owned()
+    } else {
+        return false
     }
-    if rest.starts_with("localhost") {
-        let rem = rest.len() == 9u64 || rest.byte(9u64) == ':' || rest.byte(9u64) == '/'
-        return rem
+    if tail.is_empty() { return true }
+    if !tail.starts_with(":") { return false }
+    let port_str: view str = tail[1..tail.len()]
+    if port_str.is_empty() || port_str.len() > 5u64 { return false }
+    for i in 0..port_str.len() {
+        let b = port_str.byte(i)
+        if b < '0' || b > '9' { return false }
     }
-    if rest.starts_with("[::1]") {
-        let rem = rest.len() == 5u64 || rest.byte(5u64) == ':' || rest.byte(5u64) == '/'
-        return rem
+    let p_opt: Option<u64> = try { std.num.parse_u64(port_str.to_owned())? }
+    match p_opt {
+        .Some(p) => p >= 1u64 && p <= 65535u64,
+        .None => false,
     }
-    false
 }

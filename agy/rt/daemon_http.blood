@@ -16,8 +16,45 @@ priv fn rpc_err(id_raw: str, code: i64, msg: str) -> http.Response {
     json_resp(200u16, b.into_str_lossy())
 }
 
+priv fn check_all_origins(req: http.Request) -> bool {
+    let raw = req.rx.view_of()
+    let start = req.head.headers.off.to_u64()
+    let len = req.head.headers.len.to_u64()
+    let end = start + len
+    if end > raw.len() { return false }
+    let pos = start
+    while pos < end {
+        let line_end = pos
+        while line_end < end && raw[line_end] != '\n' { line_end += 1u64 }
+        let trim_end = line_end
+        if trim_end > pos && raw[trim_end - 1u64] == '\r' { trim_end -= 1u64 }
+        if trim_end - pos >= 7u64 {
+            let is_origin = (raw[pos] | 0x20u8) == 'o'
+                && (raw[pos + 1u64] | 0x20u8) == 'r'
+                && (raw[pos + 2u64] | 0x20u8) == 'i'
+                && (raw[pos + 3u64] | 0x20u8) == 'g'
+                && (raw[pos + 4u64] | 0x20u8) == 'i'
+                && (raw[pos + 5u64] | 0x20u8) == 'n'
+                && raw[pos + 6u64] == ':'
+            if is_origin {
+                let val_start = pos + 7u64
+                while val_start < trim_end && (raw[val_start] == ' ' || raw[val_start] == '\t') { val_start += 1u64 }
+                let val_end = trim_end
+                while val_end > val_start && (raw[val_end - 1u64] == ' ' || raw[val_end - 1u64] == '\t') { val_end -= 1u64 }
+                let val_str = match try { std.text.from_utf8_slice(raw[val_start..val_end])? } {
+                    .Ok(s) => s,
+                    .Err(_) => return false,
+                }
+                if !agy_core.is_allowed_loopback_origin(val_str) { return false }
+            }
+        }
+        pos = line_end + 1u64
+    }
+    true
+}
+
 priv fn check_request_auth(cfg: agy_core.Config, is_health: bool, req: http.Request) -> Option<http.Response> {
-    if req.header("origin") is .Some(orig) && !agy_core.is_allowed_loopback_origin(orig) {
+    if !check_all_origins(req) {
         return .Some(http.Response.error_json(403u16, "forbidden_origin", "non-loopback Origin rejected"))
     }
     if !is_health && !cfg.daemon_token.is_empty() && (req.bearer() ?? "") != cfg.daemon_token {
@@ -52,7 +89,7 @@ priv fn run_mcp_post(mut st: DaemonState, surface: McpSurface, req: http.Request
         .Ok(o) => move o,
         .Err(m) => return .Immediate { resp: http.Response.error_json(500u16, "mcp_error", m) },
     }
-    if outcome.response.status == 404u16 && !incoming_sid.is_empty() && !st.mcp.deleted.contains(incoming_sid) && mcp.http.is_valid_session_id(incoming_sid) && !is_modern_mcp_req(req) {
+    if outcome.response.status == 404u16 && !incoming_sid.is_empty() && !st.mcp.is_deleted(surface, incoming_sid) && mcp.http.is_valid_session_id(incoming_sid) && !is_modern_mcp_req(req) {
         if try_rehydrate_legacy_session(mut st, surface, incoming_sid, rehydrate_protocol_version(req)) {
             outcome = match st.mcp.handle_http(surface, req) {
                 .Ok(o) => move o,
@@ -64,15 +101,15 @@ priv fn run_mcp_post(mut st: DaemonState, surface: McpSurface, req: http.Request
     let base_cwd = st.default_cwd.clone()
     let base_asid = "default"
     if !eff_sid_key.is_empty() {
-        if st.mcp.session_ctx.get_view(eff_sid_key) is .Some(ctx) {
+        if st.mcp.get_ctx_view(surface, eff_sid_key) is .Some(ctx) {
             base_cwd = ctx.default_cwd.clone()
             base_asid = ctx.session_id.clone()
         }
     }
     let eff_cwd = if !req_cwd.is_empty() { req_cwd } else { base_cwd }
     let eff_sid = if !req_agy_sid.is_empty() { req_agy_sid } else { base_asid }
-    if !eff_sid_key.is_empty() && !st.mcp.deleted.contains(eff_sid_key) && outcome.response.status < 400u16 {
-        st.mcp.session_ctx.insert(eff_sid_key, McpSessionCtx { default_cwd: eff_cwd.clone(), session_id: eff_sid.clone(), last_seen_ms: ts })
+    if !eff_sid_key.is_empty() && !st.mcp.is_deleted(surface, eff_sid_key) && outcome.response.status < 400u16 {
+        st.mcp.set_ctx(surface, eff_sid_key, McpSessionCtx { default_cwd: eff_cwd.clone(), session_id: eff_sid.clone(), last_seen_ms: ts })
     }
     let mcp.http.Outcome { response, event, stream_id, .. } = move outcome
     if event is .Some(.Request { request }) && stream_id is .Some(sid_stream) {
@@ -222,7 +259,7 @@ priv fn handle_rpc_post(mut st: DaemonState, req: http.Request) -> http.Response
 priv fn run_mcp_with_rehydrate(mut st: DaemonState, surface: McpSurface, req: http.Request) -> Result<mcp.http.Outcome, str> needs { std.sys.Clock, std.sys.Random } {
     let incoming_sid = (req.header("mcp-session-id") ?? "").trim()
     let outcome = st.mcp.handle_http(surface, req)?
-    if outcome.response.status == 404u16 && !incoming_sid.is_empty() && !st.mcp.deleted.contains(incoming_sid) && mcp.http.is_valid_session_id(incoming_sid) && !is_modern_mcp_req(req) {
+    if outcome.response.status == 404u16 && !incoming_sid.is_empty() && !st.mcp.is_deleted(surface, incoming_sid) && mcp.http.is_valid_session_id(incoming_sid) && !is_modern_mcp_req(req) {
         if try_rehydrate_legacy_session(mut st, surface, incoming_sid, rehydrate_protocol_version(req)) {
             return st.mcp.handle_http(surface, req)
         }
@@ -251,10 +288,12 @@ pub fn dispatch_daemon_http(mut st: DaemonState, req: http.Request) -> http.Resp
         if m == .Delete {
             let sid = (req.header("mcp-session-id") ?? "").trim()
             let r = match st.mcp.handle_http(surf, req) {
-                .Ok(o) => st.mcp.finish_http_response(surf, move o.response),
+                .Ok(o) => {
+                    if o.response.status < 400u16 && !sid.is_empty() { st.mcp.mark_deleted(surf, sid, now_ms()) }
+                    st.mcp.finish_http_response(surf, move o.response)
+                }
                 .Err(msg) => http.Response.error_json(500u16, "mcp_error", msg),
             }
-            if !sid.is_empty() { st.mcp.mark_deleted(sid, now_ms()) }
             r
         } else if m == .Post {
             handle_mcp_post(mut st, surf, req)
@@ -317,11 +356,14 @@ pub fn daemon_exchange_check_head(rt: DaemonRuntimeHandle, meta: http.RequestMet
 }
 
 pub fn daemon_exchange_handle(
-    rt: DaemonRuntimeHandle, work_ch: std.sync.Channel<SlowWorkItem>, handle: http.ServerHandle,
+    rt: DaemonRuntimeHandle, work_ch: std.sync.Channel<SlowWorkItem>, done_ch: std.sync.Channel<SlowWorkerMsg>, handle: http.ServerHandle,
     meta: http.RequestMeta, mut req: http.Request,
 ) -> http.Outcome needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, http.Client } {
     if meta.match_status == 404u16 { return .Reply(http.Response.status_json(404u16)) }
-    if meta.match_status == 405u16 { return .Reply(http.Response.wrong_method("POST, GET, DELETE")) }
+    if meta.match_status == 405u16 {
+        let allow = if !req.allow.is_empty() { req.allow } else { "GET, POST, DELETE" }
+        return .Reply(http.Response.wrong_method(allow))
+    }
     let t0 = now_ms()
     let rid = meta.route_id
     if rid == 1u32 {
@@ -337,6 +379,7 @@ pub fn daemon_exchange_handle(
     if rid == 2u32 {
         let (resp, want_stop) = std.sync.Shared.with<std.sync.Mutex<DaemonRuntime>, (http.Response, bool)>(rt.raw) { m =>
             std.sync.Mutex.with<DaemonRuntime, (http.Response, bool)>(m) { mut r =>
+                let _ = r.drain_slow_worker_msgs(done_ch, t0)
                 let out = handle_rpc_post(mut r.st, req)
                 let stop = r.st.shutdown_requested
                 record_req_latency(mut r.st, t0)
@@ -355,12 +398,14 @@ pub fn daemon_exchange_handle(
                 let out = match r.st.mcp.handle_http(surf, req) {
                     .Ok(o) => {
                         let mcp.http.Outcome { response, closed_streams, .. } = move o
-                        did_wake = r.mark_streams_closed(closed_streams)
+                        if response.status < 400u16 && !sid.is_empty() {
+                            r.st.mcp.mark_deleted(surf, sid, now_ms())
+                        }
+                        did_wake = r.mark_streams_closed(surf, closed_streams)
                         r.st.mcp.finish_http_response(surf, move response)
                     }
                     .Err(msg) => http.Response.error_json(500u16, "mcp_error", msg),
                 }
-                if !sid.is_empty() { r.st.mcp.mark_deleted(sid, now_ms()) }
                 record_req_latency(mut r.st, t0)
                 (move out, did_wake)
             }
@@ -375,7 +420,7 @@ pub fn daemon_exchange_handle(
                 let out = match run_mcp_with_rehydrate(mut r.st, surf, req) {
                     .Ok(o) => {
                         let mcp.http.Outcome { response, stream_id, closed_streams, .. } = move o
-                        did_wake = r.mark_streams_closed(closed_streams)
+                        did_wake = r.mark_streams_closed(surf, closed_streams)
                         if stream_id is .Some(sid_stream) && response.body is .Sse { initial, .. } {
                             let head = response_head_from_mcp(response)
                             let out_buf = std.bytes.Bytes.new()
@@ -383,7 +428,7 @@ pub fn daemon_exchange_handle(
                             let ka = mcp.http.format_sse_keepalive()
                             out_buf.push_bytes(ka.view_of())
                             r.flights.insert(meta.request_id, .SseListen { surface: surf, stream_id: sid_stream, last_ping_ms: t0, out_buf, closed: false })
-                            r.stream_to_flight.insert(sid_stream, meta.request_id)
+                            r.stream_to_flight.insert(surface_stream_key(surf, sid_stream), meta.request_id)
                             http.Outcome.Pull { head, flight: http.FlightId.new(meta.request_id) }
                         } else {
                             http.Outcome.Reply(r.st.mcp.finish_http_response(surf, move response))
@@ -400,6 +445,7 @@ pub fn daemon_exchange_handle(
     }
     let step = std.sync.Shared.with<std.sync.Mutex<DaemonRuntime>, McpPostOutcome>(rt.raw) { m =>
         std.sync.Mutex.with<DaemonRuntime, McpPostOutcome>(m) { mut r =>
+            let _ = r.drain_slow_worker_msgs(done_ch, t0)
             run_mcp_post(mut r.st, surf, req, true, t0)
         }
     }
@@ -416,6 +462,8 @@ pub fn daemon_exchange_handle(
                     std.sync.Shared.with<std.sync.Mutex<DaemonRuntime>, ()>(rt.raw) { m =>
                         std.sync.Mutex.with<DaemonRuntime, ()>(m) { mut r =>
                             r.st.metrics.slow_jobs_offloaded += 1u64
+                            r.active_worker_jobs += 1u64
+                            r.st.metrics.slow_jobs_in_flight = r.active_worker_jobs
                             r.st.mcp.job_tasks.insert(job_id, task_id.clone())
                             record_req_latency(mut r.st, t0)
                         }
@@ -444,6 +492,8 @@ pub fn daemon_exchange_handle(
                     std.sync.Shared.with<std.sync.Mutex<DaemonRuntime>, http.Outcome>(rt.raw) { m =>
                         std.sync.Mutex.with<DaemonRuntime, http.Outcome>(m) { mut r =>
                             r.st.metrics.slow_jobs_offloaded += 1u64
+                            r.active_worker_jobs += 1u64
+                            r.st.metrics.slow_jobs_in_flight = r.active_worker_jobs
                             let .Some(pr) = std.mem.take(mut pr_opt) else { return http.Outcome.Reply(http.Response.error_json(500u16, "internal_error", "missing pending response")) }
                             let is_sse = has_progress && (pr.body is .Sse { .. })
                             let head = response_head_from_mcp(pr)
@@ -459,9 +509,8 @@ pub fn daemon_exchange_handle(
                                 let frames = r.st.mcp.take_stream_frames(surface, stream_id)
                                 if !frames.bytes.is_empty() { out_buf.push_bytes(frames.bytes.view_of()) }
                             }
-                            r.flights.insert(meta.request_id, .SlowPost { job_id, surface, stream_id, pending_resp: move pr, t0, is_sse, last_ping_ms: t0, out_buf, done: false })
+                            r.flights.insert(meta.request_id, .SlowPost { job_id, surface, stream_id, pending_resp: move pr, t0, is_sse, last_ping_ms: t0, out_buf, done: false, aborted: false })
                             r.job_to_flight.insert(job_id, meta.request_id)
-                            r.st.metrics.slow_jobs_in_flight = r.job_to_flight.len()
                             http.Outcome.Pull { head, flight: http.FlightId.new(meta.request_id) }
                         }
                     }
@@ -489,32 +538,31 @@ pub fn daemon_exchange_handle(
 }
 
 pub fn daemon_exchange_pull(
-    rt: DaemonRuntimeHandle, done_ch: std.sync.Channel<SlowWorkerMsg>,
+    rt: DaemonRuntimeHandle, done_ch: std.sync.Channel<SlowWorkerMsg>, handle: http.ServerHandle,
     flight: http.FlightId, mut out: std.bytes.Bytes,
 ) -> http.PullStep needs { std.sys.Fs, std.sys.Clock } {
     let fid = flight.raw()
+    let stopping = handle.is_stopping()
     std.sync.Shared.with<std.sync.Mutex<DaemonRuntime>, http.PullStep>(rt.raw) { m =>
         std.sync.Mutex.with<DaemonRuntime, http.PullStep>(m) { mut r =>
             let ts = now_ms()
             let _ = r.drain_slow_worker_msgs(done_ch, ts)
             match r.flights.remove(fid) {
                 .None => http.PullStep.Done,
-                .Some(.SlowPost { job_id, surface, stream_id, pending_resp, t0, is_sse, last_ping_ms, out_buf, done }) => {
+                .Some(.SlowPost { job_id, surface, stream_id, pending_resp, t0, is_sse, last_ping_ms, out_buf, done, aborted }) => {
                     if !out_buf.is_empty() {
                         out.push_bytes(out_buf.view_of())
                         out_buf.clear()
                         if done {
                             let _ = r.job_to_flight.remove(job_id)
-                            r.st.metrics.slow_jobs_in_flight = r.job_to_flight.len()
                             return http.PullStep.Done
                         }
-                        r.flights.insert(fid, .SlowPost { job_id, surface, stream_id, pending_resp, t0, is_sse, last_ping_ms, out_buf, done })
+                        r.flights.insert(fid, .SlowPost { job_id, surface, stream_id, pending_resp, t0, is_sse, last_ping_ms, out_buf, done, aborted })
                         return http.PullStep.More
                     }
                     if done {
                         let _ = r.job_to_flight.remove(job_id)
-                        r.st.metrics.slow_jobs_in_flight = r.job_to_flight.len()
-                        return http.PullStep.Done
+                        return if aborted { http.PullStep.Abort } else { http.PullStep.Done }
                     }
                     let next_ping = last_ping_ms
                     let step = if is_sse && (ts - last_ping_ms) >= SSE_KEEPALIVE_INTERVAL_MS {
@@ -522,11 +570,11 @@ pub fn daemon_exchange_pull(
                         next_ping = ts
                         http.PullStep.More
                     } else { http.PullStep.Wait }
-                    r.flights.insert(fid, .SlowPost { job_id, surface, stream_id, pending_resp, t0, is_sse, last_ping_ms: next_ping, out_buf, done })
+                    r.flights.insert(fid, .SlowPost { job_id, surface, stream_id, pending_resp, t0, is_sse, last_ping_ms: next_ping, out_buf, done, aborted })
                     step
                 }
                 .Some(.SseListen { surface, stream_id, last_ping_ms, out_buf, closed }) => {
-                    let is_closed = closed
+                    let is_closed = closed || r.st.shutdown_requested || stopping
                     let next_ping = last_ping_ms
                     let frames = r.st.mcp.take_stream_frames(surface, stream_id)
                     if !frames.bytes.is_empty() {
@@ -538,14 +586,14 @@ pub fn daemon_exchange_pull(
                         out.push_bytes(out_buf.view_of())
                         out_buf.clear()
                         if is_closed {
-                            let _ = r.stream_to_flight.remove(stream_id)
+                            let _ = r.stream_to_flight.remove(surface_stream_key(surface, stream_id))
                             return http.PullStep.Done
                         }
                         r.flights.insert(fid, .SseListen { surface, stream_id, last_ping_ms: next_ping, out_buf, closed: is_closed })
                         return http.PullStep.More
                     }
                     if is_closed {
-                        let _ = r.stream_to_flight.remove(stream_id)
+                        let _ = r.stream_to_flight.remove(surface_stream_key(surface, stream_id))
                         return http.PullStep.Done
                     }
                     let step = if (ts - last_ping_ms) >= SSE_KEEPALIVE_INTERVAL_MS {
@@ -577,19 +625,24 @@ pub fn daemon_exchange_on_close(rt: DaemonRuntimeHandle, meta: http.RequestMeta)
     }
 }
 
-pub fn daemon_ticker_on_tick(rt: DaemonRuntimeHandle, done_ch: std.sync.Channel<SlowWorkerMsg>) -> http.TickAction needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, http.Client } {
-    std.sync.Shared.with<std.sync.Mutex<DaemonRuntime>, http.TickAction>(rt.raw) { m =>
+pub fn daemon_ticker_on_tick(rt: DaemonRuntimeHandle, done_ch: std.sync.Channel<SlowWorkerMsg>, handle: http.ServerHandle) -> http.TickAction needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, http.Client } {
+    let act = std.sync.Shared.with<std.sync.Mutex<DaemonRuntime>, http.TickAction>(rt.raw) { m =>
         std.sync.Mutex.with<DaemonRuntime, http.TickAction>(m) { mut r =>
             let ts = now_ms()
             let _ = r.drain_slow_worker_msgs(done_ch, ts)
             let tick_ms = r.st.cfg.daemon_tick_ms.to_i64()
             if ts - r.last_tick_ms >= tick_ms {
                 r.last_tick_ms = ts
-                if daemon_tick(mut r.st, ts) is .Stop { return http.TickAction.Stop }
+                if daemon_tick(mut r.st, ts) is .Stop {
+                    r.st.shutdown_requested = true
+                    return http.TickAction.Stop
+                }
             }
             if r.st.shutdown_requested { http.TickAction.Stop } else { http.TickAction.Continue }
         }
     }
+    if act is .Stop { handle.wake() }
+    act
 }
 
 pub fn serve_daemon_bound(
