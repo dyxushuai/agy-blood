@@ -4,7 +4,7 @@ This page compares `agy-blood` with the Node.js `agy-dart` v1.22.13 runtime and 
 
 ## Side-by-side comparison
 
-| Dimension | `agy-blood` (`0.4.9`) | Node `agy-dart` v1.22.13 | Antigravity without plugin |
+| Dimension | `agy-blood` (`0.4.10`) | Node `agy-dart` v1.22.13 | Antigravity without plugin |
 | --- | --- | --- | --- |
 | Runtime dependency | None (single `9.7 MiB` binary) | Node.js runtime | None |
 | Custom C FFI | None (`pkg/diff` allowlisted callbacks only) | Native C `node:sqlite` binding | Not applicable |
