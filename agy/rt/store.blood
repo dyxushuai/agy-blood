@@ -574,8 +574,8 @@ pub fn Store.purge(mut s: Store, scope: str, session_id: str, worktree: str, old
     let deleted = s.db.transaction_immediate(|mut db| {
         let d = 0i64
         if scope == "all" {
-            let tbls: [str; 5] = ["chunk_bodies","sources","events","file_reads","session_checkpoints"]
-            for i in 0..5u64 { d += db.exec_params("DELETE FROM ${tbls[i]}", [])? }
+            let tbls: [str; 7] = ["chunk_bodies","sources","events","file_reads","session_checkpoints","transcript_steps","session_pins"]
+            for i in 0..7u64 { d += db.exec_params("DELETE FROM ${tbls[i]}", [])? }
         } else if scope == "worktree" && !worktree.is_empty() {
             d += db.exec_params("DELETE FROM chunk_bodies WHERE worktree = ?", [bsqlite.OwnedVal.text(worktree)])?
             d += db.exec_params("DELETE FROM sources WHERE worktree = ?", [bsqlite.OwnedVal.text(worktree)])?
@@ -590,12 +590,11 @@ pub fn Store.purge(mut s: Store, scope: str, session_id: str, worktree: str, old
         } else if !session_id.is_empty() {
             let tbls: [str; 4] = ["chunk_bodies","sources","events","file_reads"]
             for i in 0..4u64 { d += db.exec_params("DELETE FROM ${tbls[i]} WHERE session_id = ?", [bsqlite.OwnedVal.text(session_id)])? }
+            d += db.exec_params("DELETE FROM transcript_steps WHERE conv_id = ?", [bsqlite.OwnedVal.text(session_id)])?
+            d += db.exec_params("DELETE FROM session_pins WHERE conv_id = ?", [bsqlite.OwnedVal.text(session_id)])?
         }
         d
     })?
-    if scope == "all" || scope == "session" {
-        if (try { s.purge_recall(scope, session_id)? }) is .Ok(rd) { deleted += rd }
-    }
     if vacuum { let _ = s.db.exec("VACUUM;")? }
     s.checkpoint_wal()
     deleted

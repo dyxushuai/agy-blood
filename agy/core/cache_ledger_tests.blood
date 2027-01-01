@@ -91,12 +91,14 @@ test "analyze_transcript_ledger handles PLANNER_RESPONSE and CHECKPOINT" {
     let j2 = "{\"type\":\"CHECKPOINT\",\"step_index\":2}\n"
     let j3 = "{\"type\":\"PLANNER_RESPONSE\",\"step_index\":3,\"usage\":{\"inputTokens\":100,\"cacheReadInputTokens\":400,\"outputTokens\":30}}\n"
     let j4 = "{\"type\":\"GENERIC\",\"status\":\"DONE\"}\n"
-    let l = analyze_transcript_ledger(CacheLedger {}, "$j1$j2$j3$j4")
-    assert l.requests == 2u64
+    let j5 = "{\"type\":\"PLANNER_RESPONSE\",\"step_index\":4,\"usage\":{\"input_tokens\":100,\"cache_read_input_tokens\":800,\"output_tokens\":20}}\n"
+    let l = analyze_transcript_ledger(CacheLedger {}, "$j1$j2$j3$j4$j5")
+    assert l.requests == 3u64
     assert l.compactions == 1u64
-    assert l.input == 1500u64
-    assert l.cached == 1200u64
-    assert l.output == 80u64
+    assert l.input == 2400u64
+    assert l.cached == 2000u64
+    assert l.output == 100u64
+    assert l.new_content == 100u64
     assert l.comp_repay == 100u64
     assert l.ttl_repay == 200u64
     assert l.closure_delta() == 0i64

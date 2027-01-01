@@ -223,6 +223,9 @@ priv fn sibling_full_transcript(tx_path: str) -> str needs { std.sys.Fs } {
 
 priv fn read_full_step_line(full_path: str, target_step: i64) -> Option<str> needs { std.sys.Fs } {
     if full_path.is_empty() || target_step < 0i64 { return .None }
+    let st_opt: Option<std.sys.Stat> = try { std.sys.Fs.stat(full_path)? }
+    let .Some(info) = st_opt else { return .None }
+    if info.len > 67_108_864u64 { return .None }
     let txt_opt: Option<str> = try { std.sys.Fs.read_text(full_path)? }
     let .Some(txt) = txt_opt else { return .None }
     let want = target_step.to_u64()

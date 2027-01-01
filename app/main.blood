@@ -44,8 +44,11 @@ priv fn cmd_handoff(args: [str], home: str, cfg: agy_core.Config, help: bool) ->
         else { std.sys.Stdio.eprintln("handoff: unexpected argument '${args[i]}'"); return 2u8 }
     }
     let (conv_id, tx_path) = if !conv_arg.is_empty() {
-        let p = std.path.join(std.path.join(std.path.join(home, ".gemini"), "antigravity-cli/brain/$conv_arg/.system_generated/logs"), "transcript.jsonl")
-        (conv_arg, p)
+        if !agy_core.is_safe_conv_id(conv_arg) {
+            std.sys.Stdio.eprintln("handoff: invalid conversation ID '$conv_arg'")
+            return 2u8
+        }
+        (conv_arg.clone(), agy_rt.resolve_conv_transcript_path(home, conv_arg))
     } else {
         let p = agy_rt.discover_newest_transcript(home)
         (extract_conv_id_from_transcript(p), p)

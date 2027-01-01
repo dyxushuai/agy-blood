@@ -26,7 +26,7 @@ Read guard: 45 KiB source, 128 KiB patches, 16 KB noisy/minified (soft mode: 1 r
 
 ## Indexed retrieval and recovery
 
-Index docs/dirs/URLs via `ctx_index({path|url|content, glob?, maxFiles?, label, kind?})` (`kind: "pin"` saves compaction-surviving pins); query via `ctx_search({queries, sourceId, scope, limit, offset})` (FTS5 + Okapi BM25 + `hot_chunks` + 2-char CJK RRF + transcript recall); expand full/adjacent chunks via `ctx_search({sourceId, ord, contextChunks, byteOffset})`. Batch commands: `ctx_batch({commands, queries})`. After compaction use the anchor (includes active pins) first. Call `ctx_resume` only for missing checkpoint data, search handles, or transcript step expansion (`seq`; pass `sessionId` on shared hosts).
+Index docs/dirs/URLs via `ctx_index({path|url|content, glob?, maxFiles?, label, kind?})` (`kind: "pin"` saves compaction-surviving pins); query via `ctx_search({queries, sourceId, scope, limit, offset})` (FTS5 + Okapi BM25 + `hot_chunks` + 2-char CJK RRF + transcript recall); expand full/adjacent chunks via `ctx_search({sourceId, ord, contextChunks, byteOffset})`. Batch commands: `ctx_batch({commands, queries})`. After compaction use the anchor (includes active pins) first. Call `ctx_resume` only for missing checkpoint data, search handles (`seq`), or transcript step expansion (`step`, `window?`; pass `sessionId` on shared hosts).
 
 ## Diagnostics & Config
 

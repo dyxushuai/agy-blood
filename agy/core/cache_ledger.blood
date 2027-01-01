@@ -134,11 +134,14 @@ pub fn analyze_transcript_ledger(prev: CacheLedger, delta_text: str) -> CacheLed
             || root.get("cacheReadInputTokens") is .Some(_)
         if u_opt is .Some(u) {
             let u_in = cl_u64(u, "inputTokens") + cl_u64(u, "input_tokens")
-            let u_cr = cl_u64(u, "cacheReadInputTokens") + cl_u64(u, "cache_read_tokens") + cl_u64(u, "cached_input_tokens") + cl_u64(u, "cached_tokens") + cl_u64(u, "cachedContentTokenCount")
+            let u_cr = cl_u64(u, "cacheReadInputTokens") + cl_u64(u, "cache_read_tokens") + cl_u64(u, "cache_read_input_tokens") + cl_u64(u, "cached_input_tokens") + cl_u64(u, "cached_tokens") + cl_u64(u, "cachedContentTokenCount")
             let u_cc = cl_u64(u, "cache_creation_input_tokens")
             cached += u_cr
             create += u_cc
-            if u.get("cacheReadInputTokens") is .Some(_) || u_cc > 0u64 {
+            if u.get("cacheReadInputTokens") is .Some(_)
+                || u.get("cache_read_input_tokens") is .Some(_)
+                || u.get("cache_read_tokens") is .Some(_)
+                || u_cc > 0u64 {
                 has_disjoint = true
                 uncached += u_in
             } else {
