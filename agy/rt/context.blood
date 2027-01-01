@@ -289,12 +289,24 @@ pub fn run_ctx_resume(mut store: Store, session_id: str, seq: i64, redact: bool)
     agy_core.redact_secrets(agy_core.truncate_utf8_bytes(out.into_str_lossy(), agy_core.MAX_INLINE_BYTES), redact).text
 }
 
-pub fn run_ctx_stats(mut store: Store, session_id: str, reset: bool) -> str needs { std.sys.Fs, std.sys.Clock } {
+pub fn format_cache_ledger_lines(l: agy_core.CacheLedger) -> str {
+    "- Input: ${l.input}\n- Cached (${l.hit_pct()}%): ${l.cached}\n- New content: ${l.new_content}\n- Compaction repay: ${l.comp_repay}\n- TTL repay: ${l.ttl_repay}\n- Closure delta: ${l.closure_delta()}\n"
+}
+
+pub fn run_ctx_stats_with_ledger(mut store: Store, session_id: str, reset: bool, ledger_opt: Option<agy_core.CacheLedger>) -> str needs { std.sys.Fs, std.sys.Clock } {
     if reset { let _ = try { store.purge("session", session_id, "", 0i64, false)? }; return "Reset stats and indexed data for session '$session_id'." }
     let st_opt: Option<StatsSummary> = try { store.stats(session_id)? }
     let .Some(st) = st_opt else { return "error: failed to compute stats" }
     let ratio = if st.sandbox_bytes > 0i64 { (st.saved_bytes * 100i64) / st.sandbox_bytes } else { 0i64 }
-    "## agy-blood Context Stats (session=$session_id)\n- Sources: ${st.sources}\n- Chunks: ${st.chunks}\n- Events: ${st.events}\n- Sandbox bytes: ${st.sandbox_bytes}\n- Returned bytes: ${st.returned_bytes}\n- Saved bytes: ${st.saved_bytes} ($ratio%)\n"
+    let base = "## agy-blood Context Stats (session=$session_id)\n- Sources: ${st.sources}\n- Chunks: ${st.chunks}\n- Events: ${st.events}\n- Sandbox bytes: ${st.sandbox_bytes}\n- Returned bytes: ${st.returned_bytes}\n- Saved bytes: ${st.saved_bytes} ($ratio%)\n"
+    match ledger_opt {
+        .Some(l) if l.requests > 0u64 => "${base}### Prompt-Cache Ledger\n${format_cache_ledger_lines(l)}",
+        _ => base,
+    }
+}
+
+pub fn run_ctx_stats(mut store: Store, session_id: str, reset: bool) -> str needs { std.sys.Fs, std.sys.Clock } {
+    run_ctx_stats_with_ledger(mut store, session_id, reset, .None)
 }
 
 pub fn run_ctx_doctor(mut store: Store, cfg: agy_core.Config, cwd: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
@@ -331,9 +343,10 @@ pub fn audit_cache(home: str, explicit_path: str, cfg: agy_core.Config) -> str n
     if tx.is_empty() { return "## KV-Cache Audit\nNo transcript.jsonl found.\n" }
     let .Some(txt) = read_text_opt(tx) else { return "## KV-Cache Audit\nUnable to read $tx\n" }
     let (m, _, tx_model, _) = agy_core.analyze_transcript_delta(agy_core.CacheMetrics {}, agy_core.DoomLoopState {}, "", txt)
+    let ledger = agy_core.analyze_transcript_ledger(agy_core.CacheLedger {}, txt)
     let (win_tok, warn_tok, crit_tok) = agy_core.resolve_cache_watch_thresholds(tx_model, cfg)
     let p = if m.last_context_tokens >= crit_tok { "critical" } else if m.last_context_tokens >= warn_tok { "warn" } else { "ok" }
-    "Source: $tx\n${agy_core.format_cache_summary_md(m)}- Window budget: ${m.last_context_tokens}/$win_tok tokens (status=$p, warn=$warn_tok, critical=$crit_tok)\n"
+    "Source: $tx\n${agy_core.format_cache_summary_md(m)}### Prompt-Cache Ledger\n${format_cache_ledger_lines(ledger)}- Window budget: ${m.last_context_tokens}/$win_tok tokens (status=$p, warn=$warn_tok, critical=$crit_tok)\n"
 }
 
 priv fn read_tail_256k(path: str) -> Option<str> needs { std.sys.Fs } {

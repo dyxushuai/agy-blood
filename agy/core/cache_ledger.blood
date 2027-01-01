@@ -1,0 +1,174 @@
+/// Exact 4-bucket prompt-cache ledger, incremental JSONL usage parser, and output-steering directives.
+namespace agy_core
+
+pub const FOLD_CLAIM_WARM_HIT_PCT: u64 = 85u64
+pub const FOLD_CLAIM_COLD_ROUNDS: u64 = 4u64
+
+@derive(Copy)
+pub struct CacheSample {
+    pub step_index: u64 = 0u64,
+    pub at_ms: i64 = 0i64,
+    pub input: u64 = 0u64,
+    pub cached: u64 = 0u64,
+    pub output: u64 = 0u64,
+}
+
+@derive(Copy)
+pub struct SampleDecomp {
+    pub missed: u64 = 0u64,
+    pub new_content: u64 = 0u64,
+    pub comp_repay: u64 = 0u64,
+    pub ttl_repay: u64 = 0u64,
+}
+
+@derive(Copy)
+pub struct CacheLedger {
+    pub requests: u64 = 0u64,
+    pub input: u64 = 0u64,
+    pub cached: u64 = 0u64,
+    pub output: u64 = 0u64,
+    pub new_content: u64 = 0u64,
+    pub comp_repay: u64 = 0u64,
+    pub ttl_repay: u64 = 0u64,
+    pub compactions: u64 = 0u64,
+    pub cold_tail_left: u64 = 0u64,
+    pub last_input: u64 = 0u64,
+    pub last_post_comp_floor: u64 = 0u64,
+}
+
+/// Decomposes one request into `(new_content, comp_repay, ttl_repay)` preserving
+/// `ledger.input == ledger.cached + ledger.new_content + ledger.comp_repay + ledger.ttl_repay`.
+pub fn decompose_sample(mut ledger: CacheLedger, s: CacheSample, saw_compaction: bool) -> SampleDecomp {
+    let eff_cached = if s.cached > s.input { s.input } else { s.cached }
+    let missed = s.input - eff_cached
+    if saw_compaction {
+        ledger.compactions += 1u64
+        ledger.cold_tail_left = FOLD_CLAIM_COLD_ROUNDS
+        ledger.last_post_comp_floor = 0u64
+    }
+    let growth = if ledger.requests > 0u64 && s.input > ledger.last_input { s.input - ledger.last_input } else { 0u64 }
+    let new_content = if missed < growth { missed } else { growth }
+    let remainder = missed - new_content
+    let comp_repay = 0u64
+    let ttl_repay = 0u64
+    if remainder > 0u64 && ledger.cold_tail_left > 0u64 {
+        comp_repay = remainder
+        ttl_repay = 0u64
+        if s.input > 0u64 && (eff_cached * 100u64) / s.input >= FOLD_CLAIM_WARM_HIT_PCT {
+            ledger.cold_tail_left = 0u64
+        } else {
+            ledger.cold_tail_left -= 1u64
+        }
+    } else {
+        comp_repay = 0u64
+        ttl_repay = remainder
+    }
+    ledger.requests += 1u64
+    ledger.input += s.input
+    ledger.cached += eff_cached
+    ledger.output += s.output
+    ledger.new_content += new_content
+    ledger.comp_repay += comp_repay
+    ledger.ttl_repay += ttl_repay
+    ledger.last_input = s.input
+    SampleDecomp { missed, new_content, comp_repay, ttl_repay }
+}
+
+pub fn CacheLedger.closure_delta(l: CacheLedger) -> i64 {
+    l.input.to_i64() - (l.cached + l.new_content + l.comp_repay + l.ttl_repay).to_i64()
+}
+
+pub fn CacheLedger.hit_pct(l: CacheLedger) -> u64 {
+    if l.input > 0u64 { (l.cached * 100u64) / l.input } else { 0u64 }
+}
+
+priv fn cl_u64(o: std.json.DocNode, k: str) -> u64 {
+    if o.get(k) is .Some(n) && n.as_u64() is .Some(v) { v } else { 0u64 }
+}
+
+priv fn is_compaction_type(root: std.json.DocNode) -> bool {
+    if root.get("type") is .Some(tn) && tn.as_str() is .Some(t) {
+        let up = t.trim()
+        return up == "CHECKPOINT" || up == "COMPACTION" || up == "compaction" || up.contains("COMPACT")
+    }
+    false
+}
+
+/// Incrementally parses Antigravity transcript JSONL lines into a `CacheLedger`.
+/// `CHECKPOINT`/compaction lines mark `pending_comp = true` for the next usage sample.
+pub fn analyze_transcript_ledger(prev: CacheLedger, delta_text: str) -> CacheLedger {
+    let ledger = prev
+    let pending_comp = false
+    let lines = delta_text.lines()
+    for idx in 0..lines.len() {
+        let line = lines[idx].trim()
+        if line.is_empty() || !line.starts_with("{") { continue }
+        let parsed = try { std.json.Doc.parse(line)? } catch { std.json.Bad { .. } => continue }
+        let root = parsed.root()
+        if is_compaction_type(root) {
+            pending_comp = true
+            continue
+        }
+        let type_low = match root.get("type") {
+            .Some(tn) => match tn.as_str() { .Some(ts) => ascii_lower(ts.trim()), .None => "" },
+            .None => "",
+        }
+        let u_opt: Option<std.json.DocNode> = if root.get("usage") is .Some(u) && u.is_object() { .Some(u) }
+            else if root.get("tokenUsage") is .Some(u) && u.is_object() { .Some(u) }
+            else if root.get("usageMetadata") is .Some(u) && u.is_object() { .Some(u) }
+            else if root.get("usage_metadata") is .Some(u) && u.is_object() { .Some(u) }
+            else { .None }
+        if !type_low.is_empty() && type_low != "planner_response" && u_opt is .None { continue }
+        let top_in = cl_u64(root, "input_tokens")
+        let top_out = cl_u64(root, "output_tokens")
+        let top_cr = cl_u64(root, "cache_read_tokens") + cl_u64(root, "cached_input_tokens") + cl_u64(root, "cache_read_input_tokens") + cl_u64(root, "cacheReadInputTokens")
+        let top_cc = cl_u64(root, "cache_creation_tokens") + cl_u64(root, "cache_creation_input_tokens")
+        let uncached = top_in
+        let cached = top_cr
+        let create = top_cc
+        let inc_in = 0u64
+        let outp = top_out
+        let has_disjoint = top_cc > 0u64
+            || root.get("cache_read_tokens") is .Some(_)
+            || root.get("cache_read_input_tokens") is .Some(_)
+            || root.get("cacheReadInputTokens") is .Some(_)
+        if u_opt is .Some(u) {
+            let u_in = cl_u64(u, "inputTokens") + cl_u64(u, "input_tokens")
+            let u_cr = cl_u64(u, "cacheReadInputTokens") + cl_u64(u, "cache_read_tokens") + cl_u64(u, "cached_input_tokens") + cl_u64(u, "cached_tokens") + cl_u64(u, "cachedContentTokenCount")
+            let u_cc = cl_u64(u, "cache_creation_input_tokens")
+            cached += u_cr
+            create += u_cc
+            if u.get("cacheReadInputTokens") is .Some(_) || u_cc > 0u64 {
+                has_disjoint = true
+                uncached += u_in
+            } else {
+                inc_in += u_in + cl_u64(u, "promptTokenCount")
+            }
+            outp += cl_u64(u, "outputTokens") + cl_u64(u, "output_tokens") + cl_u64(u, "candidatesTokenCount")
+        }
+        let turn_in = if has_disjoint { uncached + cached + create } else if inc_in >= cached { inc_in } else { uncached + cached }
+        if turn_in == 0u64 && cached == 0u64 && outp == 0u64 { continue }
+        let step = cl_u64(root, "step_index")
+        let step_idx = if step > 0u64 { step } else { cl_u64(root, "stepIndex") }
+        let _ = decompose_sample(mut ledger, CacheSample { step_index: step_idx, at_ms: 0i64, input: turn_in, cached, output: outp }, pending_comp)
+        pending_comp = false
+    }
+    ledger
+}
+
+/// Frozen output-steering directives indexed by level `1..=4`. Returns `.None` for `0` or `> 4`.
+pub fn output_steering_directive(level: u64) -> Option<str> {
+    if level == 1u64 {
+        return .Some("[output-steering L1] Skip preamble and postamble; lead directly with the answer or action.")
+    }
+    if level == 2u64 {
+        return .Some("[output-steering L2] Skip preamble/postamble and cite path:line instead of restating code or prior output.")
+    }
+    if level == 3u64 {
+        return .Some("[output-steering L3] Return conclusions and smallest edits only; cite path:line; preserve all negations and safety warnings.")
+    }
+    if level == 4u64 {
+        return .Some("[output-steering L4] Emit minimum tokens (conclusions, diffs, exit codes only); preserve all negations, blockers, and safety warnings.")
+    }
+    .None
+}

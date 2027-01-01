@@ -25,6 +25,7 @@ pub struct Config {
     pub daemon_tick_ms: u64 = 500u64,
     pub keepalive_enabled: bool = false, pub keepalive_ttl_sec: u64 = 300u64, pub keepalive_trigger_lead_sec: u64 = 45u64,
     pub keepalive_min_tokens: u64 = 60000u64, pub keepalive_max_pings: u64 = 1u64, pub keepalive_cooldown_ms: u64 = 15000u64,
+    pub output_steering_level: u64 = 0u64, pub recall_transcript: bool = true, pub nudge_growth_tokens: u64 = 50000u64,
 }
 
 pub fn Config.default() -> Config { Config {} }
@@ -113,6 +114,9 @@ pub fn Config.apply_json(mut cfg: Config, json_text: str) {
     if ju64(r, "keepaliveMinTokens") is .Some(v) { cfg.keepalive_min_tokens = v }
     if ju64(r, "keepaliveMaxPings") is .Some(v) && v <= 50u64 { cfg.keepalive_max_pings = v }
     if ju64(r, "keepaliveCooldownMs") is .Some(v) { cfg.keepalive_cooldown_ms = v }
+    if ju64(r, "outputSteeringLevel") is .Some(v) && v <= 4u64 { cfg.output_steering_level = v }
+    if jbool(r, "recallTranscript") is .Some(v) { cfg.recall_transcript = v }
+    if ju64(r, "nudgeGrowthTokens") is .Some(v) && v >= 5000u64 { cfg.nudge_growth_tokens = v }
 }
 
 pub fn Config.apply_env_pair(mut cfg: Config, key: str, value: str) {
@@ -138,6 +142,9 @@ pub fn Config.apply_env_pair(mut cfg: Config, key: str, value: str) {
     else if key == "AGY_BLOOD_KEEPALIVE_TTL_SEC" { let p: Option<u64> = try { std.num.parse_u64(v)? }; if p is .Some(n) && n >= 30u64 && n <= 3600u64 { cfg.keepalive_ttl_sec = n } }
     else if key == "AGY_BLOOD_KEEPALIVE_MIN_TOKENS" { let p: Option<u64> = try { std.num.parse_u64(v)? }; if p is .Some(n) { cfg.keepalive_min_tokens = n } }
     else if key == "AGY_BLOOD_KEEPALIVE_MAX_PINGS" { let p: Option<u64> = try { std.num.parse_u64(v)? }; if p is .Some(n) && n <= 50u64 { cfg.keepalive_max_pings = n } }
+    else if key == "AGY_BLOOD_OUTPUT_STEERING_LEVEL" { let p: Option<u64> = try { std.num.parse_u64(v)? }; if p is .Some(n) && n <= 4u64 { cfg.output_steering_level = n } }
+    else if key == "AGY_BLOOD_RECALL_TRANSCRIPT" && parse_bool_flag(v) is .Some(b) { cfg.recall_transcript = b }
+    else if key == "AGY_BLOOD_NUDGE_GROWTH_TOKENS" { let p: Option<u64> = try { std.num.parse_u64(v)? }; if p is .Some(n) && n >= 5000u64 { cfg.nudge_growth_tokens = n } }
 }
 pub fn Config.daemon_base_url(cfg: Config) -> str { "http://${cfg.daemon_host}:${cfg.daemon_port}" }
 pub fn Config.effective_db_path(cfg: Config, home: str) -> str {

@@ -28,6 +28,7 @@ pub struct SafetyFileCursor { pub path: str, pub byte_offset: u64 = 0u64, pub si
 pub struct TranscriptCursor {
     pub conv_id: str, pub path: str, pub byte_offset: u64 = 0u64, pub mtime_ns: i64 = 0i64, pub size: u64 = 0u64,
     pub metrics: agy_core.CacheMetrics = agy_core.CacheMetrics {}, pub doom: agy_core.DoomLoopState = agy_core.DoomLoopState {},
+    pub ledger: agy_core.CacheLedger = agy_core.CacheLedger {},
     pub model_id: str = "", pub last_updated_ms: i64 = 0i64,
 }
 
@@ -301,8 +302,15 @@ pub fn DaemonState.dispatch_tool(
     if name == "ctx_purge" {
         return st.index.dispatch_tool(name, args_raw, st.cfg, cwd, sid, true)
     }
-    if name == "ctx_stats" && jbool(r, "reset", false) {
-        return st.index.dispatch_tool(name, args_raw, st.cfg, cwd, sid, true)
+    if name == "ctx_stats" {
+        if jbool(r, "reset", false) {
+            return st.index.dispatch_tool(name, args_raw, st.cfg, cwd, sid, true)
+        }
+        let ledger_opt: Option<agy_core.CacheLedger> = match st.telemetry.transcript_cursors.get_view(sid) {
+            .Some(c) => .Some(c.ledger),
+            .None => .None,
+        }
+        return mcp.Tool.Result.text(run_ctx_stats_with_ledger(mut st.index.store, sid, false, ledger_opt))
     }
     if name == "ctx_search" {
         let src_id = jstr(r, "sourceId"); let qs = jvecs(r, "queries")
@@ -374,10 +382,13 @@ pub fn DaemonState.render_keepalive_json(st: DaemonState) -> str {
         if st.telemetry.keepalive_sessions.get_view(k) is .Some(kr) {
             let en = st.effective_keepalive_enabled(k)
             let tok = match st.telemetry.transcript_cursors.get_view(k) { .Some(c) => c.metrics.last_context_tokens, .None => 0u64 }
+            let lg = match st.telemetry.transcript_cursors.get_view(k) { .Some(c) => c.ledger, .None => agy_core.CacheLedger {} }
             let has_creds = !kr.ls_addr.is_empty() && !kr.csrf_token.is_empty()
             let has_sched = kr.has_active_cron || kr.schedule_suppress_until_ms > 0i64
             out.push_str("{\"convId\":"); std.json.push_str(mut out, kr.conv_id)
-            out.push_str(",\"enabled\":$en,\"isSubagent\":${kr.is_subagent},\"isRunning\":${kr.is_running},\"hasSchedule\":$has_sched,\"pingsUsed\":${kr.pings_used},\"contextTokens\":$tok,\"idleAnchorMs\":${kr.idle_anchor_ms},\"hasCreds\":$has_creds,\"lastResult\":")
+            out.push_str(",\"enabled\":$en,\"isSubagent\":${kr.is_subagent},\"isRunning\":${kr.is_running},\"hasSchedule\":$has_sched,\"pingsUsed\":${kr.pings_used},\"contextTokens\":$tok,\"idleAnchorMs\":${kr.idle_anchor_ms},\"hasCreds\":$has_creds")
+            out.push_str(",\"cacheLedger\":{\"input\":${lg.input},\"cached\":${lg.cached},\"newContent\":${lg.new_content},\"compRepay\":${lg.comp_repay},\"ttlRepay\":${lg.ttl_repay},\"hitPct\":${lg.hit_pct()},\"closureDelta\":${lg.closure_delta()}}")
+            out.push_str(",\"lastResult\":")
             std.json.push_str(mut out, kr.last_result); out.push_byte('}')
         }
     }
