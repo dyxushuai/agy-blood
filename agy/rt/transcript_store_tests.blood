@@ -12,7 +12,7 @@ test "transcript_steps immutability and epoch increment on CHECKPOINT" {
             agy_core.ParsedStep { step_index: 1u64, role: .Checkpoint, created_at: "t1", text: "compact", truncated: false, sample: .None },
             agy_core.ParsedStep { step_index: 2u64, role: .Assistant, created_at: "t2", text: "after compact", truncated: false, sample: .None },
         ]
-        let n1 = store.ingest_transcript_steps("c1", steps)?
+        let n1 = store.ingest_transcript_steps("c1", "/wt-a", steps)?
         assert n1 == 3u64
 
         // Re-ingesting with mutated text must be ignored (immutable rows) and not bump epoch.
@@ -21,7 +21,7 @@ test "transcript_steps immutability and epoch increment on CHECKPOINT" {
             agy_core.ParsedStep { step_index: 1u64, role: .Checkpoint, created_at: "t1", text: "MUTATED", truncated: false, sample: .None },
             agy_core.ParsedStep { step_index: 3u64, role: .User, created_at: "t3", text: "new step", truncated: false, sample: .None },
         ]
-        let n2 = store.ingest_transcript_steps("c1", mut_steps)?
+        let n2 = store.ingest_transcript_steps("c1", "/wt-a", mut_steps)?
         assert n2 == 1u64
 
         let (cnt, epochs, pins) = store.transcript_counts("c1")
@@ -44,8 +44,8 @@ test "pins upsert, list, role-weighted search, and purge_recall" {
         let store = Store.open(std.path.join(td.path(), "s.db"), false)?
         defer Store.close(move store)
 
-        let pid1 = store.upsert_pin("c1", "decision", "keep haproxy firewall rule", 100i64)?
-        let pid2 = store.upsert_pin("c1", "decision", "keep haproxy firewall rule v2", 200i64)?
+        let pid1 = store.upsert_pin("c1", "/wt-a", "decision", "keep haproxy firewall rule", 100i64)?
+        let pid2 = store.upsert_pin("c1", "/wt-a", "decision", "keep haproxy firewall rule v2", 200i64)?
         assert pid1 == pid2
         let active = store.list_active_pins("c1", 10u64)?
         assert active.len() == 1u64
@@ -56,9 +56,9 @@ test "pins upsert, list, role-weighted search, and purge_recall" {
             agy_core.ParsedStep { step_index: 1u64, role: .Assistant, created_at: "", text: "haproxy firewall rule", truncated: false, sample: .None },
             agy_core.ParsedStep { step_index: 2u64, role: .User, created_at: "", text: "haproxy firewall rule", truncated: false, sample: .None },
         ]
-        let _ = store.ingest_transcript_steps("c1", steps)?
+        let _ = store.ingest_transcript_steps("c1", "/wt-a", steps)?
 
-        let hits = store.search_recall("haproxy firewall rule", "session", "c1", 10u64)?
+        let hits = store.search_recall("haproxy firewall rule", "session", "c1", "/wt-a", 10u64)?
         assert hits.len() == 4u64
         assert hits[0].source_id == "pin:c1"
         assert hits[1].source_id == "step:c1" && hits[1].ord == 2i64
@@ -66,7 +66,7 @@ test "pins upsert, list, role-weighted search, and purge_recall" {
         assert hits[3].ord == 0i64
 
         // Scope isolation
-        let other = store.search_recall("haproxy", "session", "c2", 10u64)?
+        let other = store.search_recall("haproxy", "session", "c2", "/wt-a", 10u64)?
         assert other.is_empty()
 
         let purged = store.purge_recall("session", "c1")?
@@ -93,7 +93,7 @@ test "expand_transcript_step lazily reads only matching line from transcript_ful
             agy_core.ParsedStep { step_index: 1u64, role: .Assistant, created_at: "", text: "short preview", truncated: true, sample: .None },
             agy_core.ParsedStep { step_index: 2u64, role: .Tool, created_at: "", text: "after", truncated: false, sample: .None },
         ]
-        let _ = store.ingest_transcript_steps("c1", steps)?
+        let _ = store.ingest_transcript_steps("c1", "/wt-a", steps)?
 
         let (body, next_off) = store.expand_transcript_step("c1", 1i64, 1i64, tx_path, 0u64, 4096u64)?
         assert next_off is .None
@@ -111,5 +111,173 @@ test "expand_transcript_step lazily reads only matching line from transcript_ful
         let (p1, no1) = store.expand_transcript_step("c1", 1i64, 0i64, tx_path, 0u64, 40u64)?
         assert p1.len() <= 40u64
         assert no1 is .Some(_)
+    }
+}
+
+test "cold-attach chunked backfill reads step 0 across 256KiB boundary with zero ledger closure" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("agy-tx-chunked")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = td.path()
+        let tx = std.path.join(root, "transcript.jsonl")
+        let st = DaemonState.open(agy_core.Config.default(), std.path.join(root, "b.db"), root, root)?
+        defer DaemonState.close(move st)
+
+        let pad = std.bytes.Bytes.with_capacity(2000u64)
+        for _ in 0..2000u64 { pad.push_byte('x') }
+        let pad_s = pad.into_str_lossy()
+
+        let buf = std.bytes.Bytes.with_capacity(320000u64)
+        buf.push_str("{\"type\":\"USER_INPUT\",\"step_index\":0,\"created_at\":\"t0\",\"content\":\"ORIGIN_STEP_ZERO\"}\n")
+        for i in 1..150u64 {
+            let inp = 1000u64 + i * 10u64
+            let cr = 800u64 + i * 8u64
+            buf.push_str("{\"type\":\"PLANNER_RESPONSE\",\"step_index\":$i,\"content\":\"$pad_s\",\"input_tokens\":$inp,\"cache_read_tokens\":$cr,\"output_tokens\":10}\n")
+        }
+        buf.push_str("{\"type\":\"USER_INPUT\",\"step_index\":150,\"created_at\":\"t150\",\"content\":\"FINAL_STEP_150\"}\n")
+        let raw = buf.into_str_lossy()
+        assert raw.len() > TRANSCRIPT_CHUNK_BYTES
+        std.sys.write_text(tx, raw)?
+
+        let kr = ensure_ka(mut st, "bk-1")
+        kr.worktree = root.clone()
+        kr.transcript_path = tx.clone()
+        st.telemetry.keepalive_sessions.insert("bk-1", kr)
+
+        tail_one_transcript(mut st, "bk-1", tx, 1000i64)
+
+        let (cnt, _, _) = st.index.store.transcript_counts("bk-1")
+        assert cnt == 151i64
+        let loaded = st.index.store.load_handoff_steps("bk-1", 200u64)?
+        assert loaded.len() == 151u64
+        assert loaded[0].step_index == 0u64
+        assert loaded[0].text.contains("ORIGIN_STEP_ZERO")
+        assert loaded[150].step_index == 150u64
+        assert loaded[150].text.contains("FINAL_STEP_150")
+
+        let cur = st.telemetry.transcript_cursors.get_cloned("bk-1")
+        let .Some(c) = cur else { assert false }
+        assert c.byte_offset == raw.len()
+        assert c.size == raw.len()
+        assert c.mtime_ns > 0i64
+        assert c.ledger.requests == 149u64
+        assert c.ledger.closure_delta() == 0i64
+
+        let wt_hits = st.index.store.search_recall("ORIGIN_STEP_ZERO", "worktree", "other-conv", root, 5u64)?
+        assert wt_hits.len() == 1u64
+        assert wt_hits[0].ord == 0i64
+    }
+}
+
+test "init_recall_schema migrates v0.4.9 tables lacking worktree idempotently" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("agy-tx-mig")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let db_path = std.path.join(td.path(), "legacy.db")
+
+        // Seed a v0.4.9-shaped DB with schema_version='blood-2' and no worktree column.
+        {
+            let db = bsqlite.Database.open_rw(db_path)?
+            defer bsqlite.Database.close(move db)
+            let _ = db.exec(r#"
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+INSERT INTO meta(key, value) VALUES ('schema_version', 'blood-2');
+CREATE TABLE transcript_steps (
+  conv_id TEXT NOT NULL,
+  step_index INTEGER NOT NULL,
+  epoch INTEGER NOT NULL DEFAULT 0,
+  role TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  truncated INTEGER NOT NULL DEFAULT 0,
+  content TEXT NOT NULL,
+  PRIMARY KEY (conv_id, step_index)
+);
+CREATE TABLE session_pins (
+  pin_id TEXT PRIMARY KEY,
+  conv_id TEXT NOT NULL,
+  epoch INTEGER NOT NULL DEFAULT 0,
+  topic TEXT NOT NULL,
+  body TEXT NOT NULL,
+  created_ts INTEGER NOT NULL,
+  active INTEGER NOT NULL DEFAULT 1
+);
+INSERT INTO transcript_steps(conv_id, step_index, epoch, role, created_at, truncated, content) VALUES ('old-c', 0, 0, 'user', 't0', 0, 'legacy step');
+INSERT INTO session_pins(pin_id, conv_id, epoch, topic, body, created_ts, active) VALUES ('pin_old', 'old-c', 0, 'old', 'legacy pin', 10, 1);
+"#)?
+        }
+
+        // First reopen migrates schema; second reopen proves idempotency.
+        {
+            let store1 = Store.open(db_path, false)?
+            defer Store.close(move store1)
+            let hits = store1.search_recall("legacy", "all", "", "", 10u64)?
+            assert hits.len() == 2u64
+            let _ = store1.upsert_pin("new-c", "/wt-new", "fresh", "migrated pin", 20i64)?
+            let wt_hits = store1.search_recall("migrated", "worktree", "", "/wt-new", 10u64)?
+            assert wt_hits.len() == 1u64
+        }
+
+        {
+            let store2 = Store.open(db_path, false)?
+            defer Store.close(move store2)
+            let wt_hits2 = store2.search_recall("migrated", "worktree", "", "/wt-new", 10u64)?
+            assert wt_hits2.len() == 1u64
+        }
+    }
+}
+
+test "search_recall worktree isolation and Store.purge worktree cleanup" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("agy-tx-wt")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let store = Store.open(std.path.join(td.path(), "wt.db"), false)?
+        defer Store.close(move store)
+
+        let _ = store.upsert_pin("c1", "/wt-alpha", "alpha-topic", "shared-keyword alpha pin", 100i64)?
+        let _ = store.upsert_pin("c2", "/wt-beta", "beta-topic", "shared-keyword beta pin", 100i64)?
+        let sa: Vec<agy_core.ParsedStep> = [
+            agy_core.ParsedStep { step_index: 0u64, role: .User, created_at: "t0", text: "shared-keyword alpha step", truncated: false, sample: .None },
+        ]
+        let sb: Vec<agy_core.ParsedStep> = [
+            agy_core.ParsedStep { step_index: 0u64, role: .User, created_at: "t0", text: "shared-keyword beta step", truncated: false, sample: .None },
+        ]
+        let _ = store.ingest_transcript_steps("c1", "/wt-alpha", sa)?
+        let _ = store.ingest_transcript_steps("c2", "/wt-beta", sb)?
+
+        let ha = store.search_recall("shared-keyword", "worktree", "c-other", "/wt-alpha", 10u64)?
+        assert ha.len() == 2u64
+        for h in ha { assert h.snippet.contains("alpha") }
+
+        let hb = store.search_recall("shared-keyword", "worktree", "c-other", "/wt-beta", 10u64)?
+        assert hb.len() == 2u64
+        for h in hb { assert h.snippet.contains("beta") }
+
+        let purged = store.purge("worktree", "", "/wt-alpha", 0i64, false)?
+        assert purged == 2i64
+
+        let ha_after = store.search_recall("shared-keyword", "worktree", "", "/wt-alpha", 10u64)?
+        assert ha_after.is_empty()
+        let hb_after = store.search_recall("shared-keyword", "worktree", "", "/wt-beta", 10u64)?
+        assert hb_after.len() == 2u64
+    }
+}
+
+test "cache_watch warn anchor includes ctx_index pin reminder" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("agy-daemon-cw-pin")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = td.path()
+        let tx = std.path.join(root, "tx.jsonl")
+        let st = DaemonState.open(agy_core.Config.default(), std.path.join(root, "cw.db"), root, root)?
+        defer DaemonState.close(move st)
+
+        // Default window is 200k; warn is 65% = 130k, critical is 80% = 160k.
+        std.sys.write_text(tx, "{\"usage\":{\"inputTokens\":140000,\"cacheReadInputTokens\":0,\"outputTokens\":10}}\n")?
+        let pay = "{\"conversationId\":\"cw-pin\",\"cwd\":\"$root\",\"transcriptPath\":\"$tx\",\"lastUserInput\":\"hi\"}"
+        let r = handle_pre_invocation(mut st, pay, HookEnv { conv: "cw-pin" })
+        assert r.contains("cache-watch")
+        assert r.contains("(warn)")
+        assert r.contains("ctx_index")
+        assert r.contains("pin")
     }
 }

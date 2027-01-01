@@ -37,12 +37,13 @@ pub fn handle_session_start(mut st: DaemonState, raw_stdin: str, env: HookEnv) -
     let proto = agy_core.detect_hook_protocol(root, env.proto)
     let is_sub = agy_core.is_subagent_payload(root, env.parent, "", "")
     let direct_conv = agy_core.resolve_direct_conv_id(root, env.conv)
+    let ws_dir = canonical_worktree(agy_core.find_str_nested(root, "cwd") ?? agy_core.find_str_nested(root, "workspaceRoot") ?? env.ws)
     if direct_conv != "default" {
         let kr = ensure_ka(mut st, direct_conv)
         kr.is_subagent = kr.is_subagent || is_sub
+        if !ws_dir.is_empty() { kr.worktree = ws_dir.clone() }
         st.telemetry.keepalive_sessions.insert(direct_conv.clone(), kr)
     }
-    let ws_dir = canonical_worktree(agy_core.find_str_nested(root, "cwd") ?? agy_core.find_str_nested(root, "workspaceRoot") ?? env.ws)
     let ts = now_ms()
     let today = ts / 86400000i64
     let last_day: u64 = match try { st.index.store.get_meta("last_daily_ttl_day")? } {
@@ -355,6 +356,7 @@ pub fn handle_pre_invocation(mut st: DaemonState, raw_stdin: str, env: HookEnv) 
     let root = doc.root()
     let session_id = agy_core.resolve_session_id(root, env.root, env.parent, env.conv)
     let direct_conv = agy_core.resolve_direct_conv_id(root, env.conv)
+    let ws_dir = canonical_worktree(agy_core.find_str_nested(root, "cwd") ?? agy_core.find_str_nested(root, "workspaceRoot") ?? env.ws)
     let tx_path = agy_core.find_str_nested(root, "transcriptPath") ?? agy_core.find_str_nested(root, "transcript_path") ?? ""
     let last_user_input = agy_core.find_str_nested(root, "lastUserInput") ?? agy_core.find_str_nested(root, "last_user_input") ?? ""
     let tx_tail = if !tx_path.is_empty() {
@@ -376,6 +378,7 @@ pub fn handle_pre_invocation(mut st: DaemonState, raw_stdin: str, env: HookEnv) 
             if !trimmed_in.is_empty() { kr.last_user_input = trimmed_in }
         }
         if !tx_path.is_empty() { kr.transcript_path = tx_path.clone() }
+        if !ws_dir.is_empty() { kr.worktree = ws_dir.clone() }
         st.telemetry.keepalive_sessions.insert(direct_conv.clone(), kr)
         is_ka_turn = is_ka
     }
@@ -425,7 +428,12 @@ pub fn handle_pre_invocation(mut st: DaemonState, raw_stdin: str, env: HookEnv) 
         }
         let won = (try { st.index.store.cas_meta("cache_watch_$watch:$direct_conv", epoch)? }) is .Ok(true)
         if won {
-            return agy_core.encode_pre_invocation_anchor("[agy-blood cache-watch] Context at ${metrics.last_context_tokens}/$win_tok tokens ($watch). Consider /compact soon.")
+            let msg = if watch == "critical" {
+                "[agy-blood cache-watch] Context at ${metrics.last_context_tokens}/$win_tok tokens (critical). Pin critical state via ctx_index({kind:\"pin\", ...}) and run /compact soon."
+            } else {
+                "[agy-blood cache-watch] Context at ${metrics.last_context_tokens}/$win_tok tokens (warn). Save key paths/decisions with ctx_index({kind:\"pin\", topic, content}) before /compact."
+            }
+            return agy_core.encode_pre_invocation_anchor(msg)
         }
     }
     if st.telemetry.transcript_cursors.get_view(direct_conv) is .Some(cur) && cur.ledger.requests > 0u64 {

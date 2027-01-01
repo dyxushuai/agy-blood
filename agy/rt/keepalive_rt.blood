@@ -11,6 +11,26 @@ priv fn read_file_slice(path: str, offset: u64, max_bytes: u64) -> Option<str> n
     .Some(buf.into_str_lossy())
 }
 
+pub const TRANSCRIPT_CHUNK_BYTES: u64 = 262144u64
+pub const TRANSCRIPT_MAX_BACKFILL_BYTES: u64 = 67_108_864u64
+pub const TRANSCRIPT_CHUNKS_PER_TICK: u64 = 4u64
+
+priv fn last_newline_end(s: str) -> u64 {
+    let i = s.len()
+    while i > 0u64 {
+        i -= 1u64
+        if s.byte(i) == '\n' { return i + 1u64 }
+    }
+    0u64
+}
+
+priv fn first_newline_end(s: str) -> u64 {
+    for i in 0..s.len() {
+        if s.byte(i) == '\n' { return i + 1u64 }
+    }
+    0u64
+}
+
 priv fn tail_one_transcript(mut st: DaemonState, conv_id: str, path: str, ts: i64) needs { std.sys.Fs } {
     if path.is_empty() { return }
     let st_opt: Option<std.sys.Stat> = try { std.sys.Fs.stat(path)? }
@@ -21,30 +41,81 @@ priv fn tail_one_transcript(mut st: DaemonState, conv_id: str, path: str, ts: i6
     }
     if cur.path == path && cur.size == info.len && cur.mtime_ns == info.modified.ns { return }
     let start = if cur.path == path && info.len >= cur.byte_offset { cur.byte_offset } else { 0u64 }
-    let avail = info.len - start
-    if avail == 0u64 { return }
-    let cap = 262144u64
-    let read_start = if start == 0u64 && avail > cap { info.len - cap } else { start }
-    let read_len = if info.len - read_start > cap { cap } else { info.len - read_start }
-    let .Some(delta) = read_file_slice(path, read_start, read_len) else { return }
-    let base_metrics = if read_start == 0u64 { agy_core.CacheMetrics {} } else { cur.metrics }
-    let base_ledger = if read_start == 0u64 { agy_core.CacheLedger {} } else { cur.ledger }
-    let (nm, nd, nmod, _) = agy_core.analyze_transcript_delta(base_metrics, cur.doom, cur.model_id, delta)
-    let nl = agy_core.analyze_transcript_ledger(base_ledger, delta)
-    if st.cfg.recall_transcript {
-        let parsed_steps: Vec<agy_core.ParsedStep> = []
-        for line in delta.lines() {
-            if agy_core.parse_transcript_line(line) is .Some(ps) { parsed_steps.push(ps) }
+    let target_end = info.len
+    let offset = start
+    let skip_first_partial = false
+    if offset == 0u64 && target_end > TRANSCRIPT_MAX_BACKFILL_BYTES {
+        offset = target_end - TRANSCRIPT_MAX_BACKFILL_BYTES
+        skip_first_partial = true
+    }
+    if offset >= target_end { return }
+    let worktree = match st.telemetry.keepalive_sessions.get_view(conv_id) {
+        .Some(kr) => kr.worktree.clone(),
+        .None => "",
+    }
+    let metrics = if start == 0u64 { agy_core.CacheMetrics {} } else { cur.metrics.clone() }
+    let doom = if start == 0u64 { agy_core.DoomLoopState {} } else { cur.doom.clone() }
+    let model_id = if start == 0u64 { "" } else { cur.model_id.clone() }
+    let ledger = if start == 0u64 { agy_core.CacheLedger {} } else { cur.ledger.clone() }
+    let chunks_done = 0u64
+    let progressed = false
+    while offset < target_end && chunks_done < TRANSCRIPT_CHUNKS_PER_TICK {
+        let avail = target_end - offset
+        let read_len = if avail > TRANSCRIPT_CHUNK_BYTES { TRANSCRIPT_CHUNK_BYTES } else { avail }
+        let .Some(raw_chunk) = read_file_slice(path, offset, read_len) else { break }
+        let slice_start = 0u64
+        if skip_first_partial {
+            skip_first_partial = false
+            let fnl = first_newline_end(raw_chunk)
+            if fnl > 0u64 { slice_start = fnl }
         }
-        if !parsed_steps.is_empty() {
-            if (try { st.index.store.ingest_transcript_steps(conv_id, parsed_steps)? }) is .Err(_) {
-                st.metrics.db_write_errors += 1u64
+        let slice_end = raw_chunk.len()
+        let advance = if offset + read_len < target_end {
+            let nl = last_newline_end(raw_chunk)
+            if nl > slice_start {
+                slice_end = nl
+                nl
+            } else {
+                read_len
+            }
+        } else {
+            read_len
+        }
+        let delta = if slice_start == 0u64 && slice_end == raw_chunk.len() {
+            raw_chunk
+        } else {
+            let dv: view str = raw_chunk[slice_start..slice_end]
+            dv.to_owned()
+        }
+        if !delta.is_empty() {
+            let (nm, nd, nmod, _) = agy_core.analyze_transcript_delta(metrics, doom, model_id, delta)
+            metrics = nm
+            doom = nd
+            model_id = nmod
+            ledger = agy_core.analyze_transcript_ledger(ledger, delta)
+            if st.cfg.recall_transcript {
+                let parsed_steps: Vec<agy_core.ParsedStep> = []
+                for line in delta.lines() {
+                    if agy_core.parse_transcript_line(line) is .Some(ps) { parsed_steps.push(ps) }
+                }
+                if !parsed_steps.is_empty() {
+                    if (try { st.index.store.ingest_transcript_steps(conv_id, worktree, parsed_steps)? }) is .Err(_) {
+                        st.metrics.db_write_errors += 1u64
+                    }
+                }
             }
         }
+        offset += advance
+        progressed = true
+        chunks_done += 1u64
     }
+    if !progressed { return }
+    let caught_up = offset >= target_end
     st.telemetry.transcript_cursors.insert(conv_id.clone(), TranscriptCursor {
-        conv_id: conv_id.clone(), path: path.clone(), byte_offset: read_start + read_len,
-        mtime_ns: info.modified.ns, size: info.len, metrics: nm, doom: nd, ledger: nl, model_id: nmod, last_updated_ms: ts,
+        conv_id: conv_id.clone(), path: path.clone(), byte_offset: offset,
+        mtime_ns: if caught_up { info.modified.ns } else { 0i64 },
+        size: if caught_up { info.len } else { 0u64 },
+        metrics, doom, ledger, model_id, last_updated_ms: ts,
     })
 }
 

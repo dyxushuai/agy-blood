@@ -174,7 +174,7 @@ pub fn run_ctx_index(mut store: Store, args: IndexArgs) -> (str, bool) needs { s
             else if !args.label.trim().is_empty() { args.label.trim() }
             else { "pin" }
         let clean = agy_core.redact_secrets(args.content, args.redact).text
-        return match try { store.upsert_pin(args.session_id, tp, clean, now_ms())? } {
+        return match try { store.upsert_pin(args.session_id, args.cwd, tp, clean, now_ms())? } {
             .Ok(pid) => ("Pinned '$tp' as $pid for session '${args.session_id}'.", true),
             .Err(_) => ("error: failed to save session pin", false),
         }
@@ -310,7 +310,7 @@ pub fn run_ctx_search(mut store: Store, args: SearchArgs) -> (str, bool) needs {
             .Err(_) => { had_err = true; [] }
         }
         let rec_hits: Vec<SearchHit> = if sid_trim.is_empty() && args.offset == 0u64 {
-            match try { store.search_recall(qt, scope, args.session_id, limit)? } {
+            match try { store.search_recall(qt, scope, args.session_id, args.worktree, limit)? } {
                 .Ok(hits) => hits,
                 .Err(_) => [],
             }

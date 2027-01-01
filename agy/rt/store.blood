@@ -50,7 +50,11 @@ pub fn Store.open(path: str, hook_mode: bool) -> Store needs { std.sys.Fs, std.s
         .Ok(r) => r.len() > 0u64 && cell_str(r, 0u64, 0u64) == "blood-2",
         .Err(e) => if e is .NotFound { false } else { fail e },
     }
-    if !ready { init_schema(mut db)? }
+    if !ready {
+        init_schema(mut db)?
+    } else {
+        init_recall_schema(mut db)?
+    }
     Store { db, path: path.clone() }
 }
 pub fn Store.open_ro(path: str) -> Store needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
@@ -580,6 +584,8 @@ pub fn Store.purge(mut s: Store, scope: str, session_id: str, worktree: str, old
             d += db.exec_params("DELETE FROM chunk_bodies WHERE worktree = ?", [bsqlite.OwnedVal.text(worktree)])?
             d += db.exec_params("DELETE FROM sources WHERE worktree = ?", [bsqlite.OwnedVal.text(worktree)])?
             d += db.exec_params("DELETE FROM events WHERE worktree = ?", [bsqlite.OwnedVal.text(worktree)])?
+            d += db.exec_params("DELETE FROM transcript_steps WHERE worktree = ?", [bsqlite.OwnedVal.text(worktree)])?
+            d += db.exec_params("DELETE FROM session_pins WHERE worktree = ?", [bsqlite.OwnedVal.text(worktree)])?
         } else if scope == "stale" {
             let sr = db.query_params("SELECT id FROM sources WHERE accessed_ts < ?", [bsqlite.OwnedVal.Int(cutoff)])?
             for r in 0..sr.len() {

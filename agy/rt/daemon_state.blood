@@ -38,6 +38,7 @@ pub struct KeepaliveRuntime {
     pub pending_ack: bool = false, pub pings_used: u64 = 0u64, pub last_result: str = "", pub transcript_path: str = "",
     pub ls_addr: str = "", pub csrf_token: str = "", pub last_user_input: str = "", pub cred_probe_ts: i64 = 0i64,
     pub has_active_cron: bool = false, pub schedule_suppress_until_ms: i64 = 0i64,
+    pub worktree: str = "",
 }
 
 pub linear struct DaemonState {
@@ -313,7 +314,7 @@ pub fn DaemonState.dispatch_tool(
             return st.index.dispatch_tool(name, args_raw, st.cfg, cwd, sid, true)
         }
         let ledger_opt: Option<agy_core.CacheLedger> = match st.telemetry.transcript_cursors.get_view(sid) {
-            .Some(c) => .Some(c.ledger),
+            .Some(c) => .Some(c.ledger.clone()),
             .None => .None,
         }
         return mcp.Tool.Result.text(run_ctx_stats_with_ledger(mut st.index.store, sid, false, ledger_opt))
@@ -338,7 +339,7 @@ pub fn DaemonState.dispatch_tool(
                     if !qt.is_empty() {
                         let base_hits = search_hot_chunks(st.index.hot_chunks, qt, sc, sid, cwd, "", lim, off)
                         let rec_hits: Vec<SearchHit> = if off == 0u64 {
-                            match try { st.index.store.search_recall(qt, sc, sid, lim)? } {
+                            match try { st.index.store.search_recall(qt, sc, sid, cwd, lim)? } {
                                 .Ok(h) => h,
                                 .Err(_) => [],
                             }
@@ -404,7 +405,7 @@ pub fn DaemonState.render_keepalive_json(st: DaemonState) -> str {
         if st.telemetry.keepalive_sessions.get_view(k) is .Some(kr) {
             let en = st.effective_keepalive_enabled(k)
             let tok = match st.telemetry.transcript_cursors.get_view(k) { .Some(c) => c.metrics.last_context_tokens, .None => 0u64 }
-            let lg = match st.telemetry.transcript_cursors.get_view(k) { .Some(c) => c.ledger, .None => agy_core.CacheLedger {} }
+            let lg = match st.telemetry.transcript_cursors.get_view(k) { .Some(c) => c.ledger.clone(), .None => agy_core.CacheLedger {} }
             let has_creds = !kr.ls_addr.is_empty() && !kr.csrf_token.is_empty()
             let has_sched = kr.has_active_cron || kr.schedule_suppress_until_ms > 0i64
             out.push_str("{\"convId\":"); std.json.push_str(mut out, kr.conv_id)

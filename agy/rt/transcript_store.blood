@@ -9,6 +9,7 @@ pub fn init_recall_schema(mut db: bsqlite.Database) needs { std.sys.Fs } fails {
     let _ = db.exec(r#"
 CREATE TABLE IF NOT EXISTS transcript_steps (
   conv_id TEXT NOT NULL,
+  worktree TEXT NOT NULL DEFAULT '',
   step_index INTEGER NOT NULL,
   epoch INTEGER NOT NULL DEFAULT 0,
   role TEXT NOT NULL,
@@ -21,6 +22,7 @@ CREATE INDEX IF NOT EXISTS idx_tx_steps_epoch ON transcript_steps(conv_id, epoch
 CREATE TABLE IF NOT EXISTS session_pins (
   pin_id TEXT PRIMARY KEY,
   conv_id TEXT NOT NULL,
+  worktree TEXT NOT NULL DEFAULT '',
   epoch INTEGER NOT NULL DEFAULT 0,
   topic TEXT NOT NULL,
   body TEXT NOT NULL,
@@ -29,10 +31,14 @@ CREATE TABLE IF NOT EXISTS session_pins (
 );
 CREATE INDEX IF NOT EXISTS idx_pins_conv ON session_pins(conv_id, active);
 "#)?
+    let _ = try { db.exec("ALTER TABLE transcript_steps ADD COLUMN worktree TEXT NOT NULL DEFAULT '';")? }
+    let _ = try { db.exec("ALTER TABLE session_pins ADD COLUMN worktree TEXT NOT NULL DEFAULT '';")? }
+    let _ = db.exec("CREATE INDEX IF NOT EXISTS idx_tx_steps_worktree ON transcript_steps(worktree, step_index);")?
+    let _ = db.exec("CREATE INDEX IF NOT EXISTS idx_pins_worktree ON session_pins(worktree, active);")?
     ()
 }
 
-pub fn Store.ingest_transcript_steps(mut s: Store, conv_id: str, steps: [agy_core.ParsedStep]) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+pub fn Store.ingest_transcript_steps(mut s: Store, conv_id: str, worktree: str, steps: [agy_core.ParsedStep]) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
     if conv_id.trim().is_empty() || steps.is_empty() { return 0u64 }
     s.db.transaction_immediate(|mut db| {
         let er = db.query_params(
@@ -50,9 +56,10 @@ pub fn Store.ingest_transcript_steps(mut s: Store, conv_id: str, steps: [agy_cor
             if ex.len() > 0u64 { continue }
             if st.role == .Checkpoint { epoch += 1i64 }
             let ch = db.exec_params(
-                "INSERT OR IGNORE INTO transcript_steps(conv_id, step_index, epoch, role, created_at, truncated, content) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "INSERT OR IGNORE INTO transcript_steps(conv_id, worktree, step_index, epoch, role, created_at, truncated, content) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 [
                     bsqlite.OwnedVal.text(conv_id),
+                    bsqlite.OwnedVal.text(worktree),
                     bsqlite.OwnedVal.Int(si),
                     bsqlite.OwnedVal.Int(epoch),
                     bsqlite.OwnedVal.text(st.role.to_str()),
@@ -67,7 +74,7 @@ pub fn Store.ingest_transcript_steps(mut s: Store, conv_id: str, steps: [agy_cor
     })?
 }
 
-pub fn Store.upsert_pin(mut s: Store, conv_id: str, topic: str, body: str, ts: i64) -> str needs { std.sys.Fs } fails { bsqlite.Error } {
+pub fn Store.upsert_pin(mut s: Store, conv_id: str, worktree: str, topic: str, body: str, ts: i64) -> str needs { std.sys.Fs } fails { bsqlite.Error } {
     let cid = conv_id.trim()
     let tp = agy_core.truncate_utf8_bytes(topic.trim(), MAX_PIN_TOPIC_BYTES)
     let bd = agy_core.truncate_utf8_bytes(body.trim(), MAX_PIN_BODY_BYTES)
@@ -81,10 +88,11 @@ pub fn Store.upsert_pin(mut s: Store, conv_id: str, topic: str, body: str, ts: i
         )?
         let epoch = if er.len() > 0u64 { cell_i64(er, 0u64, 0u64) } else { 0i64 }
         let _ = db.exec_params(
-            "INSERT INTO session_pins(pin_id, conv_id, epoch, topic, body, created_ts, active) VALUES (?, ?, ?, ?, ?, ?, 1) ON CONFLICT(pin_id) DO UPDATE SET epoch = excluded.epoch, topic = excluded.topic, body = excluded.body, created_ts = excluded.created_ts, active = 1",
+            "INSERT INTO session_pins(pin_id, conv_id, worktree, epoch, topic, body, created_ts, active) VALUES (?, ?, ?, ?, ?, ?, ?, 1) ON CONFLICT(pin_id) DO UPDATE SET worktree = excluded.worktree, epoch = excluded.epoch, topic = excluded.topic, body = excluded.body, created_ts = excluded.created_ts, active = 1",
             [
                 bsqlite.OwnedVal.text(pin_id),
                 bsqlite.OwnedVal.text(cid),
+                bsqlite.OwnedVal.text(worktree),
                 bsqlite.OwnedVal.Int(epoch),
                 bsqlite.OwnedVal.text(tp),
                 bsqlite.OwnedVal.text(bd),
@@ -126,14 +134,21 @@ priv fn center_snippet(body: str, query: str, max_bytes: u64) -> (str, bool) {
     (v.to_owned(), true)
 }
 
-pub fn Store.search_recall(mut s: Store, query: str, scope: str, conv_id: str, limit: u64) -> Vec<SearchHit> needs { std.sys.Fs } fails { bsqlite.Error } {
+pub fn Store.search_recall(mut s: Store, query: str, scope: str, conv_id: str, worktree: str, limit: u64) -> Vec<SearchHit> needs { std.sys.Fs } fails { bsqlite.Error } {
     let qt = query.trim()
     if qt.is_empty() { return [] }
     let lim = if limit == 0u64 { 8u64 } else { limit }
+    let wt_trim = worktree.trim()
+    let filter_wt = scope == "worktree" && !wt_trim.is_empty()
     let filter_conv = scope == "session" && !conv_id.trim().is_empty() && conv_id != "all"
     let hits: Vec<SearchHit> = []
 
-    let pin_rows = if filter_conv {
+    let pin_rows = if filter_wt {
+        s.db.query_params(
+            "SELECT conv_id, pin_id, topic, body FROM session_pins WHERE worktree = ? AND active = 1 ORDER BY created_ts DESC LIMIT 200",
+            [bsqlite.OwnedVal.text(wt_trim)],
+        )?
+    } else if filter_conv {
         s.db.query_params(
             "SELECT conv_id, pin_id, topic, body FROM session_pins WHERE conv_id = ? AND active = 1 ORDER BY created_ts DESC LIMIT 200",
             [bsqlite.OwnedVal.text(conv_id)],
@@ -164,7 +179,12 @@ pub fn Store.search_recall(mut s: Store, query: str, scope: str, conv_id: str, l
         }
     }
 
-    let step_rows = if filter_conv {
+    let step_rows = if filter_wt {
+        s.db.query_params(
+            "SELECT conv_id, step_index, role, truncated, content FROM transcript_steps WHERE worktree = ? ORDER BY step_index DESC LIMIT ?",
+            [bsqlite.OwnedVal.text(wt_trim), bsqlite.OwnedVal.Int(RECALL_SCAN_LIMIT)],
+        )?
+    } else if filter_conv {
         s.db.query_params(
             "SELECT conv_id, step_index, role, truncated, content FROM transcript_steps WHERE conv_id = ? ORDER BY step_index DESC LIMIT ?",
             [bsqlite.OwnedVal.text(conv_id), bsqlite.OwnedVal.Int(RECALL_SCAN_LIMIT)],

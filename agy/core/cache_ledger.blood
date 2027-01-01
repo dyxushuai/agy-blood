@@ -21,7 +21,6 @@ pub struct SampleDecomp {
     pub ttl_repay: u64 = 0u64,
 }
 
-@derive(Copy)
 pub struct CacheLedger {
     pub requests: u64 = 0u64,
     pub input: u64 = 0u64,
@@ -97,7 +96,7 @@ priv fn is_compaction_type(root: std.json.DocNode) -> bool {
 /// Incrementally parses Antigravity transcript JSONL lines into a `CacheLedger`.
 /// `CHECKPOINT`/compaction lines mark `pending_comp = true` for the next usage sample.
 pub fn analyze_transcript_ledger(prev: CacheLedger, delta_text: str) -> CacheLedger {
-    let ledger = prev
+    let ledger = prev.clone()
     let pending_comp = false
     let lines = delta_text.lines()
     for idx in 0..lines.len() {
