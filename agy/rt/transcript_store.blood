@@ -139,7 +139,8 @@ pub fn Store.search_recall(mut s: Store, query: str, scope: str, conv_id: str, w
     if qt.is_empty() { return [] }
     let lim = if limit == 0u64 { 8u64 } else { limit }
     let wt_trim = worktree.trim()
-    let filter_wt = scope == "worktree" && !wt_trim.is_empty()
+    if scope == "worktree" && wt_trim.is_empty() { return [] }
+    let filter_wt = scope == "worktree"
     let filter_conv = scope == "session" && !conv_id.trim().is_empty() && conv_id != "all"
     let hits: Vec<SearchHit> = []
 

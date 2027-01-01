@@ -1,13 +1,18 @@
 /// Real-time incremental transcript/safety tailing, Antigravity loopback probe, keepalive sweep, and reactor tick.
 namespace agy_rt
 
-priv fn read_file_slice(path: str, offset: u64, max_bytes: u64) -> Option<str> needs { std.sys.Fs } {
+priv fn read_file_bytes(path: str, offset: u64, max_bytes: u64) -> Option<std.bytes.Bytes> needs { std.sys.Fs } {
     let fd_opt: Option<std.os.Fd> = try { std.sys.Fs.open(path, .Read)? }
     let .Some(fd) = move fd_opt else { return .None }
     let buf = std.bytes.Bytes.with_capacity(max_bytes)
     let _ = try { std.sys.Fs.read_at(fd, offset, max_bytes, mut buf)? }
     std.sys.Fs.close_quiet(move fd)
     if buf.is_empty() { return .None }
+    .Some(move buf)
+}
+
+priv fn read_file_slice(path: str, offset: u64, max_bytes: u64) -> Option<str> needs { std.sys.Fs } {
+    let .Some(buf) = read_file_bytes(path, offset, max_bytes) else { return .None }
     .Some(buf.into_str_lossy())
 }
 
@@ -15,18 +20,20 @@ pub const TRANSCRIPT_CHUNK_BYTES: u64 = 262144u64
 pub const TRANSCRIPT_MAX_BACKFILL_BYTES: u64 = 67_108_864u64
 pub const TRANSCRIPT_CHUNKS_PER_TICK: u64 = 4u64
 
-priv fn last_newline_end(s: str) -> u64 {
-    let i = s.len()
+priv fn last_newline_end_bytes(b: std.bytes.Bytes) -> u64 {
+    let i = b.len()
     while i > 0u64 {
         i -= 1u64
-        if s.byte(i) == '\n' { return i + 1u64 }
+        if b.view_of()[i] == 0x0Au8 { return i + 1u64 }
     }
     0u64
 }
 
-priv fn first_newline_end(s: str) -> u64 {
-    for i in 0..s.len() {
-        if s.byte(i) == '\n' { return i + 1u64 }
+priv fn first_newline_end_bytes(b: std.bytes.Bytes) -> u64 {
+    let i = 0u64
+    while i < b.len() {
+        if b.view_of()[i] == 0x0Au8 { return i + 1u64 }
+        i += 1u64
     }
     0u64
 }
@@ -62,30 +69,40 @@ priv fn tail_one_transcript(mut st: DaemonState, conv_id: str, path: str, ts: i6
     while offset < target_end && chunks_done < TRANSCRIPT_CHUNKS_PER_TICK {
         let avail = target_end - offset
         let read_len = if avail > TRANSCRIPT_CHUNK_BYTES { TRANSCRIPT_CHUNK_BYTES } else { avail }
-        let .Some(raw_chunk) = read_file_slice(path, offset, read_len) else { break }
+        let .Some(raw_buf) = read_file_bytes(path, offset, read_len) else { break }
+        let raw_len = raw_buf.len()
         let slice_start = 0u64
+        let skipped_partial = false
         if skip_first_partial {
             skip_first_partial = false
-            let fnl = first_newline_end(raw_chunk)
+            skipped_partial = true
+            let fnl = first_newline_end_bytes(raw_buf)
             if fnl > 0u64 { slice_start = fnl }
         }
-        let slice_end = raw_chunk.len()
-        let advance = if offset + read_len < target_end {
-            let nl = last_newline_end(raw_chunk)
+        let slice_end = raw_len
+        let advance = if offset + raw_len < target_end {
+            let nl = last_newline_end_bytes(raw_buf)
             if nl > slice_start {
                 slice_end = nl
                 nl
+            } else if skipped_partial && slice_start > 0u64 {
+                slice_end = slice_start
+                slice_start
             } else {
-                read_len
+                raw_len
             }
         } else {
-            read_len
+            raw_len
         }
-        let delta = if slice_start == 0u64 && slice_end == raw_chunk.len() {
-            raw_chunk
+        let delta = if slice_start == 0u64 && slice_end == raw_len {
+            raw_buf.into_str_lossy()
+        } else if slice_start >= slice_end {
+            ""
         } else {
-            let dv: view str = raw_chunk[slice_start..slice_end]
-            dv.to_owned()
+            let raw_v: view [u8] = raw_buf.view_of()
+            let out_b = std.bytes.Bytes.with_capacity(slice_end - slice_start)
+            out_b.push_bytes(raw_v[slice_start..slice_end])
+            out_b.into_str_lossy()
         }
         if !delta.is_empty() {
             let (nm, nd, nmod, _) = agy_core.analyze_transcript_delta(metrics, doom, model_id, delta)
