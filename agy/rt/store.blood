@@ -84,6 +84,7 @@ DROP TABLE IF EXISTS file_snapshots;
 DROP TABLE IF EXISTS ghost_interceptions;
 INSERT INTO meta(key, value) VALUES ('schema_version', 'blood-2') ON CONFLICT(key) DO UPDATE SET value = excluded.value;
 "#)?
+    init_recall_schema(mut db)?
     ()
 }
 
@@ -592,6 +593,9 @@ pub fn Store.purge(mut s: Store, scope: str, session_id: str, worktree: str, old
         }
         d
     })?
+    if scope == "all" || scope == "session" {
+        if (try { s.purge_recall(scope, session_id)? }) is .Ok(rd) { deleted += rd }
+    }
     if vacuum { let _ = s.db.exec("VACUUM;")? }
     s.checkpoint_wal()
     deleted

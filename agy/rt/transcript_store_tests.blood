@@ -1,0 +1,115 @@
+namespace agy_rt
+
+test "transcript_steps immutability and epoch increment on CHECKPOINT" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("agy-tx-imm")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let store = Store.open(std.path.join(td.path(), "s.db"), false)?
+        defer Store.close(move store)
+
+        let steps: Vec<agy_core.ParsedStep> = [
+            agy_core.ParsedStep { step_index: 0u64, role: .User, created_at: "t0", text: "first user", truncated: false, sample: .None },
+            agy_core.ParsedStep { step_index: 1u64, role: .Checkpoint, created_at: "t1", text: "compact", truncated: false, sample: .None },
+            agy_core.ParsedStep { step_index: 2u64, role: .Assistant, created_at: "t2", text: "after compact", truncated: false, sample: .None },
+        ]
+        let n1 = store.ingest_transcript_steps("c1", steps)?
+        assert n1 == 3u64
+
+        // Re-ingesting with mutated text must be ignored (immutable rows) and not bump epoch.
+        let mut_steps: Vec<agy_core.ParsedStep> = [
+            agy_core.ParsedStep { step_index: 0u64, role: .User, created_at: "t0", text: "MUTATED", truncated: false, sample: .None },
+            agy_core.ParsedStep { step_index: 1u64, role: .Checkpoint, created_at: "t1", text: "MUTATED", truncated: false, sample: .None },
+            agy_core.ParsedStep { step_index: 3u64, role: .User, created_at: "t3", text: "new step", truncated: false, sample: .None },
+        ]
+        let n2 = store.ingest_transcript_steps("c1", mut_steps)?
+        assert n2 == 1u64
+
+        let (cnt, epochs, pins) = store.transcript_counts("c1")
+        assert cnt == 4i64
+        assert epochs == 1i64
+        assert pins == 0i64
+
+        let loaded = store.load_handoff_steps("c1", 20u64)?
+        assert loaded.len() == 4u64
+        assert loaded[0].text == "first user"
+        assert loaded[1].text == "compact"
+        assert loaded[3].text == "new step"
+    }
+}
+
+test "pins upsert, list, role-weighted search, and purge_recall" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("agy-tx-pin")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let store = Store.open(std.path.join(td.path(), "s.db"), false)?
+        defer Store.close(move store)
+
+        let pid1 = store.upsert_pin("c1", "decision", "keep haproxy firewall rule", 100i64)?
+        let pid2 = store.upsert_pin("c1", "decision", "keep haproxy firewall rule v2", 200i64)?
+        assert pid1 == pid2
+        let active = store.list_active_pins("c1", 10u64)?
+        assert active.len() == 1u64
+        assert active[0].body.contains("v2")
+
+        let steps: Vec<agy_core.ParsedStep> = [
+            agy_core.ParsedStep { step_index: 0u64, role: .Tool, created_at: "", text: "haproxy firewall rule", truncated: false, sample: .None },
+            agy_core.ParsedStep { step_index: 1u64, role: .Assistant, created_at: "", text: "haproxy firewall rule", truncated: false, sample: .None },
+            agy_core.ParsedStep { step_index: 2u64, role: .User, created_at: "", text: "haproxy firewall rule", truncated: false, sample: .None },
+        ]
+        let _ = store.ingest_transcript_steps("c1", steps)?
+
+        let hits = store.search_recall("haproxy firewall rule", "session", "c1", 10u64)?
+        assert hits.len() == 4u64
+        assert hits[0].source_id == "pin:c1"
+        assert hits[1].source_id == "step:c1" && hits[1].ord == 2i64
+        assert hits[2].ord == 1i64
+        assert hits[3].ord == 0i64
+
+        // Scope isolation
+        let other = store.search_recall("haproxy", "session", "c2", 10u64)?
+        assert other.is_empty()
+
+        let purged = store.purge_recall("session", "c1")?
+        assert purged == 4i64
+        let (cnt, _, pins) = store.transcript_counts("c1")
+        assert cnt == 0i64 && pins == 0i64
+    }
+}
+
+test "expand_transcript_step lazily reads only matching line from transcript_full.jsonl" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("agy-tx-full")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let store = Store.open(std.path.join(td.path(), "s.db"), false)?
+        defer Store.close(move store)
+
+        let tx_path = std.path.join(td.path(), "transcript.jsonl")
+        let full_path = std.path.join(td.path(), "transcript_full.jsonl")
+        let full_content = "{\"type\":\"USER_INPUT\",\"step_index\":0,\"content\":\"hello\"}\n{\"type\":\"PLANNER_RESPONSE\",\"step_index\":1,\"content\":\"FULL_UNTRUNCATED_PAYLOAD_XYZ\",\"thinking\":\"deep reasoning\"}\n{\"type\":\"GENERIC\",\"step_index\":2,\"content\":\"after\"}\n"
+        std.sys.write_text(full_path, full_content)?
+
+        let steps: Vec<agy_core.ParsedStep> = [
+            agy_core.ParsedStep { step_index: 0u64, role: .User, created_at: "", text: "hello", truncated: false, sample: .None },
+            agy_core.ParsedStep { step_index: 1u64, role: .Assistant, created_at: "", text: "short preview", truncated: true, sample: .None },
+            agy_core.ParsedStep { step_index: 2u64, role: .Tool, created_at: "", text: "after", truncated: false, sample: .None },
+        ]
+        let _ = store.ingest_transcript_steps("c1", steps)?
+
+        let (body, next_off) = store.expand_transcript_step("c1", 1i64, 1i64, tx_path, 0u64, 4096u64)?
+        assert next_off is .None
+        assert body.contains("[step 0 | epoch=0 | user]")
+        assert body.contains("[step 1 | epoch=0 | assistant [full]]")
+        assert body.contains("FULL_UNTRUNCATED_PAYLOAD_XYZ")
+        assert body.contains("[thinking] deep reasoning")
+        assert body.contains("[step 2 | epoch=0 | tool]")
+
+        // Verify SQLite still holds only the compact preview, not transcript_full content.
+        let loaded = store.load_handoff_steps("c1", 10u64)?
+        assert loaded[1].text == "short preview"
+
+        // Pagination check
+        let (p1, no1) = store.expand_transcript_step("c1", 1i64, 0i64, tx_path, 0u64, 40u64)?
+        assert p1.len() <= 40u64
+        assert no1 is .Some(_)
+    }
+}

@@ -1,0 +1,285 @@
+/// Pure transcript-line parser, role-weighted hybrid CJK/ASCII scorer, and Markdown handoff renderer.
+namespace agy_core
+
+pub const PIN_ROLE_WEIGHT: f64 = 1.8
+pub const MAX_STEP_TEXT_BYTES: u64 = 4096u64
+pub const HANDOFF_PREVIEW_BYTES: u64 = 400u64
+
+@derive(Copy, Eq, Show)
+pub enum StepRole {
+    User,
+    Assistant,
+    Tool,
+    System,
+    Checkpoint,
+}
+
+pub fn StepRole.to_str(r: StepRole) -> str {
+    match r {
+        .User => "user",
+        .Assistant => "assistant",
+        .Tool => "tool",
+        .System => "system",
+        .Checkpoint => "checkpoint",
+    }
+}
+
+pub fn parse_step_role(s: str) -> StepRole {
+    let low = ascii_lower(s.trim())
+    if low == "user" || low == "user_input" { return .User }
+    if low == "assistant" || low == "planner_response" { return .Assistant }
+    if low == "tool" || low == "generic" { return .Tool }
+    if low == "checkpoint" || low == "compaction" || low.contains("compact") { return .Checkpoint }
+    .System
+}
+
+pub fn role_weight(r: StepRole) -> f64 {
+    match r {
+        .User => 1.5,
+        .Assistant => 1.0,
+        .Checkpoint => 1.0,
+        .Tool => 0.6,
+        .System => 0.5,
+    }
+}
+
+pub struct ParsedStep {
+    pub step_index: u64,
+    pub role: StepRole,
+    pub created_at: str,
+    pub text: str,
+    pub truncated: bool,
+    pub sample: Option<CacheSample>,
+}
+
+pub struct PinView {
+    pub pin_id: str,
+    pub epoch: u64,
+    pub topic: str,
+    pub body: str,
+    pub created_ts: i64,
+}
+
+priv fn rc_u64(o: std.json.DocNode, k: str) -> u64 {
+    if o.get(k) is .Some(n) && n.as_u64() is .Some(v) { v } else { 0u64 }
+}
+
+priv fn rc_str(o: std.json.DocNode, k: str) -> str {
+    if o.get(k) is .Some(n) && n.as_str() is .Some(s) { s } else { "" }
+}
+
+priv fn extract_step_sample(root: std.json.DocNode, step_index: u64) -> Option<CacheSample> {
+    let u_opt: Option<std.json.DocNode> = if root.get("usage") is .Some(u) && u.is_object() { .Some(u) }
+        else if root.get("tokenUsage") is .Some(u) && u.is_object() { .Some(u) }
+        else if root.get("usageMetadata") is .Some(u) && u.is_object() { .Some(u) }
+        else if root.get("usage_metadata") is .Some(u) && u.is_object() { .Some(u) }
+        else { .None }
+    let top_in = rc_u64(root, "input_tokens")
+    let top_cr = rc_u64(root, "cache_read_tokens") + rc_u64(root, "cached_input_tokens") + rc_u64(root, "cache_read_input_tokens") + rc_u64(root, "cacheReadInputTokens")
+    let top_out = rc_u64(root, "output_tokens")
+    let inp = top_in
+    let cached = top_cr
+    let outp = top_out
+    if u_opt is .Some(u) {
+        inp += rc_u64(u, "input_tokens") + rc_u64(u, "inputTokens") + rc_u64(u, "promptTokenCount")
+        cached += rc_u64(u, "cache_read_tokens") + rc_u64(u, "cacheReadInputTokens") + rc_u64(u, "cached_input_tokens") + rc_u64(u, "cached_tokens") + rc_u64(u, "cachedContentTokenCount")
+        outp += rc_u64(u, "output_tokens") + rc_u64(u, "outputTokens") + rc_u64(u, "candidatesTokenCount")
+    }
+    if inp == 0u64 { return .None }
+    .Some(CacheSample { step_index, at_ms: 0i64, input: inp, cached, output: outp })
+}
+
+priv fn build_step_text(root: std.json.DocNode) -> str {
+    let out = std.bytes.Bytes.new()
+    let content = rc_str(root, "content").trim()
+    if !content.is_empty() { out.push_str(content) }
+    let thinking = rc_str(root, "thinking").trim()
+    if !thinking.is_empty() {
+        if !out.is_empty() { out.push_str("\n[thinking] ") }
+        out.push_str(thinking)
+    }
+    if root.get("tool_calls") is .Some(tc) && tc.is_array() && tc.len() > 0u64 {
+        let names = std.bytes.Bytes.new()
+        let lim = if tc.len() > 16u64 { 16u64 } else { tc.len() }
+        for i in 0..lim {
+            if tc.at(i) is .Some(it) && it.is_object() {
+                let nm = rc_str(it, "name")
+                if nm.is_empty() { nm = rc_str(it, "tool") }
+                if nm.is_empty() && it.get("function") is .Some(fn_obj) && fn_obj.is_object() {
+                    nm = rc_str(fn_obj, "name")
+                }
+                if !nm.is_empty() {
+                    if !names.is_empty() { names.push_str(", ") }
+                    names.push_str(nm)
+                }
+            }
+        }
+        if !names.is_empty() {
+            if !out.is_empty() { out.push_str("\n") }
+            out.push_str("[tools: ")
+            out.push_str(names.into_str_lossy())
+            out.push_byte(']')
+        }
+    }
+    truncate_utf8_bytes(out.into_str_lossy(), MAX_STEP_TEXT_BYTES)
+}
+
+pub fn parse_transcript_line(line: str) -> Option<ParsedStep> {
+    let t = line.trim()
+    if t.is_empty() || !t.starts_with("{") { return .None }
+    let parsed = try { std.json.Doc.parse(t)? } catch { std.json.Bad { .. } => return .None }
+    let root = parsed.root()
+    let type_s = rc_str(root, "type").trim()
+    if type_s.is_empty() { return .None }
+    let step_node: Option<std.json.DocNode> = if root.get("step_index") is .Some(n) { .Some(n) }
+        else if root.get("stepIndex") is .Some(n) { .Some(n) }
+        else { .None }
+    let .Some(sn) = step_node else { return .None }
+    let .Some(step_index) = sn.as_u64() else { return .None }
+    let role = parse_step_role(type_s)
+    let created_at = rc_str(root, "created_at")
+    let truncated = root.get("truncated_fields") is .Some(tf) && tf.is_array() && tf.len() > 0u64
+    let text = build_step_text(root)
+    let sample = extract_step_sample(root, step_index)
+    .Some(ParsedStep { step_index, role, created_at, text, truncated, sample })
+}
+
+priv fn is_ascii_word_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+priv fn extract_ascii_words(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let tok = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 0x80u8 && is_ascii_word_byte(b) {
+            tok.push_byte(b)
+        } else if !tok.is_empty() {
+            if tok.len() >= 2u64 { out.push(tok.into_str_lossy()) }
+            tok = std.bytes.Bytes.new()
+        }
+    }
+    if tok.len() >= 2u64 { out.push(tok.into_str_lossy()) }
+    out
+}
+
+priv fn extract_cjk_bigrams(s: str) -> (Vec<str>, Vec<str>) {
+    let runs: Vec<str> = []
+    let bigrams: Vec<str> = []
+    let n = s.len()
+    let pos = 0u64
+    while pos < n {
+        if s.byte(pos) < 0x80u8 {
+            pos += 1u64
+            continue
+        }
+        let run_start = pos
+        let spans: Vec<(u64, u64)> = []
+        while pos < n && s.byte(pos) >= 0x80u8 {
+            let dec = std.text.decode_char_bounded(s, pos, n)
+            let step = if dec.len > 0u64 { dec.len } else { 1u64 }
+            let end = if pos + step <= n { pos + step } else { n }
+            spans.push((pos, end))
+            pos = end
+        }
+        if spans.len() >= 2u64 {
+            let rv: view str = s[run_start..pos]
+            runs.push(rv.to_owned())
+            for i in 0..(spans.len() - 1u64) {
+                let (lo, _) = spans[i]
+                let (_, hi) = spans[i + 1u64]
+                let bv: view str = s[lo..hi]
+                bigrams.push(bv.to_owned())
+            }
+        } else if spans.len() == 1u64 {
+            let (lo, hi) = spans[0]
+            let cv: view str = s[lo..hi]
+            bigrams.push(cv.to_owned())
+        }
+    }
+    (runs, bigrams)
+}
+
+priv fn approx_log_norm(len_bytes: u64) -> f64 {
+    let x = len_bytes.to_f64() / 256.0
+    if x <= 1.0 { return 1.0 }
+    if x <= 4.0 { return 1.0 + (x - 1.0) * 0.12 }
+    if x <= 16.0 { return 1.36 + (x - 4.0) * 0.03 }
+    1.72
+}
+
+pub fn hybrid_cjk_score(query: str, text: str) -> f64 {
+    let q = ascii_lower(query.trim())
+    let t = ascii_lower(text.trim())
+    if q.is_empty() || t.is_empty() { return 0.0 }
+    let score: f64 = 0.0
+    if t.contains(q) { score += 3.0 }
+    let words = extract_ascii_words(q)
+    let matched_words = 0u64
+    for w in words {
+        if t.contains(w) {
+            score += if w.len() >= 4u64 { 1.4 } else { 1.0 }
+            matched_words += 1u64
+        } else if w.len() >= 4u64 {
+            let pref: view str = w[0..w.floor_char_boundary(w.len() - 1u64)]
+            if pref.len() >= 3u64 && t.contains(pref) {
+                score += 0.6
+                matched_words += 1u64
+            }
+        }
+    }
+    if words.len() > 1u64 && matched_words == words.len() { score += 0.8 }
+    let (runs, bigrams) = extract_cjk_bigrams(q)
+    for r in runs {
+        if t.contains(r) { score += 2.0 }
+    }
+    let matched_bg = 0u64
+    for bg in bigrams {
+        if t.contains(bg) {
+            score += 0.9
+            matched_bg += 1u64
+        }
+    }
+    if bigrams.len() > 1u64 && matched_bg == bigrams.len() { score += 0.6 }
+    if score <= 0.0 { return 0.0 }
+    score / approx_log_norm(t.len())
+}
+
+pub fn render_handoff_md(conv_id: str, pins: [PinView], steps: [ParsedStep], ledger: CacheLedger, full: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("# agy-blood session handoff\n")
+    out.push_str("- Conversation: $conv_id\n")
+    out.push_str("- Steps: ${steps.len()}\n")
+    out.push_str("- Pins: ${pins.len()}\n\n")
+    out.push_str("## Prompt-Cache Ledger\n")
+    out.push_str("- Input: ${ledger.input}\n")
+    out.push_str("- Cached (${ledger.hit_pct()}%): ${ledger.cached}\n")
+    out.push_str("- New content: ${ledger.new_content}\n")
+    out.push_str("- Compaction repay: ${ledger.comp_repay}\n")
+    out.push_str("- TTL repay: ${ledger.ttl_repay}\n")
+    out.push_str("- Compactions: ${ledger.compactions}\n")
+    out.push_str("- Closure delta: ${ledger.closure_delta()}\n\n")
+    out.push_str("## Active Pins\n")
+    if pins.is_empty() {
+        out.push_str("(none)\n")
+    } else {
+        for p in pins {
+            out.push_str("- [${p.pin_id}] (epoch=${p.epoch}) ${p.topic}: ${p.body}\n")
+        }
+    }
+    out.push_str("\n## Compaction Epochs & Steps\n")
+    let epoch = 0u64
+    out.push_str("### Epoch $epoch\n")
+    for s in steps {
+        if s.role == .Checkpoint {
+            epoch += 1u64
+            out.push_str("### Epoch $epoch (checkpoint step=${s.step_index})\n")
+            continue
+        }
+        let body = if full { s.text.clone() } else { truncate_with_suffix(s.text, HANDOFF_PREVIEW_BYTES, "...") }
+        let tag = if s.truncated { " [truncated]" } else { "" }
+        out.push_str("- [step ${s.step_index} | ${s.role.to_str()}$tag] $body\n")
+    }
+    out.into_str_lossy()
+}

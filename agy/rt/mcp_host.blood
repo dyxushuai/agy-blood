@@ -23,9 +23,9 @@ pub fn register_context_tools() -> Vec<mcp.Tool> fails { mcp.Error } {
         reg("ctx_batch", "Run shell commands in order; index output and return preview or query hits.", r#"{"type":"object","properties":{"commands":{"type":"array","items":{"type":"string"}},"cwd":{"type":"string"},"queries":{"type":"array","items":{"type":"string"}}},"required":["commands"]}"#)?,
         reg("ctx_doctor", "Check DB, config and runtime health.", r#"{"type":"object","properties":{"cwd":{"type":"string"}}}"#)?,
         reg("ctx_execute", "Filter large data locally; preview & index output. Give intent first; >5 lines use scratch dir (or OS temp) with file + args.", r#"{"type":"object","properties":{"intent":{"type":"string"},"language":{"type":"string","enum":["javascript","nodejs","python","shell","powershell","cmd"]},"code":{"type":"string"},"file":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"cwd":{"type":"string"},"sessionId":{"type":"string"},"timeoutSec":{"type":"integer","minimum":1,"maximum":300}}}"#)?,
-        reg("ctx_index", "Index file, directory, URL or text for ctx_search.", r#"{"type":"object","properties":{"cwd":{"type":"string"},"path":{"type":"string"},"glob":{"type":"string"},"maxFiles":{"type":"integer","minimum":1,"maximum":500},"url":{"type":"string"},"content":{"type":"string"},"label":{"type":"string"}}}"#)?,
+        reg("ctx_index", "Index file, directory, URL or text for ctx_search.", r#"{"type":"object","properties":{"cwd":{"type":"string"},"path":{"type":"string"},"glob":{"type":"string"},"maxFiles":{"type":"integer","minimum":1,"maximum":500},"url":{"type":"string"},"content":{"type":"string"},"label":{"type":"string"},"kind":{"type":"string","enum":["auto","pin"]},"topic":{"type":"string"}}}"#)?,
         reg("ctx_purge", "Delete indexed data by scope (default: session).", r#"{"type":"object","properties":{"cwd":{"type":"string"},"scope":{"type":"string","enum":["session","worktree","all","stale"]},"sessionId":{"type":"string"},"olderThanDays":{"type":"integer"},"vacuum":{"type":"boolean"}}}"#)?,
-        reg("ctx_resume", "Restore post-/compact state or fetch event by seq.", r#"{"type":"object","properties":{"cwd":{"type":"string"},"seq":{"type":"integer"},"sessionId":{"type":"string"}}}"#)?,
+        reg("ctx_resume", "Restore post-/compact state or fetch event by seq.", r#"{"type":"object","properties":{"cwd":{"type":"string"},"seq":{"type":"integer"},"step":{"type":"integer","minimum":0},"window":{"type":"integer","minimum":0,"maximum":5},"sessionId":{"type":"string"}}}"#)?,
         reg("ctx_search", "Search ranked snippets or expand sourceId+ord. Continue with nextByteOffset as byteOffset.", r#"{"type":"object","properties":{"cwd":{"type":"string"},"queries":{"type":"array","items":{"type":"string"}},"sourceId":{"type":"string"},"ord":{"type":"integer","minimum":0},"byteOffset":{"type":"integer","minimum":0},"sessionId":{"type":"string"},"contextChunks":{"type":"integer","minimum":0,"maximum":3},"scope":{"type":"string","enum":["session","worktree","all"]},"limit":{"type":"integer"},"offset":{"type":"integer"}}}"#)?,
         reg("ctx_stats", "Report context savings (reset purges session).", r#"{"type":"object","properties":{"cwd":{"type":"string"},"reset":{"type":"boolean"},"sessionId":{"type":"string"}}}"#)?,
     ]
@@ -47,17 +47,29 @@ pub fn dispatch_context_tool(mut store: Store, name: str, args_raw: str, cfg: ag
         return tool_res(t, ok)
     }
     if name == "ctx_index" {
-        let (t, ok) = run_ctx_index(mut store, IndexArgs { cwd, session_id: sid, path: jstr(r, "path"), glob_filter: jstr(r, "glob"), max_files: ju64(r, "maxFiles"), url: jstr(r, "url"), content: jstr(r, "content"), label: jstr(r, "label"), allow_private_urls: cfg.allow_private_urls, redact: cfg.secret_redaction })
+        let (t, ok) = run_ctx_index(mut store, IndexArgs { cwd, session_id: sid, path: jstr(r, "path"), glob_filter: jstr(r, "glob"), max_files: ju64(r, "maxFiles"), url: jstr(r, "url"), content: jstr(r, "content"), label: jstr(r, "label"), kind: jstr(r, "kind"), topic: jstr(r, "topic"), allow_private_urls: cfg.allow_private_urls, redact: cfg.secret_redaction })
         return tool_res(t, ok)
     }
     if name == "ctx_purge" {
         let (t, ok) = run_ctx_purge(mut store, jstr(r, "scope"), sid, cwd, ju64(r, "olderThanDays").to_i64(), jbool(r, "vacuum", false))
         return tool_res(t, ok)
     }
-    if name == "ctx_resume" { return mcp.Tool.Result.text(run_ctx_resume(mut store, sid, ju64(r, "seq").to_i64(), cfg.secret_redaction)) }
+    if name == "ctx_resume" {
+        let step_idx = if r.get("step") is .Some(n) && n.as_i64() is .Some(v) { v } else { -1i64 }
+        let win = if r.get("window") is .Some(n) && n.as_i64() is .Some(v) { v } else { 1i64 }
+        let home = std.sys.Env.var("HOME") ?? ""
+        let tx_path = if step_idx >= 0i64 && !home.is_empty() { resolve_conv_transcript_path(home, sid) } else { "" }
+        return mcp.Tool.Result.text(run_ctx_resume_step(mut store, sid, ju64(r, "seq").to_i64(), step_idx, win, tx_path, cfg.secret_redaction))
+    }
     if name == "ctx_search" {
         let sc = jstr(r, "scope")
-        let (t, ok) = run_ctx_search(mut store, SearchArgs { session_id: sid, queries: jvecs(r, "queries"), source_id: jstr(r, "sourceId"), ord: ju64(r, "ord").to_i64(), byte_offset: ju64(r, "byteOffset"), context_chunks: ju64(r, "contextChunks").to_i64(), scope: if sc.is_empty() { "session" } else { sc }, limit: ju64(r, "limit"), offset: ju64(r, "offset") })
+        let src_id = jstr(r, "sourceId")
+        let home = std.sys.Env.var("HOME") ?? ""
+        let tx_path = if src_id.starts_with("step:") && src_id.len() > 5u64 && !home.is_empty() {
+            let cv: view str = src_id[5..src_id.len()]
+            resolve_conv_transcript_path(home, cv.to_owned())
+        } else { "" }
+        let (t, ok) = run_ctx_search(mut store, SearchArgs { session_id: sid, queries: jvecs(r, "queries"), source_id: src_id, ord: ju64(r, "ord").to_i64(), byte_offset: ju64(r, "byteOffset"), context_chunks: ju64(r, "contextChunks").to_i64(), scope: if sc.is_empty() { "session" } else { sc }, limit: ju64(r, "limit"), offset: ju64(r, "offset"), tx_path })
         return tool_res(t, ok)
     }
     if name == "ctx_stats" { return mcp.Tool.Result.text(run_ctx_stats(mut store, sid, jbool(r, "reset", false))) }

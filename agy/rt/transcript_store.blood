@@ -1,0 +1,335 @@
+/// SQLite transcript recall ledger, durable session pins, role-weighted CJK search, and lazy full-step expansion.
+namespace agy_rt
+
+pub const MAX_PIN_TOPIC_BYTES: u64 = 96u64
+pub const MAX_PIN_BODY_BYTES: u64 = 512u64
+pub const RECALL_SCAN_LIMIT: i64 = 512i64
+
+pub fn init_recall_schema(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec(r#"
+CREATE TABLE IF NOT EXISTS transcript_steps (
+  conv_id TEXT NOT NULL,
+  step_index INTEGER NOT NULL,
+  epoch INTEGER NOT NULL DEFAULT 0,
+  role TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  truncated INTEGER NOT NULL DEFAULT 0,
+  content TEXT NOT NULL,
+  PRIMARY KEY (conv_id, step_index)
+);
+CREATE INDEX IF NOT EXISTS idx_tx_steps_epoch ON transcript_steps(conv_id, epoch, step_index);
+CREATE TABLE IF NOT EXISTS session_pins (
+  pin_id TEXT PRIMARY KEY,
+  conv_id TEXT NOT NULL,
+  epoch INTEGER NOT NULL DEFAULT 0,
+  topic TEXT NOT NULL,
+  body TEXT NOT NULL,
+  created_ts INTEGER NOT NULL,
+  active INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS idx_pins_conv ON session_pins(conv_id, active);
+"#)?
+    ()
+}
+
+pub fn Store.ingest_transcript_steps(mut s: Store, conv_id: str, steps: [agy_core.ParsedStep]) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    if conv_id.trim().is_empty() || steps.is_empty() { return 0u64 }
+    s.db.transaction_immediate(|mut db| {
+        let er = db.query_params(
+            "SELECT COALESCE(MAX(epoch), 0) FROM transcript_steps WHERE conv_id = ?",
+            [bsqlite.OwnedVal.text(conv_id)],
+        )?
+        let epoch = if er.len() > 0u64 { cell_i64(er, 0u64, 0u64) } else { 0i64 }
+        let inserted = 0u64
+        for st in steps {
+            let si = st.step_index.to_i64()
+            let ex = db.query_params(
+                "SELECT 1 FROM transcript_steps WHERE conv_id = ? AND step_index = ? LIMIT 1",
+                [bsqlite.OwnedVal.text(conv_id), bsqlite.OwnedVal.Int(si)],
+            )?
+            if ex.len() > 0u64 { continue }
+            if st.role == .Checkpoint { epoch += 1i64 }
+            let ch = db.exec_params(
+                "INSERT OR IGNORE INTO transcript_steps(conv_id, step_index, epoch, role, created_at, truncated, content) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [
+                    bsqlite.OwnedVal.text(conv_id),
+                    bsqlite.OwnedVal.Int(si),
+                    bsqlite.OwnedVal.Int(epoch),
+                    bsqlite.OwnedVal.text(st.role.to_str()),
+                    bsqlite.OwnedVal.text(st.created_at),
+                    bsqlite.OwnedVal.Int(if st.truncated { 1i64 } else { 0i64 }),
+                    bsqlite.OwnedVal.text(st.text),
+                ],
+            )?
+            if ch > 0i64 { inserted += 1u64 }
+        }
+        inserted
+    })?
+}
+
+pub fn Store.upsert_pin(mut s: Store, conv_id: str, topic: str, body: str, ts: i64) -> str needs { std.sys.Fs } fails { bsqlite.Error } {
+    let cid = conv_id.trim()
+    let tp = agy_core.truncate_utf8_bytes(topic.trim(), MAX_PIN_TOPIC_BYTES)
+    let bd = agy_core.truncate_utf8_bytes(body.trim(), MAX_PIN_BODY_BYTES)
+    let full_hex = sha256_hex("$cid|$tp")
+    let short_hex: view str = full_hex[0..12]
+    let pin_id = "pin_$short_hex"
+    s.db.transaction_immediate(|mut db| {
+        let er = db.query_params(
+            "SELECT COALESCE(MAX(epoch), 0) FROM transcript_steps WHERE conv_id = ?",
+            [bsqlite.OwnedVal.text(cid)],
+        )?
+        let epoch = if er.len() > 0u64 { cell_i64(er, 0u64, 0u64) } else { 0i64 }
+        let _ = db.exec_params(
+            "INSERT INTO session_pins(pin_id, conv_id, epoch, topic, body, created_ts, active) VALUES (?, ?, ?, ?, ?, ?, 1) ON CONFLICT(pin_id) DO UPDATE SET epoch = excluded.epoch, topic = excluded.topic, body = excluded.body, created_ts = excluded.created_ts, active = 1",
+            [
+                bsqlite.OwnedVal.text(pin_id),
+                bsqlite.OwnedVal.text(cid),
+                bsqlite.OwnedVal.Int(epoch),
+                bsqlite.OwnedVal.text(tp),
+                bsqlite.OwnedVal.text(bd),
+                bsqlite.OwnedVal.Int(ts),
+            ],
+        )?
+        pin_id
+    })?
+}
+
+pub fn Store.list_active_pins(mut s: Store, conv_id: str, limit: u64) -> Vec<agy_core.PinView> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let lim = if limit == 0u64 { 12u64 } else { limit }
+    let rows = s.db.query_params(
+        "SELECT pin_id, epoch, topic, body, created_ts FROM session_pins WHERE conv_id = ? AND active = 1 ORDER BY created_ts DESC, pin_id ASC LIMIT ?",
+        [bsqlite.OwnedVal.text(conv_id), bsqlite.OwnedVal.Int(lim.to_i64())],
+    )?
+    let out: Vec<agy_core.PinView> = []
+    for i in 0..rows.len() {
+        out.push(agy_core.PinView {
+            pin_id: cell_str(rows, i, 0u64),
+            epoch: cell_i64(rows, i, 1u64).to_u64(),
+            topic: cell_str(rows, i, 2u64),
+            body: cell_str(rows, i, 3u64),
+            created_ts: cell_i64(rows, i, 4u64),
+        })
+    }
+    out
+}
+
+priv fn center_snippet(body: str, query: str, max_bytes: u64) -> (str, bool) {
+    if body.len() <= max_bytes { return (body.clone(), false) }
+    let q_low = agy_core.ascii_lower(query.trim())
+    let center = if q_low.is_empty() { 0u64 } else {
+        match try { agy_core.ascii_lower(body).find(q_low)? } { .Ok(pos) => pos, .Err(_) => 0u64 }
+    }
+    let start = body.floor_char_boundary(if center > max_bytes / 2u64 { center - max_bytes / 2u64 } else { 0u64 })
+    let end = body.floor_char_boundary(if start + max_bytes < body.len() { start + max_bytes } else { body.len() })
+    let v: view str = body[start..end]
+    (v.to_owned(), true)
+}
+
+pub fn Store.search_recall(mut s: Store, query: str, scope: str, conv_id: str, limit: u64) -> Vec<SearchHit> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let qt = query.trim()
+    if qt.is_empty() { return [] }
+    let lim = if limit == 0u64 { 8u64 } else { limit }
+    let filter_conv = scope == "session" && !conv_id.trim().is_empty() && conv_id != "all"
+    let hits: Vec<SearchHit> = []
+
+    let pin_rows = if filter_conv {
+        s.db.query_params(
+            "SELECT conv_id, pin_id, topic, body FROM session_pins WHERE conv_id = ? AND active = 1 ORDER BY created_ts DESC LIMIT 200",
+            [bsqlite.OwnedVal.text(conv_id)],
+        )?
+    } else {
+        s.db.query_params(
+            "SELECT conv_id, pin_id, topic, body FROM session_pins WHERE active = 1 ORDER BY created_ts DESC LIMIT 200",
+            [],
+        )?
+    }
+    for i in 0..pin_rows.len() {
+        let cid = cell_str(pin_rows, i, 0u64)
+        let pid = cell_str(pin_rows, i, 1u64)
+        let topic = cell_str(pin_rows, i, 2u64)
+        let body = cell_str(pin_rows, i, 3u64)
+        let combined = "$topic $body"
+        let base = agy_core.hybrid_cjk_score(qt, combined)
+        if base > 0.0 {
+            let (snip, trunc) = center_snippet(body, qt, SNIPPET_MAX_BYTES)
+            hits.push(SearchHit {
+                source_id: "pin:$cid",
+                ord: 0i64,
+                title: "pin $pid: $topic",
+                snippet: snip,
+                score: base * agy_core.PIN_ROLE_WEIGHT,
+                truncated: trunc,
+            })
+        }
+    }
+
+    let step_rows = if filter_conv {
+        s.db.query_params(
+            "SELECT conv_id, step_index, role, truncated, content FROM transcript_steps WHERE conv_id = ? ORDER BY step_index DESC LIMIT ?",
+            [bsqlite.OwnedVal.text(conv_id), bsqlite.OwnedVal.Int(RECALL_SCAN_LIMIT)],
+        )?
+    } else {
+        s.db.query_params(
+            "SELECT conv_id, step_index, role, truncated, content FROM transcript_steps ORDER BY step_index DESC LIMIT ?",
+            [bsqlite.OwnedVal.Int(RECALL_SCAN_LIMIT)],
+        )?
+    }
+    for i in 0..step_rows.len() {
+        let cid = cell_str(step_rows, i, 0u64)
+        let sidx = cell_i64(step_rows, i, 1u64)
+        let role_s = cell_str(step_rows, i, 2u64)
+        let is_trunc = cell_i64(step_rows, i, 3u64) != 0i64
+        let content = cell_str(step_rows, i, 4u64)
+        let base = agy_core.hybrid_cjk_score(qt, content)
+        if base > 0.0 {
+            let w = agy_core.role_weight(agy_core.parse_step_role(role_s))
+            let (snip, snip_trunc) = center_snippet(content, qt, SNIPPET_MAX_BYTES)
+            hits.push(SearchHit {
+                source_id: "step:$cid",
+                ord: sidx,
+                title: "step $sidx ($role_s)",
+                snippet: snip,
+                score: base * w,
+                truncated: is_trunc || snip_trunc,
+            })
+        }
+    }
+
+    hits.sort_by { a, b =>
+        if a.score > b.score { .Less } else if a.score < b.score { .Greater }
+        else if a.source_id < b.source_id { .Less } else if a.source_id > b.source_id { .Greater }
+        else if a.ord < b.ord { .Less } else if a.ord > b.ord { .Greater } else { .Equal }
+    }
+    let out: Vec<SearchHit> = []
+    let take = if lim < hits.len() { lim } else { hits.len() }
+    for i in 0..take { out.push(hits[i].clone()) }
+    out
+}
+
+priv fn sibling_full_transcript(tx_path: str) -> str needs { std.sys.Fs } {
+    if tx_path.trim().is_empty() { return "" }
+    let cand = if tx_path.ends_with("transcript.jsonl") {
+        let pref: view str = tx_path[0..(tx_path.len() - 16u64)]
+        "${pref}transcript_full.jsonl"
+    } else {
+        match try { std.path.parent(tx_path)? } {
+            .Ok(p) if !p.is_empty() => std.path.join(p, "transcript_full.jsonl"),
+            _ => "",
+        }
+    }
+    if !cand.is_empty() && (try { std.sys.Fs.exists(cand)? }) is .Ok(true) { cand } else { "" }
+}
+
+priv fn read_full_step_line(full_path: str, target_step: i64) -> Option<str> needs { std.sys.Fs } {
+    if full_path.is_empty() || target_step < 0i64 { return .None }
+    let txt_opt: Option<str> = try { std.sys.Fs.read_text(full_path)? }
+    let .Some(txt) = txt_opt else { return .None }
+    let want = target_step.to_u64()
+    for line in txt.lines() {
+        let t = line.trim()
+        if t.is_empty() || !t.starts_with("{") { continue }
+        let parsed = try { std.json.Doc.parse(t)? } catch { std.json.Bad { .. } => continue }
+        let root = parsed.root()
+        let snode: Option<std.json.DocNode> = if root.get("step_index") is .Some(n) { .Some(n) }
+            else if root.get("stepIndex") is .Some(n) { .Some(n) }
+            else { .None }
+        if snode is .Some(sn) && sn.as_u64() is .Some(v) && v == want {
+            let out = std.bytes.Bytes.new()
+            if root.get("content") is .Some(cn) && cn.as_str() is .Some(cs) && !cs.is_empty() {
+                out.push_str(cs)
+            }
+            if root.get("thinking") is .Some(tn) && tn.as_str() is .Some(ts) && !ts.is_empty() {
+                if !out.is_empty() { out.push_str("\n[thinking] ") }
+                out.push_str(ts)
+            }
+            if out.is_empty() { return .Some(t.clone()) }
+            return .Some(out.into_str_lossy())
+        }
+    }
+    .None
+}
+
+pub fn Store.expand_transcript_step(
+    mut s: Store, conv_id: str, step_index: i64, context_steps: i64, tx_path: str, byte_offset: u64, max_bytes: u64,
+) -> (str, Option<u64>) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let ctx = if context_steps < 0i64 { 0i64 } else if context_steps > 5i64 { 5i64 } else { context_steps }
+    let lo = if step_index - ctx < 0i64 { 0i64 } else { step_index - ctx }
+    let hi = step_index + ctx
+    let rows = s.db.query_params(
+        "SELECT step_index, epoch, role, truncated, content FROM transcript_steps WHERE conv_id = ? AND step_index >= ? AND step_index <= ? ORDER BY step_index ASC",
+        [bsqlite.OwnedVal.text(conv_id), bsqlite.OwnedVal.Int(lo), bsqlite.OwnedVal.Int(hi)],
+    )?
+    if rows.len() == 0u64 { return ("", .None) }
+    let full_path = sibling_full_transcript(tx_path)
+    let joined = std.bytes.Bytes.new()
+    for r in 0..rows.len() {
+        let sidx = cell_i64(rows, r, 0u64)
+        let ep = cell_i64(rows, r, 1u64)
+        let role_s = cell_str(rows, r, 2u64)
+        let is_trunc = cell_i64(rows, r, 3u64) != 0i64
+        let body = cell_str(rows, r, 4u64)
+        let from_full = false
+        if sidx == step_index && is_trunc && !full_path.is_empty() {
+            if read_full_step_line(full_path, step_index) is .Some(full_body) {
+                body = full_body
+                from_full = true
+            }
+        }
+        let mark = if from_full { " [full]" } else if is_trunc { " [truncated]" } else { "" }
+        joined.push_str("[step $sidx | epoch=$ep | $role_s$mark]\n$body\n\n")
+    }
+    let full = joined.into_str_lossy()
+    let cap = if max_bytes == 0u64 { 7800u64 } else { max_bytes }
+    if byte_offset >= full.len() { return ("", .None) }
+    let start = full.floor_char_boundary(byte_offset)
+    let end = full.floor_char_boundary(if start + cap < full.len() { start + cap } else { full.len() })
+    let v: view str = full[start..end]
+    (v.to_owned(), if end < full.len() { .Some(end) } else { .None })
+}
+
+pub fn Store.load_handoff_steps(mut s: Store, conv_id: str, max_steps: u64) -> Vec<agy_core.ParsedStep> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let lim = if max_steps == 0u64 { 200u64 } else { max_steps }
+    let rows = s.db.query_params(
+        "SELECT step_index, role, created_at, truncated, content FROM transcript_steps WHERE conv_id = ? ORDER BY step_index ASC LIMIT ?",
+        [bsqlite.OwnedVal.text(conv_id), bsqlite.OwnedVal.Int(lim.to_i64())],
+    )?
+    let out: Vec<agy_core.ParsedStep> = []
+    for i in 0..rows.len() {
+        out.push(agy_core.ParsedStep {
+            step_index: cell_i64(rows, i, 0u64).to_u64(),
+            role: agy_core.parse_step_role(cell_str(rows, i, 1u64)),
+            created_at: cell_str(rows, i, 2u64),
+            text: cell_str(rows, i, 4u64),
+            truncated: cell_i64(rows, i, 3u64) != 0i64,
+            sample: .None,
+        })
+    }
+    out
+}
+
+pub fn Store.transcript_counts(mut s: Store, conv_id: str) -> (i64, i64, i64) needs { std.sys.Fs } {
+    let steps = 0i64
+    let epochs = 0i64
+    if (try { s.db.query_params("SELECT COUNT(*), COALESCE(MAX(epoch), 0) FROM transcript_steps WHERE conv_id = ?", [bsqlite.OwnedVal.text(conv_id)])? }) is .Ok(r) && r.len() > 0u64 {
+        steps = cell_i64(r, 0u64, 0u64)
+        epochs = cell_i64(r, 0u64, 1u64)
+    }
+    let pins = 0i64
+    if (try { s.db.query_params("SELECT COUNT(*) FROM session_pins WHERE conv_id = ? AND active = 1", [bsqlite.OwnedVal.text(conv_id)])? }) is .Ok(r) && r.len() > 0u64 {
+        pins = cell_i64(r, 0u64, 0u64)
+    }
+    (steps, epochs, pins)
+}
+
+pub fn Store.purge_recall(mut s: Store, scope: str, session_id: str) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let deleted = 0i64
+    if scope == "all" {
+        deleted += s.db.exec_params("DELETE FROM transcript_steps", [])?
+        deleted += s.db.exec_params("DELETE FROM session_pins", [])?
+    } else if scope == "session" && !session_id.trim().is_empty() {
+        deleted += s.db.exec_params("DELETE FROM transcript_steps WHERE conv_id = ?", [bsqlite.OwnedVal.text(session_id)])?
+        deleted += s.db.exec_params("DELETE FROM session_pins WHERE conv_id = ?", [bsqlite.OwnedVal.text(session_id)])?
+    }
+    deleted
+}

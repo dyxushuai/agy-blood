@@ -31,6 +31,17 @@ priv fn tail_one_transcript(mut st: DaemonState, conv_id: str, path: str, ts: i6
     let base_ledger = if read_start == 0u64 { agy_core.CacheLedger {} } else { cur.ledger }
     let (nm, nd, nmod, _) = agy_core.analyze_transcript_delta(base_metrics, cur.doom, cur.model_id, delta)
     let nl = agy_core.analyze_transcript_ledger(base_ledger, delta)
+    if st.cfg.recall_transcript {
+        let parsed_steps: Vec<agy_core.ParsedStep> = []
+        for line in delta.lines() {
+            if agy_core.parse_transcript_line(line) is .Some(ps) { parsed_steps.push(ps) }
+        }
+        if !parsed_steps.is_empty() {
+            if (try { st.index.store.ingest_transcript_steps(conv_id, parsed_steps)? }) is .Err(_) {
+                st.metrics.db_write_errors += 1u64
+            }
+        }
+    }
     st.telemetry.transcript_cursors.insert(conv_id.clone(), TranscriptCursor {
         conv_id: conv_id.clone(), path: path.clone(), byte_offset: read_start + read_len,
         mtime_ns: info.modified.ns, size: info.len, metrics: nm, doom: nd, ledger: nl, model_id: nmod, last_updated_ms: ts,

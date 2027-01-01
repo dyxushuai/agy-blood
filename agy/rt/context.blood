@@ -9,12 +9,14 @@ pub struct ExecRequest {
 pub struct IndexArgs {
     pub cwd: str = "", pub session_id: str = "default", pub path: str = "", pub glob_filter: str = "",
     pub max_files: u64 = 100u64, pub url: str = "", pub content: str = "", pub label: str = "",
+    pub kind: str = "auto", pub topic: str = "",
     pub allow_private_urls: bool = false, pub redact: bool = true,
 }
 pub struct SearchArgs {
     pub queries: Vec<str> = [], pub source_id: str = "", pub ord: i64 = -1i64, pub byte_offset: u64 = 0u64,
     pub session_id: str = "default", pub worktree: str = "", pub context_chunks: i64 = 0i64,
     pub scope: str = "session", pub limit: u64 = 8u64, pub offset: u64 = 0u64, pub redact: bool = true,
+    pub tx_path: str = "",
 }
 
 pub fn build_safe_child_env(allowlist: [str]) -> Vec<str> needs { std.sys.Env } {
@@ -167,6 +169,16 @@ pub fn execute_batch_and_index(mut store: Store, commands: [str], queries: [str]
 }
 
 pub fn run_ctx_index(mut store: Store, args: IndexArgs) -> (str, bool) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, http.Client } {
+    if args.kind == "pin" && !args.content.is_empty() {
+        let tp = if !args.topic.trim().is_empty() { args.topic.trim() }
+            else if !args.label.trim().is_empty() { args.label.trim() }
+            else { "pin" }
+        let clean = agy_core.redact_secrets(args.content, args.redact).text
+        return match try { store.upsert_pin(args.session_id, tp, clean, now_ms())? } {
+            .Ok(pid) => ("Pinned '$tp' as $pid for session '${args.session_id}'.", true),
+            .Err(_) => ("error: failed to save session pin", false),
+        }
+    }
     if !args.content.is_empty() {
         let lbl = if !args.label.trim().is_empty() { args.label.trim() } else { "inline-text" }
         return index_one_text(mut store, args.session_id, args.cwd, "text", lbl, args.content, args.redact)
@@ -245,9 +257,41 @@ priv fn format_ctx_search_hits(queries: [str], scope: str, hit_lists: [Vec<Searc
     (agy_core.redact_secrets(agy_core.truncate_utf8_bytes(out.into_str_lossy(), agy_core.MAX_INLINE_BYTES), redact).text, !had_err || total > 0u64)
 }
 
+priv fn merge_search_hits(primary: [SearchHit], secondary: [SearchHit], limit: u64) -> Vec<SearchHit> {
+    let seen: Set<str> = Set.new()
+    let combined: Vec<SearchHit> = []
+    for h in primary {
+        let k = "${h.source_id}:${h.ord}"
+        if seen.insert(k) { combined.push(h.clone()) }
+    }
+    for h in secondary {
+        let k = "${h.source_id}:${h.ord}"
+        if seen.insert(k) { combined.push(h.clone()) }
+    }
+    combined.sort_by { a, b =>
+        if a.score > b.score { .Less } else if a.score < b.score { .Greater }
+        else if a.source_id < b.source_id { .Less } else if a.source_id > b.source_id { .Greater }
+        else if a.ord < b.ord { .Less } else if a.ord > b.ord { .Greater } else { .Equal }
+    }
+    let out: Vec<SearchHit> = []
+    let take = if limit < combined.len() { limit } else { combined.len() }
+    for i in 0..take { out.push(combined[i].clone()) }
+    out
+}
+
 pub fn run_ctx_search(mut store: Store, args: SearchArgs) -> (str, bool) needs { std.sys.Fs } {
-    if !args.source_id.trim().is_empty() && args.ord >= 0i64 {
-        let exp_opt: Option<(str, Option<u64>)> = try { store.expand_chunk(args.source_id.trim(), args.ord, args.context_chunks, args.byte_offset, 7800u64)? }
+    let sid_trim = args.source_id.trim()
+    if sid_trim.starts_with("step:") && sid_trim.len() > 5u64 && args.ord >= 0i64 {
+        let cv: view str = sid_trim[5..sid_trim.len()]
+        let exp_opt: Option<(str, Option<u64>)> = try { store.expand_transcript_step(cv.to_owned(), args.ord, args.context_chunks, args.tx_path, args.byte_offset, 7800u64)? }
+        let .Some((body, next_off)) = exp_opt else { return ("error: failed to expand transcript step", false) }
+        if body.is_empty() { return ("(no transcript step found for $sid_trim ord=${args.ord})", true) }
+        let out = std.bytes.Bytes.new(); out.push_str("### $sid_trim ord=${args.ord} offset=${args.byte_offset}\n$body")
+        if next_off is .Some(no) { out.push_str("\n\n... [nextByteOffset: $no]") }
+        return (agy_core.redact_secrets(agy_core.truncate_utf8_bytes(out.into_str_lossy(), agy_core.MAX_INLINE_BYTES), args.redact).text, true)
+    }
+    if !sid_trim.is_empty() && args.ord >= 0i64 {
+        let exp_opt: Option<(str, Option<u64>)> = try { store.expand_chunk(sid_trim, args.ord, args.context_chunks, args.byte_offset, 7800u64)? }
         let .Some((body, next_off)) = exp_opt else { return ("error: failed to expand chunk", false) }
         if body.is_empty() { return ("(no chunk found for ${args.source_id} ord=${args.ord})", true) }
         let out = std.bytes.Bytes.new(); out.push_str("### ${args.source_id} ord=${args.ord} offset=${args.byte_offset}\n$body")
@@ -261,15 +305,35 @@ pub fn run_ctx_search(mut store: Store, args: SearchArgs) -> (str, bool) needs {
     for q in args.queries {
         let qt = q.trim()
         if qt.is_empty() { continue }
-        match try { store.search(qt, scope, args.session_id, args.worktree, args.source_id.trim(), limit, args.offset)? } {
-            .Ok(hits) => lists.push(hits),
-            .Err(_) => { lists.push([]); had_err = true }
+        let base_hits: Vec<SearchHit> = match try { store.search(qt, scope, args.session_id, args.worktree, sid_trim, limit, args.offset)? } {
+            .Ok(hits) => hits,
+            .Err(_) => { had_err = true; [] }
         }
+        let rec_hits: Vec<SearchHit> = if sid_trim.is_empty() && args.offset == 0u64 {
+            match try { store.search_recall(qt, scope, args.session_id, limit)? } {
+                .Ok(hits) => hits,
+                .Err(_) => [],
+            }
+        } else { [] }
+        lists.push(if rec_hits.is_empty() { base_hits } else { merge_search_hits(base_hits, rec_hits, limit) })
     }
     format_ctx_search_hits(args.queries, scope, lists, had_err, args.redact)
 }
 
-pub fn run_ctx_resume(mut store: Store, session_id: str, seq: i64, redact: bool) -> str needs { std.sys.Fs } {
+pub fn run_ctx_resume_step(mut store: Store, session_id: str, seq: i64, step: i64, window: i64, tx_path: str, redact: bool) -> str needs { std.sys.Fs } {
+    if step >= 0i64 {
+        let w = if window < 0i64 { 0i64 } else if window > 5i64 { 5i64 } else { window }
+        return match try { store.expand_transcript_step(session_id, step, w, tx_path, 0u64, 7800u64)? } {
+            .Ok((body, next_off)) => {
+                if body.is_empty() { return "No transcript step found for step=$step." }
+                let out = std.bytes.Bytes.new()
+                out.push_str("### Transcript step=$step (window=$w)\n$body")
+                if next_off is .Some(no) { out.push_str("\n\n... [nextByteOffset: $no]") }
+                agy_core.redact_secrets(agy_core.truncate_utf8_bytes(out.into_str_lossy(), agy_core.MAX_INLINE_BYTES), redact).text
+            }
+            _ => "No transcript step found for step=$step.",
+        }
+    }
     if seq > 0i64 {
         return match try { store.get_event_body(seq)? } {
             .Ok(.Some((k, t, b))) => agy_core.redact_secrets(agy_core.truncate_utf8_bytes("### Event seq=$seq ($k / $t)\n$b\n", agy_core.MAX_INLINE_BYTES), redact).text,
@@ -286,7 +350,17 @@ pub fn run_ctx_resume(mut store: Store, session_id: str, seq: i64, redact: bool)
         _ => out.push_str("No saved checkpoint for this session yet.\n"),
     }
     if (try { store.stats(session_id)? }) is .Ok(st) { out.push_str("- Indexed sources: ${st.sources} (${st.chunks} chunks), events: ${st.events}\n") }
+    let (tx_steps, tx_epochs, tx_pins) = store.transcript_counts(session_id)
+    out.push_str("- Transcript recall: $tx_steps step(s), $tx_epochs epoch(s), $tx_pins active pin(s)\n")
+    if (try { store.list_active_pins(session_id, 12u64)? }) is .Ok(pins) && !pins.is_empty() {
+        out.push_str("### Active Pins\n")
+        for p in pins { out.push_str("- [${p.pin_id}] (epoch=${p.epoch}) ${p.topic}: ${p.body}\n") }
+    }
     agy_core.redact_secrets(agy_core.truncate_utf8_bytes(out.into_str_lossy(), agy_core.MAX_INLINE_BYTES), redact).text
+}
+
+pub fn run_ctx_resume(mut store: Store, session_id: str, seq: i64, redact: bool) -> str needs { std.sys.Fs } {
+    run_ctx_resume_step(mut store, session_id, seq, -1i64, 1i64, "", redact)
 }
 
 pub fn format_cache_ledger_lines(l: agy_core.CacheLedger) -> str {

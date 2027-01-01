@@ -296,11 +296,17 @@ pub fn DaemonState.dispatch_tool(
         return tool_res(txt, ok)
     }
     if name == "ctx_index" {
-        let (t, ok) = st.index.run_index(IndexArgs { cwd, session_id: sid.clone(), path: jstr(r, "path"), glob_filter: jstr(r, "glob"), max_files: ju64(r, "maxFiles"), url: jstr(r, "url"), content: jstr(r, "content"), label: jstr(r, "label"), allow_private_urls: st.cfg.allow_private_urls, redact: st.cfg.secret_redaction })
+        let (t, ok) = st.index.run_index(IndexArgs { cwd, session_id: sid.clone(), path: jstr(r, "path"), glob_filter: jstr(r, "glob"), max_files: ju64(r, "maxFiles"), url: jstr(r, "url"), content: jstr(r, "content"), label: jstr(r, "label"), kind: jstr(r, "kind"), topic: jstr(r, "topic"), allow_private_urls: st.cfg.allow_private_urls, redact: st.cfg.secret_redaction })
         return tool_res(t, ok)
     }
     if name == "ctx_purge" {
         return st.index.dispatch_tool(name, args_raw, st.cfg, cwd, sid, true)
+    }
+    if name == "ctx_resume" {
+        let step_idx = if r.get("step") is .Some(n) && n.as_i64() is .Some(v) { v } else { -1i64 }
+        let win = if r.get("window") is .Some(n) && n.as_i64() is .Some(v) { v } else { 1i64 }
+        let tx_path = if step_idx >= 0i64 { resolve_conv_transcript_path(st.home, sid) } else { "" }
+        return mcp.Tool.Result.text(run_ctx_resume_step(mut st.index.store, sid, ju64(r, "seq").to_i64(), step_idx, win, tx_path, st.cfg.secret_redaction))
     }
     if name == "ctx_stats" {
         if jbool(r, "reset", false) {
@@ -314,6 +320,13 @@ pub fn DaemonState.dispatch_tool(
     }
     if name == "ctx_search" {
         let src_id = jstr(r, "sourceId"); let qs = jvecs(r, "queries")
+        if src_id.trim().starts_with("step:") && src_id.trim().len() > 5u64 && ju64(r, "ord").to_i64() >= 0i64 {
+            let st_trim = src_id.trim()
+            let cv: view str = st_trim[5..st_trim.len()]
+            let tx_path = resolve_conv_transcript_path(st.home, cv.to_owned())
+            let (t, ok) = run_ctx_search(mut st.index.store, SearchArgs { session_id: sid.clone(), queries: qs, source_id: st_trim, ord: ju64(r, "ord").to_i64(), byte_offset: ju64(r, "byteOffset"), context_chunks: ju64(r, "contextChunks").to_i64(), scope: jstr(r, "scope"), limit: ju64(r, "limit"), offset: ju64(r, "offset"), redact: st.cfg.secret_redaction, tx_path })
+            return tool_res(t, ok)
+        }
         if src_id.trim().is_empty() && !qs.is_empty() {
             if st.index.ensure_hot_chunks() {
                 let sc = agy_core.resolve_ctx_search_scope(jstr(r, "scope"), sid, cwd)
@@ -322,7 +335,16 @@ pub fn DaemonState.dispatch_tool(
                 let lists: Vec<Vec<SearchHit>> = []
                 for q in qs {
                     let qt = q.trim()
-                    if !qt.is_empty() { lists.push(search_hot_chunks(st.index.hot_chunks, qt, sc, sid, cwd, "", lim, off)) }
+                    if !qt.is_empty() {
+                        let base_hits = search_hot_chunks(st.index.hot_chunks, qt, sc, sid, cwd, "", lim, off)
+                        let rec_hits: Vec<SearchHit> = if off == 0u64 {
+                            match try { st.index.store.search_recall(qt, sc, sid, lim)? } {
+                                .Ok(h) => h,
+                                .Err(_) => [],
+                            }
+                        } else { [] }
+                        lists.push(if rec_hits.is_empty() { base_hits } else { merge_search_hits(base_hits, rec_hits, lim) })
+                    }
                 }
                 let (t, ok) = format_ctx_search_hits(qs, sc, lists, false, st.cfg.secret_redaction)
                 return tool_res(t, ok)
