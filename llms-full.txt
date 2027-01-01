@@ -11,16 +11,16 @@
 [![CI](https://github.com/dyxushuai/agy-blood/actions/workflows/ci.yml/badge.svg)](https://github.com/dyxushuai/agy-blood/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![MCP: 12 tools + 5 hooks](https://img.shields.io/badge/MCP-12%20tools%20%2B%205%20hooks-0ea5e9.svg)](docs/cli-and-mcp.md)
-[![Blood: 0.0.29](https://img.shields.io/badge/Blood-0.0.29-334155.svg)](https://github.com/anomalyco/blood)
+[![Blood: 0.0.30](https://img.shields.io/badge/Blood-0.0.30-334155.svg)](https://github.com/anomalyco/blood)
 
-`agy-blood` is a self-contained native [Blood](https://github.com/anomalyco/blood) (`0.0.29`) MCP server, lifecycle-hook runtime, and audit CLI for Google Antigravity, Claude Code, Codex CLI, and Pi. It compiles to one `9.7 MiB` multicall binary with zero Node.js runtime dependency, zero custom C FFI, and `caps: []` in `agy.core`.
+`agy-blood` is a self-contained native [Blood](https://github.com/anomalyco/blood) (`0.0.30`) MCP server, lifecycle-hook runtime, and audit CLI for Google Antigravity, Claude Code, Codex CLI, and Pi. It compiles to one `9.7 MiB` multicall binary with zero Node.js runtime dependency, zero custom C FFI, and `caps: []` in `agy.core`.
 
 All runtime state, configuration, and backups stay self-contained under `~/.agy-blood/` (`context.db`, `config.json`, and `backups/`). `agy-blood` `0.4.7` runs as a pure C/S single-process daemon on Blood's `http.BoundServer` reactor exposing dual-era Streamable HTTP MCP endpoints (`/mcp`, `/mcp/unified`, `/mcp/fast`, and `/mcp/context` supporting `2025-*` sessions with `GET` SSE and `2026-07-28` stateless `POST`, SEP-2663 `mcp.tasks`, and live `POST` SSE progress), `GET /health`, internal JSON-RPC 2.0 `POST /rpc`, `5` lifecycle hooks, `cli-filter`, opt-in KV-cache TTL keepalive, Antigravity `1.6.4` cache and safety audits, and staged plugin installation (`install` auto-discovers `plugin-assets/` next to the binary or repo root).
 
 ```mermaid
 flowchart LR
     A["Google Antigravity (1.6.4)"] --> B["Streamable HTTP /mcp/* + 5 Hooks (/rpc) + CLI"]
-    B --> C["agy-blood daemon (Blood 0.0.29, single writer)"]
+    B --> C["agy-blood daemon (Blood 0.0.30, single writer)"]
     C --> D["agy.core (caps: [], pure logic + keepalive)"]
     C --> E["agy.rt (LRU + hot_chunks + WAL FTS5/BM25)"]
     C --> F["app (daemon/keepalive/install/doctor CLI)"]
@@ -46,7 +46,7 @@ In five steps you will build `agy-blood`, install it with a backup, validate the
 curl -fsSL https://raw.githubusercontent.com/dyxushuai/agy-blood/main/scripts/install.sh | sh
 ```
 
-	Pass `--version v0.4.7`, `--prefix DIR`, `--target DIR`, `--tool-loading lazy`, `--port PORT`, `--no-service`, `--binary-only`, or `--dry-run` via `sh -s -- ...`. To build from source with Blood `0.0.29`, `clang`, `ld.lld` (Linux), and `ripgrep` instead:
+	Pass `--version v0.4.7`, `--prefix DIR`, `--target DIR`, `--tool-loading lazy`, `--port PORT`, `--no-service`, `--binary-only`, or `--dry-run` via `sh -s -- ...`. To build from source with Blood `0.0.30`, `clang`, `ld.lld` (Linux), and `ripgrep` instead:
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
@@ -482,7 +482,7 @@ Do not choose `agy-blood` if you depend on any of these items:
 
 - **Desktop UI features**: Sidecar web dashboard GUI or macOS and Windows Dynamic Island popouts.
 - **Session distillation or watchdog**: Stall Watchdog or automated Memory Bank distillation (for persistent cross-agent Markdown memory, pair with [kura](https://github.com/dyxushuai/kura)).
-- **No Blood `0.0.29` build environment outside prebuilt targets**: Prebuilt binaries cover Linux `x86_64` and macOS `arm64` (Apple Silicon); other platforms require building from source with Blood `0.0.29`.
+- **No Blood `0.0.30` build environment outside prebuilt targets**: Prebuilt binaries cover Linux `x86_64` and macOS `arm64` (Apple Silicon); other platforms require building from source with Blood `0.0.30`.
 - **Faster large-document SQLite indexing than C `node:sqlite`**: `ctx_index` on ~89 KiB unique documents runs in `11.88 ms` vs `6.22 ms` in Node.
 
 ---
@@ -495,7 +495,7 @@ These concise answers explain what `agy-blood` provides, where it keeps state, a
 
 ## What makes agy-blood different from stdio MCP plugins?
 
-One persistent single-writer Blood (`0.0.29`) daemon powered by `http.BoundServer` serves every concurrent agent session over dual-era Streamable HTTP MCP (`/mcp`, `/mcp/unified`, `/mcp/fast`, and `/mcp/context`, supporting `2025-*` sessions with `GET` SSE and `2026-07-28` stateless `POST` with SEP-2663 tasks and live `POST` SSE progress), plus `5` lifecycle hooks over `POST /rpc` and `cli-filter`. It shares `walk_lru`, `outline_lru`, `hot_chunks`, and SQLite WAL (schema `blood-2`) across dozens of sessions with automatic rehydration after restarts.
+One persistent single-writer Blood (`0.0.30`) daemon powered by `http.BoundServer` serves every concurrent agent session over dual-era Streamable HTTP MCP (`/mcp`, `/mcp/unified`, `/mcp/fast`, and `/mcp/context`, supporting `2025-*` sessions with `GET` SSE and `2026-07-28` stateless `POST` with SEP-2663 tasks and live `POST` SSE progress), plus `5` lifecycle hooks over `POST /rpc` and `cli-filter`. It shares `walk_lru`, `outline_lru`, `hot_chunks`, and SQLite WAL (schema `blood-2`) across dozens of sessions with automatic rehydration after restarts.
 
 ## How can batch_search over HTTP MCP be faster than ripgrep?
 
