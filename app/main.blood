@@ -203,5 +203,5 @@ priv fn load_runtime_config(home: str) -> agy_core.Config needs { std.sys.Fs, st
 }
 
 test "agy_cli smoke" {
-    assert agy_core.VERSION == "0.4.6"
+    assert agy_core.VERSION == "0.4.7"
 }

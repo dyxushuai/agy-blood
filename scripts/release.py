@@ -27,6 +27,7 @@ VERSION_RULES: tuple[tuple[str, str, str], ...] = (
     ("docs/cli-and-mcp.md", r"(`agy-blood` `)[^`]+(`)", r"\g<1>{ver}\g<2>"),
     ("docs/comparison.md", r"(\| Dimension \| `agy-blood` \(`)[^`]+(`\) \|)", r"\g<1>{ver}\g<2>"),
     ("llms.txt", r"(- Architecture \(`)[^`]+(`\):)", r"\g<1>{ver}\g<2>"),
+    ("website/package.json", r'("version": ")[^"]+(")', r"\g<1>{ver}\g<2>"),
 )
 
 DATE_RULES: tuple[tuple[str, str, str], ...] = (
