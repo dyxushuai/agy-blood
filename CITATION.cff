@@ -16,7 +16,7 @@ abstract: >-
   /mcp/fast, and /mcp/context with SEP-2663 tasks and live SSE progress),
   5 lifecycle hooks over JSON-RPC /rpc, opt-in KV-cache TTL keepalive, SQLite
   WAL storage with FTS5 and CJK substring search, hint-guarded secret
-  redaction, SSRF protection, 26 seeded property test suites, and 7 TLA+
+  redaction, SSRF protection, 27 seeded property test suites, and 8 TLA+
   specifications verified with everystate.
 authors:
   - alias: dyxushuai

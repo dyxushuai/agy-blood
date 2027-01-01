@@ -85,3 +85,28 @@ test "render_handoff_md emits ledger closure, pins, and epochs without em/en das
     assert !md.contains("—")
     assert !md.contains("–")
 }
+
+test "encode_pre_invocation_step supports zero-model-token user_markdown" {
+    let ui_only = encode_pre_invocation_step("", "[agy-blood cache] hit=92%")
+    assert ui_only == "{\"injectSteps\":[{\"systemMessage\":{\"systemMessage\":\"\",\"metadata\":{\"user_markdown\":\"[agy-blood cache] hit=92%\"}}}]}"
+    let plain = encode_pre_invocation_step("anchor text", "")
+    assert plain == encode_pre_invocation_anchor("anchor text")
+    assert !plain.contains("metadata")
+    let both = encode_pre_invocation_step("model", "user md")
+    assert both.contains("\"systemMessage\":\"model\"")
+    assert both.contains("\"user_markdown\":\"user md\"")
+}
+
+test "build_post_compact_anchor_with_pins includes pins within max_bytes" {
+    let pins: Vec<PinView> = [
+        PinView { pin_id: "pin_1", epoch: 0u64, topic: "goal", body: "preserve invariants", created_ts: 1i64 },
+        PinView { pin_id: "pin_2", epoch: 1u64, topic: "limit", body: "stay under 720 lines", created_ts: 2i64 },
+    ]
+    let mod_files: Vec<str> = ["agy/rt/hooks.blood"]
+    let a = build_post_compact_anchor_with_pins("conv-99", mod_files, pins, "PASS: test", "PASS: build", 600u64)
+    assert a.contains("- Pin [goal]: preserve invariants")
+    assert a.contains("- Pin [limit]: stay under 720 lines")
+    assert a.contains("Modified files: agy/rt/hooks.blood")
+    assert a.contains("ctx_resume({ sessionId: \"conv-99\" })")
+    assert a.len() <= 600u64
+}

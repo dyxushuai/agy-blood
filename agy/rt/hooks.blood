@@ -88,7 +88,12 @@ pub fn handle_session_start(mut st: DaemonState, raw_stdin: str, env: HookEnv) -
             }
         }
     }
-    agy_core.encode_session_start_output(proto, if snap.is_empty() { "agy-blood active: workspace context" } else { "agy-blood active: workspace context\n$snap" })
+    let base_msg = if snap.is_empty() { "agy-blood active: workspace context" } else { "agy-blood active: workspace context\n$snap" }
+    let full_msg = match agy_core.output_steering_directive(st.cfg.output_steering_level) {
+        .Some(dir) => "$base_msg\n$dir",
+        .None => base_msg,
+    }
+    agy_core.encode_session_start_output(proto, full_msg)
 }
 
 pub fn handle_pre_tool_use(mut st: DaemonState, raw_stdin: str, env: HookEnv) -> str needs { std.sys.Fs, std.sys.Clock } {
@@ -392,7 +397,6 @@ pub fn handle_pre_invocation(mut st: DaemonState, raw_stdin: str, env: HookEnv) 
     }
     let (win_tok, warn_tok, crit_tok) = agy_core.resolve_cache_watch_thresholds(eff_model, st.cfg)
     let watch = if st.cfg.cache_watch && metrics.last_context_tokens >= crit_tok { "critical" } else if st.cfg.cache_watch && metrics.last_context_tokens >= warn_tok { "warn" } else { "" }
-    if !has_compact && watch.is_empty() { return "{}" }
     // FORMAL FIX #2: atomic transaction_immediate CAS prevents concurrent double-emit.
     if has_compact {
         let won = (try { st.index.store.cas_meta("compact_anchor_injected:$direct_conv", metrics.last_compaction_id)? }) is .Ok(true)
@@ -406,7 +410,11 @@ pub fn handle_pre_invocation(mut st: DaemonState, raw_stdin: str, env: HookEnv) 
                     for i in 0..a.len() { if a.at(i) is .Some(el) && el.as_str() is .Some(s) { mod_files.push(s) } }
                 }
             }
-            return agy_core.encode_pre_invocation_anchor(agy_core.build_post_compact_anchor(session_id, mod_files, lt, lb, st.cfg.post_compact_anchor_max_bytes))
+            let pins: Vec<agy_core.PinView> = match try { st.index.store.list_active_pins(direct_conv, 8u64)? } { .Ok(v) => v, .Err(_) => [] }
+            if pins.is_empty() && session_id != direct_conv {
+                if (try { st.index.store.list_active_pins(session_id, 8u64)? }) is .Ok(v) { pins = v }
+            }
+            return agy_core.encode_pre_invocation_anchor(agy_core.build_post_compact_anchor_with_pins(session_id, mod_files, pins, lt, lb, st.cfg.post_compact_anchor_max_bytes))
         }
     }
     if !watch.is_empty() {
@@ -418,6 +426,16 @@ pub fn handle_pre_invocation(mut st: DaemonState, raw_stdin: str, env: HookEnv) 
         let won = (try { st.index.store.cas_meta("cache_watch_$watch:$direct_conv", epoch)? }) is .Ok(true)
         if won {
             return agy_core.encode_pre_invocation_anchor("[agy-blood cache-watch] Context at ${metrics.last_context_tokens}/$win_tok tokens ($watch). Consider /compact soon.")
+        }
+    }
+    if st.telemetry.transcript_cursors.get_view(direct_conv) is .Some(cur) && cur.ledger.requests > 0u64 {
+        let nudge_tok = st.cfg.nudge_growth_tokens
+        if cur.ledger.ttl_repay > 0u64 || (nudge_tok > 0u64 && metrics.last_context_tokens >= nudge_tok) {
+            let g_bucket = if nudge_tok > 0u64 { metrics.last_context_tokens / nudge_tok } else { 0u64 }
+            let bucket = "g${g_bucket}_t${cur.ledger.ttl_repay / 10000u64}"
+            if (try { st.index.store.cas_meta("cache_ui_alert:$direct_conv", bucket)? }) is .Ok(true) {
+                return agy_core.encode_pre_invocation_step("", "[agy-blood cache] hit=${cur.ledger.hit_pct()}% | new=${cur.ledger.new_content} | comp_repay=${cur.ledger.comp_repay} | ttl_repay=${cur.ledger.ttl_repay}")
+            }
         }
     }
     "{}"

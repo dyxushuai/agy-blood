@@ -32,7 +32,7 @@
     "Internal /rpc JSON-RPC 2.0 control plane, shared LRU and hot_chunks caches, and opt-in KV-cache TTL keepalive",
     "Pure-Blood SQLite WAL storage (schema blood-2) with FTS5 Porter BM25, in-memory hot_chunks cache, and scoped 2-char CJK RRF fallback",
     "Antigravity 1.6.4 cache and auto-discovered bounded 256 KiB safety log audits",
-    "Seven TLA+ specs (EXIT=0) and eight negative-control mutants (EXIT=12) verified with everystate 0.4.13"
+    "Eight TLA+ specs (EXIT=0) and nine negative-control mutants (EXIT=12) verified with everystate 0.4.13"
   ],
   "keywords": [
     "antigravity",

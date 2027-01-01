@@ -34,7 +34,7 @@ Keep search, indexed context, and lifecycle hooks separated behind clear capabil
 | --- | --- | --- | --- |
 | `agy-blood_fast` | `http://127.0.0.1:47891/mcp/fast` | `4` Streamable HTTP MCP tools | `batch_search`, `read_slices`, atomic `apply_edits`, and concurrent `run_checks` (`<= 8.8 KB` inline cap). Also mounted at `/mcp` and `/mcp/unified`. |
 | `agy-blood_context` | `http://127.0.0.1:47891/mcp/context` | `8` Streamable HTTP MCP tools | `ctx_execute`, `ctx_batch`, `ctx_index`, `ctx_search` (FTS5 + BM25 + CJK RRF), `ctx_resume`, `ctx_stats`, `ctx_doctor`, `ctx_purge`. Supports `2025-*` sessions, `2026-07-28` stateless `POST`, SEP-2663 tasks, and live SSE progress. |
-| Daemon, Hooks, and CLI | `agy-blood daemon\|keepalive\|hook\|audit\|install` | `5` hooks + control plane | `SessionStart`, `PreToolUse`, `PostToolUse`, `PreInvocation`, `Stop` (via `POST /rpc`), `cli-filter`, opt-in `keepalive`, `audit cache`, `audit safety`, and staged `install`/`doctor`/`uninstall`. |
+| Daemon, Hooks, and CLI | `agy-blood daemon\|keepalive\|hook\|audit\|handoff\|install` | `5` hooks + control plane | `SessionStart` (head-stable `outputSteeringLevel` `0..4`), `PreToolUse`, `PostToolUse`, `PreInvocation` (pin anchors + zero-model-token `metadata.user_markdown` cache alerts), `Stop` (via `POST /rpc`), `cli-filter`, opt-in `keepalive`, `audit cache` (4-bucket ledger), `audit safety`, `handoff`, and staged `install`/`doctor`/`uninstall`. |
 
 ## Quickstart
 
@@ -117,7 +117,7 @@ Measured on Linux x86-64 against Node `v26.15.1` (`agy-dart` v1.22.13). Lower is
 | Runtime dependency | None (`9.7 MiB` binary) | Node.js runtime | None |
 | Custom C FFI | None | `node:sqlite` C binding | Not applicable |
 | Database path | `~/.agy-blood/context.db` | `~/.agy-dart/context.db` | None |
-| Formal verification | TLA+ models and property tests | None | Not applicable |
+| Formal verification | `8` TLA+ models (`9` mutants) and `27` property suites (`1,728` cases) | None | Not applicable |
 | Desktop UI / Watchdog | Omitted | Included | None |
 
 Read the full breakdown and when not to use `agy-blood` in [How agy-blood compares](docs/comparison.md).
@@ -176,14 +176,14 @@ No custom C FFI exists in `agy-blood`. `mcp.stdio` has been removed in `0.3.0`.
 1. **C10K `BoundServer` + `Exchange` C/S Daemon**: `app/main.blood` binds `http.BoundServer` (`max_conns: 1024`, `queue_at_cap: true`, `TimerWheel`, pooled `rx_pool`/`tx_spare`, non-blocking `EPOLLOUT` write queues, signal-driven graceful drain) and wires `AppDaemonExchange` + `AppDaemonTicker` over `Mutex<DaemonRuntime>` (`agy/rt/daemon_runtime.blood`). Slow MCP tools and `GET /mcp*` SSE listen streams share a single `Outcome.Pull` state machine keyed by `meta.request_id` (`FlightTable` with O(1) `job_to_flight` / `stream_to_flight` indexes); the 4 `slow_worker_loop` tasks wake the reactor via `ServerHandle.wake()` outside the mutex. Three HTTP endpoints cover the entire daemon surface: `GET /health` (unauthenticated liveness), `POST|GET|DELETE /mcp`, `/mcp/unified`, `/mcp/fast`, `/mcp/context` (Streamable HTTP MCP), and `POST /rpc` (internal JSON-RPC 2.0 control plane). `app/package.blood` declares `ffi: Ffi {}` (empty symbols, zero `std.Unsafe`) so `AppDaemonExchange` can invoke `agy.rt` search/edit/git deps inline.
 2. **Global in-memory caches and `hot_chunks` search**: `DaemonState` owns shared outline LRU, repo snapshot caches, cross-session `read_dedup` invalidation (whole-file reads only), and an in-memory `hot_chunks` cache (up to 2,048 chunks) for instant substring/CJK search without SQLite trigram write amplification.
 3. **Pure-Blood BM25, scoped fallback scan, and WAL hygiene**: `pkg/bsqlite` FTS5 supports `porter unicode61 remove_diacritics 2` with external-content triggers. `store.blood` uses `open_db_retry`, enables `PRAGMA wal_autocheckpoint = 200` on file-backed stores, runs passive `PRAGMA wal_checkpoint(PASSIVE)` on `purge` and daily TTL maintenance, and falls back to a scoped `chunk_bodies` scan (`LIMIT 2048`) with BM25+RRF for CJK/substring queries.
-4. **Real-time telemetry and opt-in KV-cache TTL keepalive**: `keepalive_rt.blood` incrementally tails `transcript.jsonl` and `cli-*.log` tails on byte offsets (`analyze_transcript_delta` uses structured JSON metadata fields for doom-loop detection to avoid false positives from file contents). Opt-in keepalive (`keepalive.blood`) enforces model ROI thresholds, idle anchors, cooldowns, max pings, subagent/active-run/archived guards, and loopback-only Antigravity `ConversationService/GetConversation` probing.
+4. **Real-time telemetry, exact 4-bucket cache ledger, transcript recall, and opt-in KV-cache TTL keepalive**: `keepalive_rt.blood` incrementally tails `transcript.jsonl` and `cli-*.log` tails on byte offsets (`analyze_transcript_delta` uses structured JSON metadata fields for doom-loop detection to avoid false positives from file contents). `cache_ledger.blood` maintains an exact 4-bucket prompt-cache ledger (`input == cached + new_content + comp_repay + ttl_repay`), surfaced via `audit cache`, `ctx_stats`, `keepalive status`, and zero-model-token `metadata.user_markdown` cache alerts in `PreInvocation`. `recall.blood` and `transcript_store.blood` index transcript steps and compaction-surviving pins (`ctx_index(kind="pin")`, `ctx_search` / `ctx_resume` step expansion, and `agy-blood handoff [conv-id] [--full]`). `SessionStart` appends head-stable output-steering directives when `outputSteeringLevel` is `1..4` (default `0`). Opt-in keepalive (`keepalive.blood`) enforces model ROI thresholds, idle anchors, cooldowns, max pings, subagent/active-run/archived guards, and loopback-only Antigravity `ConversationService/GetConversation` probing.
 5. **Formal state-machine invariants (`everystate 0.4.13`)**:
-   - `7` TLA+ specs (`EXIT=0`): `AtomicEdits`, `DaemonAsyncWorker`, `HotCacheCoherence`, `InstallLifecycle`, `KeepaliveStateMachine`, `ReadGuardStateMachine`, and `StoreIndexPurge`, paired with `8` negative-control mutants (`EXIT=12`).
+   - `8` TLA+ specs (`EXIT=0`): `AtomicEdits`, `CacheLedgerRecall`, `DaemonAsyncWorker`, `HotCacheCoherence`, `InstallLifecycle`, `KeepaliveStateMachine`, `ReadGuardStateMachine`, and `StoreIndexPurge`, paired with `9` negative-control mutants (`EXIT=12`, including `CacheLedgerClosureLeak` and `PreInvocationDoubleAnchor`).
    - `ReadGuardStateMachine.tla` (`EXIT=0`): `read_dedup` with `bypass_armed == true` consumes bypass and immediately returns `allow`. Concurrent `PreInvocation` anchor and `cache_watch` delivery use `Store.cas_meta` inside `transaction_immediate`.
    - `StoreIndexPurge.tla` (`EXIT=0`): session-hashed `source_id` prevents cross-session PK collision, and worktree purge removes `chunk_bodies` and `sources` consistently.
    - `InstallLifecycle.tla` (`EXIT=0`): `cmd_install` stages and validates all 3 JSON manifests in `${target}.agy-install-stage` before moving `target -> backup_dir`.
    - `AtomicEdits.tla` (`EXIT=0`): all-or-nothing rollback on write errors; `AtomicEditsCrash.tla` documents the POSIX multi-file hard-crash torn-write boundary.
-6. **Seeded property tests, static gates, and dogfood**: `26` seeded property suites (`blood test -k 'seeded' --seeds 0:64` = `1,664` cases), `scripts/check-gates.sh` (`<= 720` lines per non-test file, zero `.unwrap(`, zero `std.Unsafe`, `provide {` restricted to `app/` and `*_tests.blood`, `agy/core` `caps: []`), `scripts/stress-test.py` (8x5 concurrent hooks `/rpc` + Streamable HTTP MCP), and `scripts/dogfood-e2e.py` (including headless `agy` sessions).
+6. **Seeded property tests, static gates, and dogfood**: `27` seeded property suites (`blood test -k 'seeded' --seeds 0:64` = `1,728` cases), `scripts/check-gates.sh` (`<= 720` lines per non-test file, zero `.unwrap(`, zero `std.Unsafe`, `provide {` restricted to `app/` and `*_tests.blood`, `agy/core` `caps: []`), `scripts/stress-test.py` (8x5 concurrent hooks `/rpc` + Streamable HTTP MCP), and `scripts/dogfood-e2e.py` (including headless `agy` sessions).
 
 See [README](../README.md), [CLI and MCP reference](cli-and-mcp.md), [Comparison](comparison.md), and [llms.txt](../llms.txt).
 
@@ -224,10 +224,10 @@ Inline outputs soft-clamp to `8,800` UTF-8 bytes (`maxVerifyChars` soft-clamps t
 | --- | --- | --- | --- |
 | `ctx_execute` | `intent` | `language`, `code`, `file`, `args`, `cwd`, `timeoutSec` | Runs short inline code or scratch files in a stripped env allowlist, redacts secrets, and indexes oversized output. |
 | `ctx_batch` | `commands` | `cwd`, `queries` | Runs ordered shell commands (`[str]`), indexes combined redacted output, and returns a preview or query hits. |
-| `ctx_index` | one of `content`, `path`, `url` | `cwd`, `glob`, `maxFiles`, `label`, `sessionId` | Indexes text, local files, directories, or HTTP/HTTPS URLs with SSRF blocking, pure-Blood HTML stripping, and in-memory `hot_chunks` cache invalidation. |
-| `ctx_search` | `queries` or `sourceId` | `cwd`, `ord`, `byteOffset`, `contextChunks`, `scope`, `limit`, `offset`, `sessionId` | Searches FTS5 Porter + pure-Blood Okapi BM25 + in-memory `hot_chunks` + scoped `chunk_bodies` CJK RRF fallback (default `scope` resolves to `worktree`/`all` when `sessionId` is `default`), or expands chunks with `nextByteOffset`. |
-| `ctx_resume` | none | `cwd`, `sessionId` | Restores session checkpoint state and indexed FTS5 handles after compaction. |
-| `ctx_stats` | none | `cwd`, `sessionId`, `reset` | Reports source, chunk, event, and byte-saving counters; `reset: true` purges session rows. |
+| `ctx_index` | one of `content`, `path`, `url` | `cwd`, `glob`, `maxFiles`, `label`, `sessionId`, `kind` | Indexes text, local files, directories, HTTP/HTTPS URLs (SSRF-blocked, pure-Blood HTML stripping), or compaction-surviving pins (`kind: "pin"`), and invalidates `hot_chunks`. |
+| `ctx_search` | `queries` or `sourceId` | `cwd`, `ord`, `byteOffset`, `contextChunks`, `scope`, `limit`, `offset`, `sessionId` | Searches FTS5 Porter + pure-Blood Okapi BM25 + in-memory `hot_chunks` + scoped `chunk_bodies` CJK RRF fallback and transcript recall steps, or expands chunks/steps with `nextByteOffset`. |
+| `ctx_resume` | none | `cwd`, `sessionId`, `seq` | Restores session checkpoint state, active pins, and indexed FTS5 handles after compaction, or expands a transcript step when `seq` is set. |
+| `ctx_stats` | none | `cwd`, `sessionId`, `reset` | Reports source, chunk, event, byte-saving counters, and the exact 4-bucket prompt-cache ledger; `reset: true` purges session rows. |
 | `ctx_doctor` | none | `cwd` | Reports version, native Blood status, DB stats, config status, and compact safety audit summary. |
 | `ctx_purge` | none | `scope`, `sessionId`, `worktree`, `olderThanDays`, `vacuum` | Deletes matching rows (`session`, `worktree`, or `stale`), optionally runs `VACUUM`, and triggers passive WAL checkpointing. |
 
@@ -241,8 +241,9 @@ Global flags supported across subcommands: `--host H`, `--port P`, `--url http:/
 | `agy-blood keepalive <status\|enable\|disable\|warm\|register> [conv-id]` | global flags | Inspects, toggles, manually warms, or registers loopback LS credentials for opt-in KV-cache TTL keepalive via `/rpc`. |
 | `agy-blood hook <event>` | `session-start`, `pre-tool-use`, `post-tool-use`, `pre-invocation`, `stop` | Reads hook JSON on stdin and forwards to daemon `POST /rpc` `hook.dispatch` (fails open if daemon is offline). |
 | `agy-blood cli-filter` | `--rule`, `--b64`, `--orig-b64`, `--session` | Filters matching command output to bounded summaries and records overflow via `/rpc` `cli_filter.record`. |
-| `agy-blood audit cache [path]` | optional `transcript.jsonl` path | Computes Antigravity `1.6.4` KV-cache metrics (auto-discovers latest transcript if omitted). |
+| `agy-blood audit cache [path]` | optional `transcript.jsonl` path | Computes Antigravity `1.6.4` KV-cache metrics and exact 4-bucket cache ledger (`new_content`, `comp_repay`, `ttl_repay`, closure delta). |
 | `agy-blood audit safety` | none | Scans trailing `256 KiB` of up to 6 newest `cli-*.log` files under `~/.gemini/antigravity-cli/log/`. |
+| `agy-blood handoff [conv-id] [--full]` | optional conversation ID, `--full` | Renders deterministic Markdown session handoff with active pins, compaction epochs, and exact 4-bucket cache ledger (auto-discovers newest transcript when `conv-id` is omitted). |
 | `agy-blood install` | `--target`, `--tool-loading`, `--replace`, `--backup-dir`, `--repo-root` | Stages and validates binary plus 3 JSON manifests (Streamable HTTP `mcp_config.json`) before replacing an existing plugin. |
 | `agy-blood doctor` | `--target` | Verifies binary, manifests, live daemon health, SQLite `PRAGMA integrity_check`, and `-wal` size. |
 | `agy-blood uninstall` | `--target`, `--restore-backup` | Restores a saved backup or removes an `agy-blood` install (refuses non-`agy-blood` directories). |
@@ -276,7 +277,10 @@ When `AGY_BLOOD_CONFIG_PATH` is unset, `agy-blood` reads `~/.agy-blood/config.js
 | `AGY_BLOOD_ALLOW_PRIVATE_URLS` | Allow loopback and private-network URLs in `ctx_index` when true (default `false`). |
 | `AGY_BLOOD_MAX_READ_BYTES` | Override max unguarded read size (minimum `1024`). |
 | `AGY_BLOOD_EXEC_TIMEOUT_MS` | Override `ctx_execute` timeout in milliseconds (minimum `1000`). |
-| `AGY_BLOOD_POST_COMPACT_AUTO_INJECT` | Enable or disable post-compact anchor injection in `PreInvocation`. |
+| `AGY_BLOOD_OUTPUT_STEERING_LEVEL` | Opt-in head-stable `SessionStart` output-steering directive level (`0..4`, default `0`). |
+| `AGY_BLOOD_RECALL_TRANSCRIPT` | Enable or disable transcript step recall indexing. |
+| `AGY_BLOOD_NUDGE_GROWTH_TOKENS` | Token growth bucket for zero-model-token `metadata.user_markdown` cache alerts in `PreInvocation`. |
+| `AGY_BLOOD_POST_COMPACT_AUTO_INJECT` | Enable or disable post-compact pin/file anchor injection in `PreInvocation`. |
 | `AGY_BLOOD_TOOL_LOADING` | Switch MCP tool manifest mode (`fast-eager` or `lazy`). |
 | `AGY_BLOOD_HOOK_PROTOCOL` | Force `claude-code` hook bridge output format. |
 | `ANTIGRAVITY_WORKSPACE_ROOT`, `ANTIGRAVITY_ROOT_CONVERSATION_ID`, `ANTIGRAVITY_PARENT_CONVERSATION_ID`, `ANTIGRAVITY_CONVERSATION_ID`, `ANTIGRAVITY_SUBAGENT`, `ANTIGRAVITY_SWARM_WORKER` | Host session, workspace, and subagent context inputs. |
@@ -443,8 +447,8 @@ This page compares `agy-blood` with the Node.js `agy-dart` v1.22.13 runtime and 
 | Multi-doc CJK search (`路由`) | `1.75 ms` (`1.66x` faster) | `2.91 ms` | No indexed search |
 | `ctx_index` (`~89 KiB`, unique) | `11.88 ms` (`0.52x`) | `6.22 ms` | No indexed storage |
 | Default database | `~/.agy-blood/context.db` | `~/.agy-dart/context.db` | None |
-| Formal verification | `7` TLA+ specs (`EXIT=0`), `8` mutants (`EXIT=12`) | None | Not applicable |
-| Property testing | `26` suites x `64` seeds (`1,664` cases) | Node unit tests | Not applicable |
+| Formal verification | `8` TLA+ specs (`EXIT=0`), `9` mutants (`EXIT=12`) | None | Not applicable |
+| Property testing | `27` suites x `64` seeds (`1,728` cases) | Node unit tests | Not applicable |
 | Extra features | Single-process C/S daemon, opt-in keepalive; no GUI | Sidecar UI, Dynamic Island, Watchdog, Memory Bank | None |
 
 ## Measured performance (`8f0c8b3`, interleaved A/B)
@@ -511,7 +515,7 @@ The daemon offloads `batch_search` to parallel workers that reuse per-worker byt
 
 ## Does agy-blood require Node.js or custom C FFI?
 
-No. `agy-blood` ships as a single native Blood binary with zero Node.js dependency and zero custom C FFI (the only FFI entry in `package.lock` is `pkg/diff` with `10` allowlisted callbacks). Production code has zero unwrap calls and zero unsafe blocks. State-machine invariants are checked by `everystate 0.4.13` across 7 TLA+ specifications (`EXIT=0`) and 8 negative-control mutants (`EXIT=12`), alongside 26 seeded property suites.
+No. `agy-blood` ships as a single native Blood binary with zero Node.js dependency and zero custom C FFI (the only FFI entry in `package.lock` is `pkg/diff` with `10` allowlisted callbacks). Production code has zero unwrap calls and zero unsafe blocks. State-machine invariants are checked by `everystate 0.4.13` across 8 TLA+ specifications (`EXIT=0`) and 9 negative-control mutants (`EXIT=12`), alongside 27 seeded property suites.
 
 ## Where does agy-blood store state and configuration?
 

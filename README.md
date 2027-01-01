@@ -26,7 +26,7 @@ Keep search, indexed context, and lifecycle hooks separated behind clear capabil
 | --- | --- | --- | --- |
 | `agy-blood_fast` | `http://127.0.0.1:47891/mcp/fast` | `4` Streamable HTTP MCP tools | `batch_search`, `read_slices`, atomic `apply_edits`, and concurrent `run_checks` (`<= 8.8 KB` inline cap). Also mounted at `/mcp` and `/mcp/unified`. |
 | `agy-blood_context` | `http://127.0.0.1:47891/mcp/context` | `8` Streamable HTTP MCP tools | `ctx_execute`, `ctx_batch`, `ctx_index`, `ctx_search` (FTS5 + BM25 + CJK RRF), `ctx_resume`, `ctx_stats`, `ctx_doctor`, `ctx_purge`. Supports `2025-*` sessions, `2026-07-28` stateless `POST`, SEP-2663 tasks, and live SSE progress. |
-| Daemon, Hooks, and CLI | `agy-blood daemon\|keepalive\|hook\|audit\|install` | `5` hooks + control plane | `SessionStart`, `PreToolUse`, `PostToolUse`, `PreInvocation`, `Stop` (via `POST /rpc`), `cli-filter`, opt-in `keepalive`, `audit cache`, `audit safety`, and staged `install`/`doctor`/`uninstall`. |
+| Daemon, Hooks, and CLI | `agy-blood daemon\|keepalive\|hook\|audit\|handoff\|install` | `5` hooks + control plane | `SessionStart` (head-stable `outputSteeringLevel` `0..4`), `PreToolUse`, `PostToolUse`, `PreInvocation` (pin anchors + zero-model-token `metadata.user_markdown` cache alerts), `Stop` (via `POST /rpc`), `cli-filter`, opt-in `keepalive`, `audit cache` (4-bucket ledger), `audit safety`, `handoff`, and staged `install`/`doctor`/`uninstall`. |
 
 ## Quickstart
 
@@ -109,7 +109,7 @@ Measured on Linux x86-64 against Node `v26.15.1` (`agy-dart` v1.22.13). Lower is
 | Runtime dependency | None (`9.7 MiB` binary) | Node.js runtime | None |
 | Custom C FFI | None | `node:sqlite` C binding | Not applicable |
 | Database path | `~/.agy-blood/context.db` | `~/.agy-dart/context.db` | None |
-| Formal verification | TLA+ models and property tests | None | Not applicable |
+| Formal verification | `8` TLA+ models (`9` mutants) and `27` property suites (`1,728` cases) | None | Not applicable |
 | Desktop UI / Watchdog | Omitted | Included | None |
 
 Read the full breakdown and when not to use `agy-blood` in [How agy-blood compares](docs/comparison.md).

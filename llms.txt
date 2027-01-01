@@ -10,7 +10,8 @@ Base URL: https://raw.githubusercontent.com/dyxushuai/agy-blood/main/
 - Self-contained state: database (`~/.agy-blood/context.db`), config (`~/.agy-blood/config.json`), and backups (`~/.agy-blood/backups/`) all live under `~/.agy-blood/`.
 - Config lookup: reads `AGY_BLOOD_CONFIG_PATH` when set, otherwise `~/.agy-blood/config.json`. Non-loopback daemon binds fail closed without `--token` / `AGY_BLOOD_DAEMON_TOKEN`.
 - Benchmarks (headline vs Node `agy-dart` v1.22.13; see `docs/comparison.md` for full methodology): cold hooks `1.20` to `1.25 ms` (`26.22x` to `56.63x` faster), steady repo `batch_search text` `0.69 ms` (`21.13x` faster), CJK `ctx_search` `1.75 ms` (`1.66x` faster), `ctx_index` ~89 KiB `11.88 ms` (`0.52x` vs C `node:sqlite`).
-- Verification: `scripts/check-gates.sh`, `26` seeded property suites (`1,664` cases), `7` TLA+ specs (`EXIT=0`) and `8` negative-control mutants (`EXIT=12`) via `everystate 0.4.13`, `8x5` WAL stress test, and `scripts/dogfood-e2e.py`.
+- Verification: `scripts/check-gates.sh`, `27` seeded property suites (`1,728` cases), `8` TLA+ specs (`EXIT=0`) and `9` negative-control mutants (`EXIT=12`) via `everystate 0.4.13`, `8x5` WAL stress test, and `scripts/dogfood-e2e.py`.
+- Telemetry and recall: exact 4-bucket prompt-cache ledger (`audit cache`, `ctx_stats`, `keepalive status`), compaction-surviving pins (`ctx_index(kind="pin")`, `PreInvocation` anchor injection), transcript step recall (`ctx_search`, `ctx_resume(seq)`), `agy-blood handoff [conv-id] [--full]`, opt-in `outputSteeringLevel` (`0..4`, default `0`), and zero-model-token `metadata.user_markdown` cache alerts.
 - Out of scope: Sidecar web dashboard GUI, macOS and Windows Dynamic Island popouts, Stall Watchdog, and Memory Bank distillation.
 
 ## Start here

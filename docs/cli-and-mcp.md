@@ -31,10 +31,10 @@ Inline outputs soft-clamp to `8,800` UTF-8 bytes (`maxVerifyChars` soft-clamps t
 | --- | --- | --- | --- |
 | `ctx_execute` | `intent` | `language`, `code`, `file`, `args`, `cwd`, `timeoutSec` | Runs short inline code or scratch files in a stripped env allowlist, redacts secrets, and indexes oversized output. |
 | `ctx_batch` | `commands` | `cwd`, `queries` | Runs ordered shell commands (`[str]`), indexes combined redacted output, and returns a preview or query hits. |
-| `ctx_index` | one of `content`, `path`, `url` | `cwd`, `glob`, `maxFiles`, `label`, `sessionId` | Indexes text, local files, directories, or HTTP/HTTPS URLs with SSRF blocking, pure-Blood HTML stripping, and in-memory `hot_chunks` cache invalidation. |
-| `ctx_search` | `queries` or `sourceId` | `cwd`, `ord`, `byteOffset`, `contextChunks`, `scope`, `limit`, `offset`, `sessionId` | Searches FTS5 Porter + pure-Blood Okapi BM25 + in-memory `hot_chunks` + scoped `chunk_bodies` CJK RRF fallback (default `scope` resolves to `worktree`/`all` when `sessionId` is `default`), or expands chunks with `nextByteOffset`. |
-| `ctx_resume` | none | `cwd`, `sessionId` | Restores session checkpoint state and indexed FTS5 handles after compaction. |
-| `ctx_stats` | none | `cwd`, `sessionId`, `reset` | Reports source, chunk, event, and byte-saving counters; `reset: true` purges session rows. |
+| `ctx_index` | one of `content`, `path`, `url` | `cwd`, `glob`, `maxFiles`, `label`, `sessionId`, `kind` | Indexes text, local files, directories, HTTP/HTTPS URLs (SSRF-blocked, pure-Blood HTML stripping), or compaction-surviving pins (`kind: "pin"`), and invalidates `hot_chunks`. |
+| `ctx_search` | `queries` or `sourceId` | `cwd`, `ord`, `byteOffset`, `contextChunks`, `scope`, `limit`, `offset`, `sessionId` | Searches FTS5 Porter + pure-Blood Okapi BM25 + in-memory `hot_chunks` + scoped `chunk_bodies` CJK RRF fallback and transcript recall steps, or expands chunks/steps with `nextByteOffset`. |
+| `ctx_resume` | none | `cwd`, `sessionId`, `seq` | Restores session checkpoint state, active pins, and indexed FTS5 handles after compaction, or expands a transcript step when `seq` is set. |
+| `ctx_stats` | none | `cwd`, `sessionId`, `reset` | Reports source, chunk, event, byte-saving counters, and the exact 4-bucket prompt-cache ledger; `reset: true` purges session rows. |
 | `ctx_doctor` | none | `cwd` | Reports version, native Blood status, DB stats, config status, and compact safety audit summary. |
 | `ctx_purge` | none | `scope`, `sessionId`, `worktree`, `olderThanDays`, `vacuum` | Deletes matching rows (`session`, `worktree`, or `stale`), optionally runs `VACUUM`, and triggers passive WAL checkpointing. |
 
@@ -48,8 +48,9 @@ Global flags supported across subcommands: `--host H`, `--port P`, `--url http:/
 | `agy-blood keepalive <status\|enable\|disable\|warm\|register> [conv-id]` | global flags | Inspects, toggles, manually warms, or registers loopback LS credentials for opt-in KV-cache TTL keepalive via `/rpc`. |
 | `agy-blood hook <event>` | `session-start`, `pre-tool-use`, `post-tool-use`, `pre-invocation`, `stop` | Reads hook JSON on stdin and forwards to daemon `POST /rpc` `hook.dispatch` (fails open if daemon is offline). |
 | `agy-blood cli-filter` | `--rule`, `--b64`, `--orig-b64`, `--session` | Filters matching command output to bounded summaries and records overflow via `/rpc` `cli_filter.record`. |
-| `agy-blood audit cache [path]` | optional `transcript.jsonl` path | Computes Antigravity `1.6.4` KV-cache metrics (auto-discovers latest transcript if omitted). |
+| `agy-blood audit cache [path]` | optional `transcript.jsonl` path | Computes Antigravity `1.6.4` KV-cache metrics and exact 4-bucket cache ledger (`new_content`, `comp_repay`, `ttl_repay`, closure delta). |
 | `agy-blood audit safety` | none | Scans trailing `256 KiB` of up to 6 newest `cli-*.log` files under `~/.gemini/antigravity-cli/log/`. |
+| `agy-blood handoff [conv-id] [--full]` | optional conversation ID, `--full` | Renders deterministic Markdown session handoff with active pins, compaction epochs, and exact 4-bucket cache ledger (auto-discovers newest transcript when `conv-id` is omitted). |
 | `agy-blood install` | `--target`, `--tool-loading`, `--replace`, `--backup-dir`, `--repo-root` | Stages and validates binary plus 3 JSON manifests (Streamable HTTP `mcp_config.json`) before replacing an existing plugin. |
 | `agy-blood doctor` | `--target` | Verifies binary, manifests, live daemon health, SQLite `PRAGMA integrity_check`, and `-wal` size. |
 | `agy-blood uninstall` | `--target`, `--restore-backup` | Restores a saved backup or removes an `agy-blood` install (refuses non-`agy-blood` directories). |
@@ -83,7 +84,10 @@ When `AGY_BLOOD_CONFIG_PATH` is unset, `agy-blood` reads `~/.agy-blood/config.js
 | `AGY_BLOOD_ALLOW_PRIVATE_URLS` | Allow loopback and private-network URLs in `ctx_index` when true (default `false`). |
 | `AGY_BLOOD_MAX_READ_BYTES` | Override max unguarded read size (minimum `1024`). |
 | `AGY_BLOOD_EXEC_TIMEOUT_MS` | Override `ctx_execute` timeout in milliseconds (minimum `1000`). |
-| `AGY_BLOOD_POST_COMPACT_AUTO_INJECT` | Enable or disable post-compact anchor injection in `PreInvocation`. |
+| `AGY_BLOOD_OUTPUT_STEERING_LEVEL` | Opt-in head-stable `SessionStart` output-steering directive level (`0..4`, default `0`). |
+| `AGY_BLOOD_RECALL_TRANSCRIPT` | Enable or disable transcript step recall indexing. |
+| `AGY_BLOOD_NUDGE_GROWTH_TOKENS` | Token growth bucket for zero-model-token `metadata.user_markdown` cache alerts in `PreInvocation`. |
+| `AGY_BLOOD_POST_COMPACT_AUTO_INJECT` | Enable or disable post-compact pin/file anchor injection in `PreInvocation`. |
 | `AGY_BLOOD_TOOL_LOADING` | Switch MCP tool manifest mode (`fast-eager` or `lazy`). |
 | `AGY_BLOOD_HOOK_PROTOCOL` | Force `claude-code` hook bridge output format. |
 | `ANTIGRAVITY_WORKSPACE_ROOT`, `ANTIGRAVITY_ROOT_CONVERSATION_ID`, `ANTIGRAVITY_PARENT_CONVERSATION_ID`, `ANTIGRAVITY_CONVERSATION_ID`, `ANTIGRAVITY_SUBAGENT`, `ANTIGRAVITY_SWARM_WORKER` | Host session, workspace, and subagent context inputs. |

@@ -20,7 +20,7 @@ The daemon offloads `batch_search` to parallel workers that reuse per-worker byt
 
 ## Does agy-blood require Node.js or custom C FFI?
 
-No. `agy-blood` ships as a single native Blood binary with zero Node.js dependency and zero custom C FFI (the only FFI entry in `package.lock` is `pkg/diff` with `10` allowlisted callbacks). Production code has zero unwrap calls and zero unsafe blocks. State-machine invariants are checked by `everystate 0.4.13` across 7 TLA+ specifications (`EXIT=0`) and 8 negative-control mutants (`EXIT=12`), alongside 26 seeded property suites.
+No. `agy-blood` ships as a single native Blood binary with zero Node.js dependency and zero custom C FFI (the only FFI entry in `package.lock` is `pkg/diff` with `10` allowlisted callbacks). Production code has zero unwrap calls and zero unsafe blocks. State-machine invariants are checked by `everystate 0.4.13` across 8 TLA+ specifications (`EXIT=0`) and 9 negative-control mutants (`EXIT=12`), alongside 27 seeded property suites.
 
 ## Where does agy-blood store state and configuration?
 

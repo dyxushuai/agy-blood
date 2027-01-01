@@ -118,6 +118,19 @@ pub fn encode_pre_invocation_anchor(anchor_text: str) -> str {
     if anchor_text.trim().is_empty() { "{}" } else { wrap_inject_steps(anchor_text) }
 }
 
+/// Encodes a PreInvocation systemMessage step, optionally attaching `metadata.user_markdown`.
+/// Allows `model_msg == ""` for zero-model-token UI telemetry alerts.
+pub fn encode_pre_invocation_step(model_msg: str, user_markdown: str) -> str {
+    if user_markdown.trim().is_empty() { return encode_pre_invocation_anchor(model_msg) }
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"injectSteps\":[{\"systemMessage\":{\"systemMessage\":")
+    std.json.push_str(mut out, model_msg)
+    out.push_str(",\"metadata\":{\"user_markdown\":")
+    std.json.push_str(mut out, user_markdown)
+    out.push_str("}}}]}")
+    out.into_str_lossy()
+}
+
 pub fn build_post_compact_anchor(
     session_id: str,
     modified_files: [str],
@@ -125,9 +138,28 @@ pub fn build_post_compact_anchor(
     last_build_summary: str,
     max_bytes: u64,
 ) -> str {
+    let empty_pins: Vec<PinView> = []
+    build_post_compact_anchor_with_pins(session_id, modified_files, empty_pins, last_test_summary, last_build_summary, max_bytes)
+}
+
+pub fn build_post_compact_anchor_with_pins(
+    session_id: str,
+    modified_files: [str],
+    pins: [PinView],
+    last_test_summary: str,
+    last_build_summary: str,
+    max_bytes: u64,
+) -> str {
     let safe_max = if max_bytes < 400u64 { 400u64 } else if max_bytes > 3000u64 { 3000u64 } else { max_bytes }
     let out = std.bytes.Bytes.new()
     out.push_str("[agy-blood post-compact anchor]\n")
+    for p in pins {
+        let topic = if p.topic.trim().is_empty() { "pin" } else { truncate_utf8_bytes(p.topic.trim(), 48u64) }
+        let body = truncate_utf8_bytes(p.body.trim(), 200u64)
+        let line = "- Pin [$topic]: $body\n"
+        if out.len() + line.len() + 96u64 > safe_max { break }
+        out.push_str(line)
+    }
     if !modified_files.is_empty() {
         out.push_str("- Modified files: ")
         let lim = if modified_files.len() > 8u64 { 8u64 } else { modified_files.len() }

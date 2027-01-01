@@ -13,8 +13,8 @@ This page compares `agy-blood` with the Node.js `agy-dart` v1.22.13 runtime and 
 | Multi-doc CJK search (`路由`) | `1.75 ms` (`1.66x` faster) | `2.91 ms` | No indexed search |
 | `ctx_index` (`~89 KiB`, unique) | `11.88 ms` (`0.52x`) | `6.22 ms` | No indexed storage |
 | Default database | `~/.agy-blood/context.db` | `~/.agy-dart/context.db` | None |
-| Formal verification | `7` TLA+ specs (`EXIT=0`), `8` mutants (`EXIT=12`) | None | Not applicable |
-| Property testing | `26` suites x `64` seeds (`1,664` cases) | Node unit tests | Not applicable |
+| Formal verification | `8` TLA+ specs (`EXIT=0`), `9` mutants (`EXIT=12`) | None | Not applicable |
+| Property testing | `27` suites x `64` seeds (`1,728` cases) | Node unit tests | Not applicable |
 | Extra features | Single-process C/S daemon, opt-in keepalive; no GUI | Sidecar UI, Dynamic Island, Watchdog, Memory Bank | None |
 
 ## Measured performance (`8f0c8b3`, interleaved A/B)

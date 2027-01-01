@@ -20,7 +20,58 @@ priv layer AppDaemonTicker(
 }
 
 priv fn print_root_help() needs { std.sys.Stdio } {
-    let _ = try { std.sys.Stdio.write_out("agy-blood ${agy_core.VERSION}\nUsage: agy-blood <command> [args] [global flags]\nCommands: daemon <serve|start|stop|restart|status> | keepalive <status|enable|disable|warm|register> | hook <event> | cli-filter | audit <cache|safety> | install | doctor | uninstall\nGlobal flags: --host H  --port P  --url http://H:P  --token T  --json  -h|--help  --version\n")? }
+    let _ = try { std.sys.Stdio.write_out("agy-blood ${agy_core.VERSION}\nUsage: agy-blood <command> [args] [global flags]\nCommands: daemon <serve|start|stop|restart|status> | keepalive <status|enable|disable|warm|register> | hook <event> | cli-filter | audit <cache|safety> | handoff [conv-id] [--full] | install | doctor | uninstall\nGlobal flags: --host H  --port P  --url http://H:P  --token T  --json  -h|--help  --version\n")? }
+}
+
+priv fn extract_conv_id_from_transcript(tx_path: str) -> str {
+    let suffix = "/.system_generated/logs/transcript.jsonl"
+    if !tx_path.ends_with(suffix) { return "default" }
+    let base: view str = tx_path[0..(tx_path.len() - suffix.len())]
+    let leaf = agy_core.path_leaf(base.to_owned())
+    if leaf.is_empty() { "default" } else { leaf }
+}
+
+priv fn cmd_handoff(args: [str], home: str, cfg: agy_core.Config, help: bool) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    if help {
+        let _ = try { std.sys.Stdio.write_out("Usage: agy-blood handoff [conv-id] [--full] [global flags]\n")? }
+        return 0u8
+    }
+    let full = false; let conv_arg = ""; let i = 1u64
+    while i < args.len() {
+        if args[i] == "--full" { full = true; i += 1u64 }
+        else if args[i].starts_with("-") { std.sys.Stdio.eprintln("handoff: unknown flag '${args[i]}'"); return 2u8 }
+        else if conv_arg.is_empty() { conv_arg = args[i].clone(); i += 1u64 }
+        else { std.sys.Stdio.eprintln("handoff: unexpected argument '${args[i]}'"); return 2u8 }
+    }
+    let (conv_id, tx_path) = if !conv_arg.is_empty() {
+        let p = std.path.join(std.path.join(std.path.join(home, ".gemini"), "antigravity-cli/brain/$conv_arg/.system_generated/logs"), "transcript.jsonl")
+        (conv_arg, p)
+    } else {
+        let p = agy_rt.discover_newest_transcript(home)
+        (extract_conv_id_from_transcript(p), p)
+    }
+    if tx_path.is_empty() {
+        std.sys.Stdio.eprintln("handoff: no transcript.jsonl found")
+        return 1u8
+    }
+    let raw_opt: Option<str> = try { std.sys.Fs.read_text(tx_path)? }
+    let .Some(raw) = raw_opt else {
+        std.sys.Stdio.eprintln("handoff: unable to read $tx_path")
+        return 1u8
+    }
+    let steps: Vec<agy_core.ParsedStep> = []
+    for line in raw.lines() {
+        if agy_core.parse_transcript_line(line) is .Some(ps) { steps.push(ps) }
+    }
+    let ledger = agy_core.analyze_transcript_ledger(agy_core.CacheLedger {}, raw)
+    let pins: Vec<agy_core.PinView> = []
+    let db_path = cfg.effective_db_path(home)
+    if (try { agy_rt.Store.open_ro(db_path)? }) is .Ok(ro_store) {
+        if (try { ro_store.list_active_pins(conv_id, 20u64)? }) is .Ok(v) { pins = v }
+        agy_rt.Store.close(move ro_store)
+    }
+    let _ = try { std.sys.Stdio.write_out(agy_core.render_handoff_md(conv_id, pins, steps, ledger, full))? }
+    0u8
 }
 
 pub fn main() -> u8 fails { std.sys.IoError } {
@@ -124,6 +175,7 @@ pub fn main() -> u8 fails { std.sys.IoError } {
             }
             std.sys.Stdio.eprintln("Usage: agy-blood audit <cache [path]|safety>"); return 2u8
         }
+        if args[0] == "handoff" { return cmd_handoff(args, home, cfg, help) }
         if args[0] == "hook" {
             if help || args.len() != 2u64 { std.sys.Stdio.eprintln("Usage: agy-blood hook <session-start|pre-tool-use|post-tool-use|pre-invocation|stop>"); return if help { 0u8 } else { 2u8 } }
             let buf = std.bytes.Bytes.new(); let _ = try { std.sys.Stdio.read_in(mut buf)? }
